@@ -35,7 +35,7 @@ test('the spawner finds the inbox in your-attention order: the variable, then cl
   assert.equal(findInbox({ YOUR_ATTENTION_HOME: path.join(moved, 'elsewhere') }, moved), undefined, 'a file written halfway is no inbox');
 });
 
-test("a start becomes a resume request for the session's registry id, as the person's act, with no answer text", () => {
+test("a start becomes a resume request for the session's registry id, as the person's act, for its host, and with no text of its own", () => {
   const start = { type: 'start', id: 's_example1', key: 'c1:2', card: 'c1', agent: 'claude:8d93-example', harness: 'claude', session: '8d93-example', host: 'example-self', origin: {}, by: 'person', why: 'answer', at: 1 };
   const request = resumeRequestOf(start);
   assert.ok(request && !('refused' in request));
@@ -43,12 +43,15 @@ test("a start becomes a resume request for the session's registry id, as the per
   assert.equal(request.to, `session:claude-code-${slug('8d93-example')}`);
   assert.equal(request.by, 'person');
   assert.equal(request.card, 'c1');
-  assert.match(request.text, /answered card c1/);
-  assert.match(request.text, /delivers the answer once this session connects/);
+  assert.equal(request.host, 'example-self', 'the host the start names, after the spawner checked it');
+  assert.equal(request.text, '', 'the inbox delivers the answer itself once the session connects');
   const pi = resumeRequestOf({ ...start, harness: 'pi', session: '01a0e499-7d56-72d0', why: 'command' });
   assert.ok(pi && !('refused' in pi));
   assert.equal(pi.to, `session:pi-${slug('01a0e499-7d56-72d0')}`);
-  assert.match(pi.text, /pressed Start this session on card c1/);
+  assert.equal(pi.text, '');
+  const noHost = resumeRequestOf({ ...start, host: undefined });
+  assert.ok(noHost && !('refused' in noHost));
+  assert.equal(noHost.host, undefined, 'a start with no host carries none');
   assert.deepEqual(resumeRequestOf({ ...start, harness: 'codex' }), { refused: { reason: 'harness missing', detail: 'this spawner starts claude and pi sessions, and codex is neither' } });
   assert.deepEqual(resumeRequestOf({ ...start, session: '../etc' }), { refused: { reason: 'not allowed', detail: 'the session id is not one a harness takes' } });
   assert.deepEqual(resumeRequestOf({ ...start, by: 'agent' }), { refused: { reason: 'not allowed', detail: 'this spawner starts a session only when the person asks' } });

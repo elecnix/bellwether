@@ -236,7 +236,7 @@ The card tools keep the attached-plugin path: the inbox service still connects t
 
 The request specifies a target, and the daemon resolves it against its records:
 
-- `session:<registry id>` names the session that reported at hello, such as `claude-code-8d935d18-...`.
+- `session:<registry id>` names the session that reported at hello, such as `claude-code-8d935d18-...`. When that record has gone, as after the hourly prune removes a childless one, the target also matches a child record whose harness session it names, in a parent's live children, its archive or its freed list.
 - `child:<child id>` names the id a spawn gave the agent.
 - `pane:<pane id>` names the pane it last ran in.
 - `name:<agent name>` names the herdr agent name.
@@ -252,6 +252,10 @@ Only a plugin a person trusted may ask. The daemon accepts a resume request from
 A resume brings back the same harness session under the parent that owned it. The daemon finds the child's record and its parent, and runs the resume as that parent's act, the path `bellwether resume` takes today. When the record specifies an adopter, because the parent retired and a peer or the parent's own parent adopted the session, the resume runs as the adopter's act. It never creates a parent, and it never moves the agent under the requesting plugin.
 
 One refusal comes from that rule. When the parent freed the session, or handed it to an adopter whose record this machine dropped, the daemon refuses with `no parent record`. That answer stays with the plugin, which can post a card for a person or ask a new parent.
+
+When the records answer nothing to a request whose `by` is `person`, the daemon looks the session up among this machine's harness transcript roots, through the harness registry. It reads the folder recorded in the transcript. When that folder exists here, the session starts there as a root. This fallback runs only when the request gives this machine in `host` and sets `text` empty (issue #861).
+
+A compromised inbox can then start any session whose transcript is on a machine the person approved, and it cannot pass text of its own. The daemon refuses a transcript found on a machine the person did not approve, and its search covers this machine's transcript roots alone.
 
 A request whose `by` is `person` comes from a person's own act, and the daemon resumes such a session anyway. A freed session comes back by its own record, at its peer address. A session whose adopter's record this machine dropped comes back as a root. A session that never had a parent comes back as a root for any plugin. A parent that gets a child back hears a `resumed` event through its spool, and the lineage records `resumed` with `by: inbox` and the card. [Authority](../authority.md#the-landing-of-a-resume-on-request) gives the table ([#596](https://github.com/elecnix/bellwether/issues/596)).
 

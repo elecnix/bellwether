@@ -63,7 +63,8 @@ Each `start` frame becomes one resume request:
 | --- | --- |
 | `key` | `inbox:` and the start's key, so two answers to one card resume one session |
 | `to` | `session:<harness>-<session>`, the registry id, where `claude` is `claude-code` |
-| `text` | A notice that the person answered the card and that the inbox delivers the answer once the session connects |
+| `text` | Empty, because the inbox delivers the answer itself once the session connects, and an empty text lets the daemon start a session without a record |
+| `host` | Host named by the start, which the spawner sends only after checking that it serves that host or machine id |
 | `card` | The card id |
 | `by` | `person` |
 
@@ -86,6 +87,10 @@ Each step goes back to the inbox as one frame:
 A refusal keeps the daemon's reasons: `no such agent`, `already live`, `consulted now`, `worktree unrecoverable`, `machine busy`, `not allowed`, and `no parent record` as given. When the daemon reports that the session file has gone, the plugin sends `transcript gone`.
 
 A session that ran on another machine gets `no such agent`, so the inbox passes the request on to the spawner of that machine, while `not allowed` stays for a refusal on authority.
+
+Each hour the prune removes the record of a session that never had a child, so an answer saved a day later may arrive once that record has gone. Such a start, with `by: 'person'`, an empty `text` and a `host` that gives this machine, then starts the session as a root from its transcript. Bellwether looks the session up among this machine's harness transcript roots, and resumes it in the folder that the transcript records, when that folder exists here.
+
+This adds authority: a compromised inbox can start any session whose transcript is on a machine the person approved, through that machine's spawner. Empty text means the inbox says nothing to the session of its own, and the answer arrives through the inbox once the session connects. Bellwether refuses a transcript found on a machine outside the person's approval. Its search covers this machine's transcript roots alone. A transcript whose folder is missing here gets a refusal, and a `host` for another machine keeps `no such agent`. Other guards of a resume, the load band, the cap, one live copy and the consultation check, still hold for this path.
 
 `starts.json` keeps the steps of the last 500 keys. A key seen before gets the same steps again, under the new request's id, and nothing starts. After each hello, the plugin sends `start-state` with the state of each key it keeps.
 

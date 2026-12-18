@@ -26,6 +26,8 @@ import { LOCAL_HOST, hostOf } from '../core/machine.ts';
 import type { HerdrClient } from '../core/herdr-client.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { resumeSession } from '../core/session-resume.ts';
+import path from 'node:path';
+import { descriptors, harnessNamed } from '../core/harnesses/index.ts';
 import { bandOf, readLocal, type Reading } from '../core/load-band.ts';
 import { recoverWorktree, WorktreeUnrecoverable, type Git, type RecordedHead } from '../core/worktree-recover.ts';
 import { commitPluginEvent, messageInbox } from '../core/watches.ts';
@@ -64,6 +66,13 @@ export interface ResumeRequest {
    * back, and the daemon reads it only from a plugin that may resume.
    */
   by?: 'person';
+  /**
+   * The machine the request starts the session on, as the inbox names it: the
+   * host its person approved at pairing. A request that carries no text may
+   * bring a session no record answers back by its transcript only when this
+   * names this machine (issue #861).
+   */
+  host?: string;
 }
 
 /** Who asked: a plugin, by name, and the test the daemon applies to the target. */
@@ -97,9 +106,12 @@ type Resolved = {
   record?: ParentRecord;
   /** What its own record is made from when it has none. */
   facts?: SessionFacts;
+  /** Whether the transcript fallback found it, which passes no first message (issue #861). */
+  fromTranscript?: true;
 };
 
-type Resolution = Resolved | { error: string; refusal: ResumeRefusal };
+/** An error refusal: `noMatch` when no record answered to the target at all, which the transcript fallback may then try. */
+type Resolution = Resolved | { error: string; refusal: ResumeRefusal; noMatch?: true };
 
 export interface ResumeServiceOptions {
   watches: WatchService;
@@ -135,6 +147,16 @@ export class ResumeService {
   }
 
   /**
+   * Resolve a request's target: against the records first, and for a person's
+   * request that no record answers, by its transcript on this machine (issue #861).
+   */
+  private resolve(request: ResumeRequest): Resolution {
+    const stored = resolveResumeTarget(request.to, this.storeOf());
+    if (!('error' in stored) || !stored.noMatch) return stored;
+    return foundInTranscript(request) ?? stored;
+  }
+
+  /**
    * Take one request. A key seen before answers its first outcome. A request
    * over the cap answers `queued` at once through `onQueued`, and the returned
    * promise settles when it runs or when the daemon gives up on it.
@@ -156,7 +178,7 @@ export class ResumeService {
 
   private async decide(request: ResumeRequest, requester: Requester, onQueued: (answer: ResumeAnswer) => void): Promise<ResumeAnswer> {
     if (!requester.mayResume) return refuse('not allowed', `plugin ${requester.plugin} may not resume an agent: a person grants that to an attached plugin, or to a supervised one with mayResume in its preset`);
-    const resolved = resolveResumeTarget(request.to, this.storeOf());
+    const resolved = this.resolve(request);
     if ('error' in resolved) return refuse(resolved.refusal, resolved.error);
     if (!requester.sees(resolved.owner)) return refuse('not allowed', `the visibility of plugin ${requester.plugin} does not include ${request.to}`);
     if (this.running >= RESUME_CAP) {
@@ -192,7 +214,7 @@ export class ResumeService {
       // parent that retired while the worktree came back hands the child to the
       // holder its retirement named, never to a registry that is gone
       // (model/ResumeLink.tla, StaleLink).
-      const current = resolveResumeTarget(request.to, this.storeOf());
+      const current = this.resolve(request);
       if ('error' in current) return refuse(current.refusal, current.error);
       const landing = resumeLanding(current.link, ask);
       if ('refused' in landing) return refuse(landing.refused, landing.detail);
@@ -236,7 +258,7 @@ export class ResumeService {
     const started = await (this.options.resumeSession ?? ((own) => this.resumeSessionHere(own)))(record);
     const holder: Relater = landing.as === 'freed' ? { address: landing.address, name: `freed at ${landing.address}`, host: record.host } : { address: 'root', name: 'root', host: record.host };
     learnResumed(cardOfSession(record), holder, at, why);
-    this.firstMessage(requester.plugin, { ownerId: record.id, registryId: record.id }, request);
+    if (!resolved.fromTranscript) this.firstMessage(requester.plugin, { ownerId: record.id, registryId: record.id }, request);
     return { outcome: 'resumed', ...started };
   }
 
@@ -249,7 +271,7 @@ export class ResumeService {
         waiting.resolve(refuse('machine busy', `the request waited ${RESUME_QUEUE_MS / 60_000} minutes for a place and the daemon gave up on it`));
         continue;
       }
-      const resolved = resolveResumeTarget(waiting.request.to, this.storeOf());
+      const resolved = this.resolve(waiting.request);
       if ('error' in resolved) waiting.resolve(refuse(resolved.refusal, resolved.error));
       else void this.run(waiting.request, waiting.requester, resolved).then(waiting.resolve);
     }
@@ -417,6 +439,10 @@ export function resolveResumeTarget(to: string, store: Store, parents: readonly 
     }
     return undefined;
   };
+  // A child record answers to its harness session, by the session's value or by
+  // the registry id a record of its own would have (issue #861).
+  const holdsSession = (entry: { harness: string; session?: { value: string } }): boolean =>
+    kind === 'session' && entry.session !== undefined && (entry.session.value === value || parentId(entry.harness as Harness, entry.session.value) === value);
   for (const parent of parents) {
     const sessionMatches = (kind === 'session' && parent.id === value) || (kind === 'pane' && parent.paneId === value) || (kind === 'name' && parent.agentName === value);
     if (sessionMatches) {
@@ -427,21 +453,74 @@ export function resolveResumeTarget(to: string, store: Store, parents: readonly 
       else found.set(`session:${parent.id}`, { label: `session ${parent.id}`, owner: { ownerId: parent.id, registryId: parent.id }, link: { kind: 'none' }, record: parent });
     }
     for (const child of parent.children) {
-      if ((kind === 'child' && child.id === value) || (kind === 'pane' && child.paneId === value) || (kind === 'name' && (child.agentName === value || child.name === value))) asChild(parent, child, false);
+      if ((kind === 'child' && child.id === value) || (kind === 'pane' && child.paneId === value) || (kind === 'name' && (child.agentName === value || child.name === value)) || holdsSession(child)) asChild(parent, child, false);
     }
     for (const entry of store.archived(parent.id)) {
       const matches = (kind === 'child' && entry.id === value) || (kind === 'pane' && entry.paneId === value) || (kind === 'name' && (entry.agentName === value || entry.name === value));
-      if (!matches) continue;
+      if (!matches && kind !== 'session') continue;
       const child = archivedRecord(parent.id, entry.id);
-      if (child) asChild(parent, child, true);
+      if (child && (matches || holdsSession(child))) asChild(parent, child, true);
     }
     for (const freed of parent.freed ?? []) {
-      const matches = (kind === 'child' && freed.id === value) || (kind === 'pane' && freed.paneId === value) || (kind === 'name' && freed.name === value);
+      const matches = (kind === 'child' && freed.id === value) || (kind === 'pane' && freed.paneId === value) || (kind === 'name' && freed.name === value) || holdsSession(freed);
       if (matches) asFreed(parent, freed);
     }
   }
   const matches = [...found.values()];
-  if (!matches.length) return { error: `nothing on this machine answers to ${to}`, refusal: 'no such agent' };
+  if (!matches.length) return { error: `nothing on this machine answers to ${to}`, refusal: 'no such agent', noMatch: true };
   if (matches.length > 1) return { error: `${to} matches ${matches.map((match) => ('label' in match ? match.label : match.error)).join(' and ')}; name one of them`, refusal: 'no such agent' };
   return matches[0] as Resolution;
+}
+
+/** A session id a target may name: letters, digits, dashes and underscores, never a path. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/**
+ * The transcript fallback a person's request takes when no record answers to
+ * it (issue #861). The target names a session, the harness registry gives the
+ * harness that wrote it, and that harness looks the session up among its
+ * transcript roots on this machine. The fallback runs only when a person's act
+ * asked, the request names this machine as the machine to start on, and the
+ * request carries no text: the session starts in the folder its transcript
+ * records, with no message from the requester. A transcript whose folder this
+ * machine lacks belongs to another machine and is refused, and so is one a
+ * request for another machine names.
+ */
+function foundInTranscript(request: ResumeRequest): Resolution | undefined {
+  if (request.by !== 'person' || !request.to.startsWith('session:')) return undefined;
+  const registryId = request.to.slice('session:'.length);
+  for (const descriptor of descriptors()) {
+    const prefix = `${descriptor.harness}-`;
+    if (!registryId.startsWith(prefix)) continue;
+    const session = registryId.slice(prefix.length);
+    if (!SESSION_ID.test(session)) continue;
+    const found = harnessNamed(descriptor.harness)?.conversation.foundTranscript?.(session);
+    if (!found) continue;
+    // A request for another machine keeps the answer a record lookup gave it.
+    if (!namesThisMachine(request.host)) return undefined;
+    if (request.text !== '') return { error: `${registryId} has no record here, and a session with no record comes back only on a request that carries no text`, refusal: 'not allowed' };
+    if (!folderHere(found.cwd)) {
+      return { error: `${registryId} ran in folder ${found.cwd}, which this machine does not have, so its transcript belongs to another machine`, refusal: 'no such agent' };
+    }
+    return { fromTranscript: true, label: `session ${registryId}`, owner: { ownerId: registryId, registryId }, link: { kind: 'none' }, facts: { harness: descriptor.harness, session, cwd: found.cwd } };
+  }
+  return undefined;
+}
+
+/** Whether a request's `host` names this machine: its hostname, or the name up to its first dot that a card's origin carries. */
+function namesThisMachine(host: string | undefined): boolean {
+  if (!host) return false;
+  const here = (hostName() || os.hostname()).toLowerCase();
+  const named = host.toLowerCase();
+  return named === here || named === here.split('.')[0];
+}
+
+/** Whether a transcript's recorded folder exists on this machine. */
+function folderHere(folder: string): boolean {
+  if (!path.isAbsolute(folder)) return false;
+  try {
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
 }

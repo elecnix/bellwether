@@ -3,6 +3,7 @@
 // open, says hello with the hosts its pairing approved, and turns each start
 // request into one resume request to its daemon, answering every step.
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -20,6 +21,8 @@ interface Rig {
   statuses: string[];
   machines: string[];
   answers: ((request: Request, queued: (answer: Answer) => void) => Promise<Answer>)[];
+  /** How many listeners the spawner's abort signal holds. */
+  listeners(): number;
   start(): { spawner: InboxSpawner; stop: () => Promise<void> };
 }
 
@@ -28,6 +31,7 @@ async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: Fa
   if (!options.inbox) t.after(() => inbox.close());
   const stateDir = options.stateDir ?? fs.mkdtempSync(path.join(ISOLATION_ROOT, 'inbox-spawner-state-'));
   const home = fs.mkdtempSync(path.join(ISOLATION_ROOT, 'inbox-spawner-home-'));
+  let signal: AbortSignal | undefined;
   const self: Rig = {
     inbox,
     stateDir,
@@ -35,6 +39,7 @@ async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: Fa
     statuses: [],
     machines: [],
     answers: [],
+    listeners: () => (signal ? getEventListeners(signal, 'abort').length : 0),
     start() {
       const stop = new AbortController();
       const spawner = new InboxSpawner({
@@ -55,6 +60,7 @@ async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: Fa
         reconnectMs: 20,
         pairPollMs: 10,
       });
+      signal = stop.signal;
       const running = spawner.run();
       const halt = async () => {
         stop.abort();
@@ -176,6 +182,32 @@ test('a revoked token pairs again, and a socket the inbox closes reconnects', as
   await r.inbox.until('a second pairing request', () => r.inbox.pairs.length === 2);
   r.inbox.approve(1);
   await r.inbox.until('a hello on the new token', () => r.inbox.framesOf('spawner-hello').length === 3);
+});
+
+test('a sleep leaves no listener on the signal, so a long watch keeps one abort listener per connection', async (t) => {
+  // The signal lives as long as the plugin, so a sleep or a socket that leaves its listener behind adds one per wait and per reconnect (issue #862).
+  const r = await rig(t);
+  const running = r.start();
+  const warnings: string[] = [];
+  const onWarning = (warning: Error & { name?: string; emitter?: string; count?: number }) => warnings.push(warning.name ?? '');
+  process.on('warning', onWarning);
+  t.after(() => process.off('warning', onWarning));
+  await r.inbox.until('the pairing request', () => r.inbox.pairs.length === 1);
+  r.inbox.approve();
+  await r.inbox.until('the hello', () => r.inbox.framesOf('spawner-hello').length === 1);
+  // Paired, an older Node keeps one listener per fetch until garbage collection, so the socket's count is the floor to compare from, not a fixed number.
+  const held = r.listeners();
+  assert.ok(held >= 1, 'the open socket holds a listener');
+  const hellos = 12;
+  for (let n = 2; n <= hellos; n++) {
+    r.inbox.closeSockets(1001, 'example restart');
+    await r.inbox.until(`hello ${n}`, () => r.inbox.framesOf('spawner-hello').length === n);
+    assert.ok(r.listeners() <= held, `after ${n - 1} reconnects: ${r.listeners()} listeners, ${held} at the first hello`);
+  }
+  await running.stop();
+  assert.ok(r.listeners() < held, `a stopped spawner holds one fewer: ${r.listeners()} listeners, ${held} at the first hello`);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(warnings.filter((name) => name === 'MaxListenersExceededWarning'), []);
 });
 
 test('a pairing the person denies leaves the spawner waiting, with nothing sent to the inbox socket', async (t) => {

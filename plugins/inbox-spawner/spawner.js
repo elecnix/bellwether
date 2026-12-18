@@ -217,11 +217,16 @@ export function refusalOf(given) {
   return { reason: head.slice(0, 64), detail };
 }
 
-const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) =>
+export const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) =>
   new Promise((resolve) => {
     if (signal.aborted) return resolve(undefined);
-    const timer = setTimeout(() => resolve(undefined), ms);
-    signal.addEventListener('abort', () => (clearTimeout(timer), resolve(undefined)), { once: true });
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve(undefined);
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
   });
 
 /**

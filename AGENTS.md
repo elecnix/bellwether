@@ -85,20 +85,18 @@ test/fixtures/     the fakes and the preloads the tiers share
 Run these before a pull request. CI runs the same commands.
 
 ```sh
-npm run typecheck      # tsgo over src, test, bin
-npm test               # tier 1 unit, then tier 2 and 3 integration
+npm run typecheck      # tsgo over the include list in tsconfig.json
+npm test               # unit, integration, then lab tier
 npm run doctor         # bellwether doctor against the live herdr
 ```
 
 `BELLWETHER_TEST_CONCURRENCY` sets how many unit or integration files run at once, and the default is 4. A machine that also runs agents should not have fifteen Node processes competing with them: four files take 37 s at a 532 MiB peak, where fifteen take 22 s at 1 GiB and two take 67 s at 347 MiB.
 
-A direct `node --test` skips that setting and takes Node's default, one file per core but one, which is fifteen at once on a 16-core machine. Each integration file starts its own daemons, fake machines, ssh stand-ins and `git`, so fifteen of them take the cores from every agent on the machine.
+A direct `node --test` skips that setting and takes Node's default, one file per core but one, which is fifteen at once on a 16-core machine. Each integration file starts its own daemons, fake machines, ssh stand-ins and `git`, so fifteen of them take the cores from every agent on the machine. `test/fixtures/isolation.ts` fails each file of such a run that doesn't pass `--test-concurrency`, and `test/unit/isolation.test.ts` fails on a package script that leaves the flag out. To run one file, pass `--test-concurrency=2`.
 
-`test/fixtures/isolation.ts` fails each file of a `node --test` run that doesn't pass `--test-concurrency`, and `test/unit/isolation.test.ts` fails on a package script that leaves the flag out. To run one file, pass `--test-concurrency=2`.
+Each tier runs its files through `scripts/test-run.ts`, one process per file, because `node --test` bounds a test and never a file (issue #583). `BELLWETHER_TEST_FILE_TIMEOUT_MS` sets the file bound, 15 minutes by default. The header of `scripts/test-run.ts` gives the process group, the token and what the runner reports.
 
-Each tier runs its files through `scripts/test-run.ts`, one process per file. `node --test` bounds each test with `--test-timeout` and never a file, so a file whose tests pass while a socket, an interval or a reconnecting client keeps its process alive would hold the whole run (issue #583). The runner gives each file `BELLWETHER_TEST_FILE_TIMEOUT_MS`, 15 minutes by default. Past it, the runner prints the file's name and the open handles that the preload reports, ends the file and fails the run. Each file runs in a process group of its own, with a token in its environment that every process it starts inherits, a detached daemon included. When the file ends, the runner ends that group and every process whose environment holds the token, and lists each process it ended.
-
-`test/fixtures/isolation.ts` makes and removes each file's temporary root (issue #605). It creates `bwt-XXXXXX` under the inherited temporary directory and sets `TMPDIR` to it, so every root a case makes with `os.tmpdir()` lands inside, and the preload removes the whole root when the process exits, after a failure too. Make a root with `os.tmpdir()` and never with a literal `/tmp`, which `test/unit/scratch-roots.test.ts` refuses. Once a file and everything it started have ended, the runner fails the file when its root is still on disk, and names what it held. The preload refuses a `TMPDIR` inside the checkout, where a test's fake scripts would load as ES modules (issue #579). A write that fails with `EDQUOT` reports the quota rather than a defect in the code. On macOS the default temporary directory is too long for a case's socket paths, so there the root goes under `/tmp`.
+`test/fixtures/isolation.ts` makes and removes each file's temporary root (issue #605) and sets `TMPDIR` to it. Make a root with `os.tmpdir()` and never with a literal `/tmp`, which `test/unit/scratch-roots.test.ts` refuses. The preload also refuses a `TMPDIR` inside the checkout (issue #579), and reports `EDQUOT` as a quota, not a defect. On macOS the default temporary directory is too long for a case's socket paths, so there the root goes under `/tmp`.
 
 A case that waits for an event imports `until` from `test/fixtures/until.ts` and doesn't pass a number of its own. The runner passes each file its per-test timeout as `BELLWETHER_TEST_TIMEOUT_MS`, and a wait gets half of it, 60 s by default. A wait of 3 s measured the runner: at a load of twice the core count it failed nine runs in ten (issue #481).
 

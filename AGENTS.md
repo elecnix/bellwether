@@ -64,15 +64,20 @@ The Claude Code server speaks MCP over stdio through its own handler in `src/int
 src/core/          herdr client, registry, watcher, classifier, outbox, spawn, resume, retire, relay records
 src/daemon/        the daemon: protocol, server, client, lock, relay, parent service
 src/integrations/  the tool list, shared by both adapters, with pi/ and claude/
+src/workflows/     the workflow runner and its frame protocol
+src/cli.ts         the bellwether command, with its flag reading in src/cli/
 bin/               the bellwether command and MCP server, run from the sources in a checkout
 dist/              one bundle per entry point, which npm publishes, built by `npm run build` from scripts/bundle.ts
 plugin/dist/       the same bundles, which the Claude Code plugin runs, built by `npm run plugin:build`, ignored on main and published to the `plugin` branch
+plugins/           the watch plugins the package ships, with their shared code in _lib/
+model/             the TLA+ specs and `check.sh`
 scripts/           the release script, the site build and the phase 0 probe scripts
 docs/              user topics, probe results and test briefs
 site/              the documentation site's page template and stylesheet
 test/unit/         tier 1
 test/integration/  tier 2: a fake herdr socket and the daemon
 test/lab/          tier 3: a real isolated herdr server
+test/fixtures/     the fakes and the preloads the tiers share
 ```
 
 ## Gates

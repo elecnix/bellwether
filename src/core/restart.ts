@@ -92,7 +92,7 @@ import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { claudeTranscriptPath, sessionFrom } from './transcript.ts';
 import { readAppended } from './transcript-cursor.ts';
 import { PLUGIN_FAILURE_WINDOW_MS, pluginCacheWindow, skippedServers, type PluginFailure } from './plugin-cache.ts';
-import { harnessFor, harnessNamed, requireHarness, resolveTranscript } from './harnesses/index.ts';
+import { harnessFor, harnessNamed, requireHarness, resolveTranscript, panelessRefusal } from './harnesses/index.ts';
 import { agentNameFor } from './agent-name.ts';
 import type { ChildFiles } from './harnesses/types.ts';
 import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelMissing, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
@@ -709,6 +709,8 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
   // A lost answer leaves the far side's state unknown: the session may already run in a new pane there (issue #211).
   if (child.restartInDoubt) throw new RestartRefused(`the outcome of the last restart of ${child.name} on machine ${child.restartInDoubt.host} is unknown since ${child.restartInDoubt.at}, so a second restart could start the session twice. The daemon there keeps its answer, and this daemon takes it when the connection to ${child.restartInDoubt.host} returns; restart it after that.`);
   requireAuthority(child, 'restart', {}, (message) => new RestartRefused(message));
+  const paneless = panelessRefusal(child, 'restarted');
+  if (paneless) throw new RestartRefused(paneless);
   const session = sessionOf(child);
   if (!session) throw new RestartRefused(await withSessionCause(`${child.name} (child ${child.id}, pane ${child.paneId || 'none'}) has no recorded session, so agent_restart cannot reopen it. Resume it once with agent_spawn and resume, which records the session herdr reports.`, client, requireHarness(child.kind), child));
   // A record's pane can lag the pane that runs its session, as a resume by hand

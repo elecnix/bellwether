@@ -26,13 +26,19 @@ export const MUTE_GRACE_MS = 60_000;
  * not exited, whose harness reports through a Bellwether adapter, and that no
  * start, restart, crossing or known missing adapter explains. An adopted child
  * that held no adapter from the start carries `noAdapter`, which its parent
- * already read at the adoption (issue #149).
+ * already read at the adoption (issue #149). A child whose harness starts its
+ * server on demand is never judged by its connections.
  */
 export function judgedForMute(child: ChildRecord, now: number): 'judge' | 'later' | 'skip' {
   if (child.exitedAt || child.mute || hostOf(child) !== LOCAL_HOST) return 'skip';
   if (child.noAdapter && heldByAdoption(child)) return 'skip';
   const reports = harnessFor(child.kind)?.reports;
   if (!reports || reports.via === 'none') return 'skip';
+  // A harness that starts the child's server only for a tool call leaves no
+  // connection between calls, so the absence of one says nothing: its tools,
+  // parent_report among them, were listed when the session was created, and a
+  // failed start of the server shows in that call's own answer (docs/pest.md).
+  if (harnessFor(child.kind)?.runs?.adapter === 'on-demand') return 'skip';
   const starting = child.startingUntil !== undefined && Date.parse(child.startingUntil) > now;
   if (starting || child.closing || child.restartRequestedAt || isMoving(child, now)) return 'later';
   return 'judge';

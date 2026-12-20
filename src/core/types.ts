@@ -398,8 +398,12 @@ export type ReportStatus = 'done' | 'needs-input' | 'progress';
  */
 export type ReportVia = 'tool' | 'shell';
 
-/** The harnesses a parent session runs in, which have a Bellwether adapter. A child's harness is any name in the harness registry. */
-export type Harness = 'pi' | 'claude-code' | 'opencode';
+/**
+ * The harnesses a session's adapter says hello as. A child's harness is any
+ * name in the harness registry. A pest session says hello as itself, through
+ * the child server its MCP client starts (docs/pest.md).
+ */
+export type Harness = 'pi' | 'claude-code' | 'opencode' | 'pest';
 
 /**
  * The harness session herdr reports for a pane: `kind` is `id` for Claude Code,

@@ -42,28 +42,6 @@ const SCAN_MS = 500;
 /** How long after a push the parent's own status is judged, before one resend. */
 const RESEND_AFTER_MS = 20_000;
 
-// Claude Code is this server's parent process. It starts its servers before a
-// resume picks a session, and keeps them across a /resume, so the session it
-// shows now comes from its sessions file, and the environment stands in only
-// until that file exists (issue #184).
-const startedAs = process.env['CLAUDE_CODE_SESSION_ID'] ?? `pid-${process.ppid}`;
-let session = currentClaudeSession(claudeConfigDir(), process.ppid, startedAs);
-// Claude Code puts this server's message in its session only when a channel
-// flag on its command line loaded the server as a channel. A child's own
-// server always is one, because the spawn passes the flag. The entry is sent
-// in the hello, so the daemon can name it when the session takes no message
-// (issue #308).
-const channelFlag = bellwetherChannelFlag(processArgv(process.ppid));
-// Every channel the session loaded, so a restart rebuilds all of them and not
-// only Bellwether's own (issue #517).
-const channels = channelEntries(processArgv(process.ppid));
-const asChannel = channelFlag !== undefined;
-const pane = process.env['HERDR_PANE_ID'];
-const workspace = process.env['HERDR_WORKSPACE_ID'];
-const cwd = process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd();
-const depth = Number.parseInt(process.env['BELLWETHER_DEPTH'] ?? '0', 10) || 0;
-const maxDepth = maxDepthFromEnv();
-
 /** The value after a flag, in the `--child <id>` or `--child=<id>` form. */
 function argument(argv: string[], flag: string): string | undefined {
   const index = argv.indexOf(flag);
@@ -71,10 +49,43 @@ function argument(argv: string[], flag: string): string | undefined {
   return argv.find((arg) => arg.startsWith(`${flag}=`))?.slice(flag.length + 1);
 }
 
+// The same server runs for a harness other than Claude Code when the child's
+// MCP configuration names it with `--harness` and `--session`, as a pest
+// child's does (docs/pest.md). That harness's MCP client starts the server
+// for a tool call and takes no channel notification, so the parts below that
+// read Claude Code's sessions file, its transcript and its pane stay off.
+const ownArgs = process.argv.slice(2);
+const namedHarness = argument(ownArgs, '--harness');
+const harness: 'claude-code' | 'pest' = namedHarness === 'pest' ? 'pest' : 'claude-code';
+const claudeSide = harness === 'claude-code';
+const namedSession = argument(ownArgs, '--session');
+
+// Claude Code is this server's parent process. It starts its servers before a
+// resume picks a session, and keeps them across a /resume, so the session it
+// shows now comes from its sessions file, and the environment stands in only
+// until that file exists (issue #184).
+const startedAs = process.env['CLAUDE_CODE_SESSION_ID'] ?? `pid-${process.ppid}`;
+let session = claudeSide ? currentClaudeSession(claudeConfigDir(), process.ppid, startedAs) : (namedSession ?? startedAs);
+// Claude Code puts this server's message in its session only when a channel
+// flag on its command line loaded the server as a channel. A child's own
+// server always is one, because the spawn passes the flag. The entry is sent
+// in the hello, so the daemon can name it when the session takes no message
+// (issue #308).
+const channelFlag = claudeSide ? bellwetherChannelFlag(processArgv(process.ppid)) : undefined;
+// Every channel the session loaded, so a restart rebuilds all of them and not
+// only Bellwether's own (issue #517).
+const channels = claudeSide ? channelEntries(processArgv(process.ppid)) : [];
+const asChannel = channelFlag !== undefined;
+const pane = process.env['HERDR_PANE_ID'];
+const workspace = process.env['HERDR_WORKSPACE_ID'];
+const cwd = process.env['CLAUDE_PROJECT_DIR'] ?? process.cwd();
+const depth = Number.parseInt(process.env['BELLWETHER_DEPTH'] ?? '0', 10) || 0;
+const maxDepth = maxDepthFromEnv();
+
 // The spawn's MCP config names the child with --child. A server loaded some
 // other way may still sit in a child's pane, so it passes the id its tab
 // carries, and the daemon checks either one against the record it holds.
-const childId = argument(process.argv.slice(2), '--child') ?? process.env['BELLWETHER_CHILD'];
+const childId = argument(ownArgs, '--child') ?? process.env['BELLWETHER_CHILD'];
 const reportsTo = process.env['BELLWETHER_PARENT'] || undefined;
 
 const mcp = new McpServer(
@@ -144,7 +155,7 @@ const channelOpen = new Promise<void>((resolve) => {
   openChannel = resolve;
 });
 mcp.oninitialized = () => {
-  log('Claude Code finished the MCP handshake; the channel takes notifications');
+  log(claudeSide ? 'Claude Code finished the MCP handshake; the channel takes notifications' : 'pest finished the MCP handshake; this server offers tools only');
   openChannel();
 };
 
@@ -331,6 +342,7 @@ let scan = new ReceiptScan(session, cwd, claudeConfigDir());
  * parent id, the tools and the adoption this server answers to.
  */
 function followSession(): void {
+  if (!claudeSide) return;
   const now = currentClaudeSession(claudeConfigDir(), process.ppid, startedAs);
   if (now === session) return;
   log('session changed from', session, 'to', now);
@@ -351,7 +363,7 @@ function readReceipt(receipt: string): void {
 }
 
 function scanReceipts(): void {
-  if (!daemon) return;
+  if (!daemon || !claudeSide) return;
   followSession();
   const unread = daemon.unread().filter((entry) => !entry.read);
   if (!unread.length && !unreadMessages.size && !unreadWatch.size) return;
@@ -431,8 +443,8 @@ mcp.connect();
 ready = (async () => {
   try {
     daemon = await DaemonClient.start({
-      harness: 'claude-code',
-      gateway: claudeGateway({ env: process.env, argv: processArgv(process.ppid), cwd }),
+      harness,
+      ...(claudeSide ? { gateway: claudeGateway({ env: process.env, argv: processArgv(process.ppid), cwd }) } : {}),
       session,
       cwd,
       host: hostName() || os.hostname(),
@@ -450,7 +462,8 @@ ready = (async () => {
       // with the hello, so a daemon that cannot push a message names the flag
       // it found (issue #308).
       // A watch event takes the same channel, so only such a session accepts it, and any other keeps its events in the inbox for watch_read.
-      accepts: childId || asChannel ? ['message', 'tools', 'watch'] : ['tools'],
+      // A pest session takes its messages through pest's own inbox, so its server takes only a tool list.
+      accepts: !claudeSide ? ['tools'] : childId || asChannel ? ['message', 'tools', 'watch'] : ['tools'],
       channel: channelFlag ?? null,
       ...(channels.length ? { channels } : {}),
       // One id for this server's process, so the daemon can end what an

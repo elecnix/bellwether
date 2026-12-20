@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { withChildLock } from './child-lock.ts';
 import { recordDeparture } from './departures.ts';
-import { harnessFor } from './harnesses/index.ts';
+import { harnessFor, panelessRefusal } from './harnesses/index.ts';
 import { missingIntegration } from './herdr-integration.ts';
 import { LOCAL_HOST, hostOf, type ClientFor } from './machine.ts';
 import { removeChildFiles } from './mcp-config.ts';
@@ -335,6 +335,8 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
   if (!first) throw new Error(`No Bellwether registry for ${parentId}.`);
   const found = childById(first, request.child);
   if (!found) throw new Error(`No child of this session matches "${request.child}". Call agent_list to see them.`);
+  const paneless = panelessRefusal(found, verb === 'move' ? 'moved' : 'teleported');
+  if (paneless) throw new Error(paneless);
   const source = hostOf(found);
   const target = normalizeHost(request.machine) ?? pickTarget(await deps.knownHosts(), source);
   const by = deps.by ?? parentId;

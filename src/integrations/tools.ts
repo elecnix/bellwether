@@ -832,7 +832,12 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     });
     const where = child.host === LOCAL_HOST ? '' : ` on machine ${child.host}`;
     const room = child.ownsWorkspace ? `, in workspace ${workspaceName(child)}, which Bellwether created for it` : options.workspace && child.workspaceId ? `, in workspace ${workspaceName(child)}` : '';
-    const lines = [`${child.name} started as a ${child.kind} agent${where} in pane ${child.paneId}, tab ${child.tabId ?? child.paneId}${room}${child.route ? `, on route ${routeLabel(child.route)}` : ''}.`, `Bellwether watches it, and your next turn starts when it changes state.`, `herdr link: ${link}`];
+    // A child that runs on its harness's own server has no pane, tab or herdr link to give, and its session is what names it there.
+    const onServer = serverRuns(child) !== undefined;
+    const started = onServer
+      ? `${child.name} started as a ${child.kind} agent${where} on ${child.kind}'s server, as session ${child.session?.value ?? 'unknown'}.`
+      : `${child.name} started as a ${child.kind} agent${where} in pane ${child.paneId}, tab ${child.tabId ?? child.paneId}${room}${child.route ? `, on route ${routeLabel(child.route)}` : ''}.`;
+    const lines = [started, `Bellwether watches it, and your next turn starts when it changes state.`, ...(onServer ? [] : [`herdr link: ${link}`])];
     // The claim shows here, while a person can still stop it (issue #341).
     const placed = placementNote(child.host, linked, ownPaneHerdr(record), pinned, farSessionOf(client));
     if (placed) lines.push(placed);

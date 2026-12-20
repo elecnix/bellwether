@@ -92,6 +92,18 @@ test('a pest spawn creates the session on pest\'s server under the id Bellwether
   assert.match(harnessNote ?? '', /no pane/);
 });
 
+test('the spawn reply of a pest child names its session, and no pane, tab or herdr link', async (t) => {
+  const space = await room(t);
+  const watcher = new Watcher({ client: space.client, parentId: space.parentId, onEntries: () => {}, tickMs: 50 });
+  t.after(() => watcher.stop());
+  const ctx: ToolContext = { client: space.client, clientFor: async () => space.client, parentId: space.parentId, watcher };
+  const reply = await runBellwetherTool(ctx, 'agent_spawn', { kind: 'pest', name: 'tern', prompt: 'do it', cwd: space.cwd }, {});
+  const child = readParent(space.parentId)?.children.find((entry) => entry.name === 'tern');
+  assert.ok(child, reply);
+  assert.match(reply, new RegExp(`tern started as a pest agent on pest's server, as session bw-${child.id}\\.`));
+  assert.doesNotMatch(reply, /in pane|, tab |herdr link/);
+});
+
 test('a pest child wakes its parent at the end of each turn, takes a message by pest\'s inbox, answers agent_read and stops', async (t) => {
   const space = await room(t);
   const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pest', name: 'tern', prompt: 'do it', cwd: space.cwd });

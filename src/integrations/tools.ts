@@ -9,7 +9,7 @@ import os from 'node:os';
 import { HerdrApiError, HerdrClient, type HerdrPane } from '../core/herdr-client.ts';
 import { BLANK_SCREEN, shownScreen } from '../core/screen.ts';
 import { spawnChild, type RegisterRemote, type SpawnOptions } from '../core/spawn.ts';
-import { harnessFor, harnessNamed, locateTranscript } from '../core/harnesses/index.ts';
+import { harnessFor, harnessNamed, locateTranscript, serverRuns } from '../core/harnesses/index.ts';
 import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDepth, freedSelf, grantDepth, raiseOwnDepth, raiseTree, requestDepth, resendFarDepth, sessionCeiling, settleFarForwards, type DepthIO, type DepthUpstream } from '../core/depth.ts';
 import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
@@ -1069,6 +1069,17 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   // Pane ids are scoped to one herdr server, so every call goes to the child's host.
   const herdr = await clientFor(ctx, hostOf(child), child.paneHerdr);
 
+  // A child whose run lives on its harness's server has no pane: its reads,
+  // messages and stop go to that server, and herdr is never asked about it.
+  const runs = serverRuns(child);
+  if (runs && name === 'agent_read') {
+    if (typeof args['lines'] === 'number') throw new Error(`${child.name} has no screen to read: its session runs on ${harnessFor(child.kind)?.label ?? 'its harness'}'s own server and has no pane. Call agent_read without lines for its last answer.`);
+    const note = goneCwdLine(child, ctx.retireOps ?? realRetireOps()) ?? (child.retireOutcome ? retireLine(child) : undefined);
+    const last = await runs.last(child);
+    const answer = last.text ?? (last.failed ? `${child.name}'s last turn failed: ${last.failed}` : (harnessFor(child.kind)?.conversation.pending?.(child).note ?? `${child.name} has no answer yet.`));
+    return note ? `${note}\n${answer}` : answer;
+  }
+
   if (name === 'agent_read') {
     // herdr reuses a closed pane's id, so a read of the recorded pane must find
     // this child's session there, or it would show a stranger's screen.
@@ -1088,6 +1099,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     requireAuthority(child, 'message');
     const text = optionalString(args['text']);
     const keys = Array.isArray(args['keys']) ? (args['keys'] as string[]) : undefined;
+    if (keys?.length && runs) throw new Error(`${child.name} takes no keys: its session runs on ${harnessFor(child.kind)?.label ?? 'its harness'}'s own server and has no pane. Send text with agent_send.`);
     if (keys?.length) {
       // Keys go into a pane, so the pane must be the child's: herdr reuses a
       // closed pane's id, and a working child's turn is not a parent's to cut
@@ -1113,7 +1125,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // the person's answer.
     const cards = await cardAsk(ctx, cardAgent(child.kind, child.session?.value), args['orphan_cards'] === true, child.name);
     if (cards.refusal) throw new Error(cards.refusal);
-    if (!args['force'] && (child.lastStatus === 'working' || child.lastStatus === 'blocked')) {
+    if (!args['force'] && runs && child.lastStatus === 'working') {
+      return `${child.name} is working, so agent_stop refused to stop it. Pass force to stop it anyway. Its session runs on ${harnessFor(child.kind)?.label ?? 'its harness'}'s own server, so agent_read gives its last answer rather than a screen.`;
+    }
+    if (!args['force'] && !runs && (child.lastStatus === 'working' || child.lastStatus === 'blocked')) {
       // Pane feature: agent_stop shows the parent what the busy child is doing.
       const tail = shownScreen(await herdr.paneRead({ paneId: child.paneId, source: 'recent_unwrapped', lines: 20 }).catch(() => BLANK_SCREEN));
       return `${child.name} is ${child.lastStatus}, so agent_stop refused to close it. Pass force to close it anyway.\n${tail}`;
@@ -1147,7 +1162,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       // herdr reuses a closed tab's id, so the tab about to close must hold this
       // child's session: another session there is not this parent's to end. This
       // check runs before any workflow stops, so a refusal here stops nothing.
-      requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
+      if (!runs) requirePaneSession(child, await herdr.agentList().catch(() => undefined), 'stop', child.tabId ? 'tab' : 'pane');
       // Every check that can refuse the stop has passed, so the far workflows stop now, and then the local ones.
       const farStopped = (await far?.stop()) ?? [];
       // The stop retires the child: the intent is written before the tab closes,
@@ -1165,9 +1180,10 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // dropped with no event reaching the watcher leaves it: the stop finishes
     // the record instead of failing on a close of nothing.
     let alreadyGone = false;
-    const closeTarget = child.tabId ? herdr.tabClose(child.tabId) : herdr.paneClose(child.paneId);
+    // A session on its harness's server stops through that server, for good.
+    const closeTarget = runs ? runs.stop(child) : child.tabId ? herdr.tabClose(child.tabId) : herdr.paneClose(child.paneId);
     await closeTarget.catch((error: unknown) => {
-      if (!closedAlready(error)) throw error;
+      if (runs || !closedAlready(error)) throw error;
       alreadyGone = true;
     });
     updateChild(ctx.parentId, child.id, (entry) => {

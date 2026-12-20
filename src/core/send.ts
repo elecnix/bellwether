@@ -15,10 +15,10 @@ import crypto from 'node:crypto';
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
-import { harnessFor } from './harnesses/index.ts';
+import { harnessFor, type HarnessEntry } from './harnesses/index.ts';
 import { paneGate, paneRefusalText } from './pane-gate.ts';
-import { updateChild } from './registry.ts';
-import { messageDropped, messageHeld, messageNeverSent, messagePushed, messageSending, messageTyped, messageUnanswered, phaseOf, preview, relayAnswerLost, toReplay, type NewMessage, type Typing } from './delivery.ts';
+import { readParent, updateChild } from './registry.ts';
+import { messageDropped, messageHeld, messageNeverSent, messagePushed, messageRead, messageSending, messageTyped, messageUnanswered, phaseOf, preview, relayAnswerLost, toReplay, type NewMessage, type Typing } from './delivery.ts';
 import type { ChildMessage, ChildRecord } from './types.ts';
 import type { InboxMessage } from '../daemon/protocol.ts';
 
@@ -240,6 +240,7 @@ export function sessionPathRefusal(child: Pick<ChildRecord, 'kind' | 'host' | 'l
 const VIA_LABEL: Record<string, string> = {
   'claude-channel': 'Bellwether channel',
   'pi-message': 'Bellwether pi extension',
+  command: "harness's inbox command",
 };
 
 /** The adapter a session's acknowledgement names, in the words a reply uses. */
@@ -252,6 +253,10 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
   const { child, parentId, text } = input;
   const id = input.id ?? `m-${crypto.randomBytes(4).toString('hex')}`;
   const at = new Date().toISOString();
+  // A session that lives on its harness's server takes a message through that
+  // harness's own command, and has no pane to type into (docs/pest.md).
+  const runs = harnessFor(child.kind)?.runs;
+  if (runs && harnessFor(child.kind)?.inbox.via === 'command') return messageByCommand(input, runs, id, at);
   const refusal = sessionPathRefusal(child, input.inbox);
   const brief = input.brief ? { brief: input.brief.n } : {};
   let reason = refusal;
@@ -384,6 +389,64 @@ export async function messageChild(input: MessageInput): Promise<MessageOutcome>
   // not a start's promise, and its reply names the pane that took it.
   await input.beforeTyping?.();
   return typeInto(input, id, at, reason ?? input.typedReason ?? 'the session path was not available');
+}
+
+/**
+ * A message to a session on its harness's server: the harness's deliver
+ * command puts it in the session's inbox, under this message's id, so a second
+ * delivery of the same id replaces it rather than adding a copy. The
+ * harness's receipt, read now and at each change in the session's folder,
+ * marks it read once the conversation holds it. Nothing is ever typed: a
+ * session there has no pane, and a delivery that fails leaves the message on
+ * the record as never delivered.
+ */
+async function messageByCommand(input: MessageInput, runs: NonNullable<HarnessEntry['runs']>, id: string, at: string): Promise<MessageOutcome> {
+  const { child, parentId, text } = input;
+  const label = harnessFor(child.kind)?.label ?? child.kind;
+  const fresh: NewMessage = { id, at, text, from: input.from, ...(input.brief ? { brief: input.brief.n } : {}) };
+  const refuse = (why: string): never => {
+    updateChild(parentId, child.id, (entry) => {
+      messageDropped(entry, id);
+      messageNeverSent(entry, fresh, why);
+    });
+    throw new Error(`${child.name}'s ${label} session did not take message ${id}: ${why.replace(/\.$/, '')}. Nothing was typed, because a ${label} session has no pane, and the message stays on the record as never delivered.`);
+  };
+  if (child.exitedAt) refuse('it has exited');
+  let sent!: ChildMessage;
+  updateChild(parentId, child.id, (entry) => {
+    sent = messageSending(entry, fresh);
+  });
+  try {
+    await runs.deliver(child, { id, from: input.from, text });
+  } catch (error) {
+    refuse((error as Error).message);
+  }
+  let message = update(parentId, child.id, sent, (entry) => messagePushed(entry, id, 'command'));
+  // A server that stopped would leave the message waiting in the inbox, so the delivery starts one.
+  await runs.ensure(child).catch(() => {});
+  await checkCommandReceipts(parentId, readParent(parentId)?.children.find((entry) => entry.id === child.id) ?? child).catch(() => {});
+  message = readParent(parentId)?.children.find((entry) => entry.id === child.id)?.messages?.find((entry) => entry.id === id) ?? message;
+  const read = message.readAt ? ` Its conversation already holds it, as of ${message.readAt}.` : ' agent_list shows when its conversation holds it, and if it exits first, the exit event says it never did.';
+  return { message, text: `Delivered to ${child.name}'s ${label} inbox as message ${id}, through ${label}'s own deliver command; nothing was typed, because a ${label} session has no pane. An idle ${child.name} starts a turn on it, and a busy one takes it when its turn allows.${read}` };
+}
+
+/**
+ * Mark read each message a session on its harness's server holds now, by the
+ * harness's own receipt. The watcher calls this at each change in the
+ * session's folder, and a delivery calls it right after its push.
+ */
+export async function checkCommandReceipts(parentId: string, child: ChildRecord): Promise<void> {
+  const entry = harnessFor(child.kind);
+  const runs = entry?.runs;
+  if (!runs || entry.inbox.via !== 'command') return;
+  for (const message of child.messages ?? []) {
+    if (message.via !== 'command' || phaseOf(message) !== 'pushed') continue;
+    if (!(await runs.received(child, message.id))) continue;
+    const at = new Date().toISOString();
+    updateChild(parentId, child.id, (record) => {
+      messageRead(record, message.id, at, 'command');
+    });
+  }
 }
 
 /**

@@ -191,9 +191,12 @@ export type ReportPath =
  * puts the message in the session as a channel notification. `pi-message` is
  * the child's Bellwether pi extension, which hands it to pi's sendMessage. A
  * harness with neither says why, and its messages are typed into the pane
- * through herdr's agent.prompt.
+ * through herdr's agent.prompt. `command` is a harness whose sessions live on a
+ * server of its own: the daemon runs the harness's deliver command, and the
+ * harness's receipt says when the message entered the conversation. Nothing
+ * is ever typed for it, because it has no pane.
  */
-export type InboxPath = { via: 'claude-channel' | 'pi-message'; adopted: AdoptedInboxGap } | { via: 'none'; reason: string };
+export type InboxPath = { via: 'claude-channel' | 'pi-message' | 'command'; adopted: AdoptedInboxGap } | { via: 'none'; reason: string };
 
 /**
  * What a session's hello said about the Bellwether adapter it loads, which is
@@ -248,8 +251,12 @@ export type SessionSource =
       from: 'store';
       /** The store's path on this machine, as the harness itself resolves it, for the child about to start. */
       storePath(hooks: HarnessHooks, child: Pick<ChildRecord, 'id'>): string;
-      /** A new session id in the harness's own form, for a harness that takes one on its launch line. */
-      mint?(): string;
+      /**
+       * A new session id in the harness's own form, for a harness that takes
+       * one on its launch line. A harness whose id comes from the child's own
+       * id reads it, so a retried spawn of the same record finds one session.
+       */
+      mint?(child: Pick<ChildRecord, 'id'>): string;
       /**
        * Wait until the store shows the session with the brief line, and
        * return its id, or throw naming the store. `session` is the minted id,
@@ -312,7 +319,11 @@ export interface Conversation {
  * `detectModal`, whose marker is a selection list or a y/n question.
  */
 export interface Classification {
-  status: 'herdr';
+  /**
+   * Who reports the child's status: herdr, for a child in a pane, or the
+   * harness's own server, for a child whose run lives there (`runs`).
+   */
+  status: 'herdr' | 'server';
   dialogs: { from: 'extension' | 'hook' } | { from: 'screen'; marker: string };
   /**
    * Where the turn clock reads a turn's activity (issue #693). `events`: the
@@ -382,6 +393,58 @@ export interface ChannelForm {
    * a harness that loads channels from somewhere beside its launch line.
    */
   removalLimit?: string;
+}
+
+/** One session's state, as a harness that runs its sessions on a server of its own reports it. */
+export interface RunState {
+  session: string;
+  /** Whether a server process holds the state folder now. */
+  served: boolean;
+  /** `idle` with a turn number is a finished turn. `stopped` is for good. */
+  state: 'working' | 'idle' | 'stopped';
+  /** The newest turn's number. */
+  turn: number;
+  /** The messages that wait in the session's inbox. */
+  inbox: number;
+  /** What the last turn failed on, in the harness's words, or undefined when it finished. */
+  failed?: string;
+  /** When the session last moved, in milliseconds since the epoch. */
+  activity?: number;
+}
+
+/** What a run on a server is addressed by: the state folder (`store`) and the session in it. */
+export type ServerChild = Pick<ChildRecord, 'id' | 'name' | 'store' | 'session' | 'cwd'>;
+
+/**
+ * Where a child's run lives when no pane holds it: a server process of the
+ * harness's own, which holds many sessions in one state folder. The spawn,
+ * the watcher, agent_send, agent_read and agent_stop call these operations in
+ * place of herdr. A harness without `runs` runs each child in a pane.
+ */
+export interface ServerRuns {
+  where: 'server';
+  /**
+   * When the child's Bellwether server runs. `on-demand`: the harness starts
+   * it for a tool call and stops it when idle, so a child with no connection
+   * now is not mute. Its tools were listed when the session was created.
+   */
+  adapter: 'on-demand';
+  /** The folder whose changes mean the session moved, which the watcher watches. */
+  folder(child: ServerChild): string | undefined;
+  /** Start the server when none holds the state folder, and wait until one does. */
+  ensure(child: ServerChild): Promise<void>;
+  /** Create the session with the brief as its first prompt. Creating it again finds the same session. */
+  start(input: { child: ServerChild; briefFile: string; model?: string; mcpConfigFile?: string }): Promise<void>;
+  /** Put a message in the session's inbox, and return the harness's name for it. Delivering the same id again replaces it. */
+  deliver(child: ServerChild, message: { id: string; from: string; text: string }): Promise<string>;
+  /** Whether the session's conversation holds the message delivered under this id: the harness's receipt. */
+  received(child: ServerChild, messageId: string): Promise<boolean>;
+  /** The session's state, or undefined when the harness holds no such session. */
+  status(child: ServerChild): Promise<RunState | undefined>;
+  /** The newest answer, or what the last turn failed on. */
+  last(child: ServerChild): Promise<{ text?: string; failed?: string }>;
+  /** Stop the session for good. */
+  stop(child: ServerChild): Promise<void>;
 }
 
 export interface HarnessEntry extends HarnessDescriptor {
@@ -538,6 +601,12 @@ export interface HarnessEntry extends HarnessDescriptor {
    */
   startupFatal?: RegExp;
   classify: Classification;
+  /**
+   * Set for a harness whose runs live on a server of its own rather than in a
+   * pane (docs/pest.md). Such a child has no pane id, herdr never hears of it,
+   * and a verb that needs a pane, such as a restart or a move, refuses it.
+   */
+  runs?: ServerRuns;
   /** Whether agent_move can copy and resume this harness's session on another machine. */
   movable: boolean;
   /**

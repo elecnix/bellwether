@@ -12,6 +12,7 @@ Each `agent_spawn` kind names the harness a child runs in, and Bellwether's harn
 | `omp` | yes, after you run `herdr integration install omp` | a message through the Bellwether pi extension, typed as the fallback | herdr, as a file path | session file | the Bellwether pi extension, loaded with `-e` | herdr's omp integration, then the screen | `--session` | no | yes | if its settings load the extension |
 | `codex` | yes | a sentence that references a file | the spawn finds it in Codex's rollouts | the rollout | its own MCP server, defined in a `-c` override on its launch line | the screen | `codex resume` | no | no | no |
 | `kilo` | yes, on the native binary | a sentence that references a file in the working directory | found in kilo's store by directory, start time and prompt | kilo's store | its own MCP server, named in `KILO_CONFIG` | herdr's screen rule for kilo | `--session` | no | no | no |
+| `pest` | yes, on pest's own server, with no pane | the session's first prompt, from the brief file | the spawn picks the id, and pest's status reports it | pest's last answer | its own MCP server, named in `--mcp-config` | none | no | no | no | no |
 | `cline` | yes, in Cline's sandbox mode | a sentence that references a file | in the child's own `sessions.db` | the child's `sessions.db` | its own MCP server, named in `CLINE_MCP_SETTINGS_PATH` | the screen | no | no | no | no |
 
 Only a harness whose entry says which keys quit it can keep its pane across a restart, and the `pi` and `claude` entries do. Without those keys, a restart opens a new tab, as [recovery.md](recovery.md#restarting-an-agent) describes.
@@ -74,6 +75,12 @@ Each kind has the same three bullets, so a reader can line up two kinds. The bul
 - **Cannot:** run on another machine, resume or move. `agent_adopt` refuses it, because its server comes from the `CLINE_MCP_SETTINGS_PATH` file a spawn writes for one child.
 - **How:** each child gets Cline's sandbox mode and a data directory of its own. Its session then runs in the child's own process, with only the MCP server that `CLINE_MCP_SETTINGS_PATH` names. `-y` in `args` adds Cline's benchmark mode, and the spawn reply prints what that costs.
 
+### `pest`
+
+- **Can:** report, request retirement, request depth, and start and message children of its own within its depth ceiling. It doesn't need a pane, and herdr doesn't open a tab for it.
+- **Cannot:** run on another machine, restart, resume, move or teleport, and `agent_adopt` refuses it, because each of those works on a pane. It takes no keys, and `agent_read` gives its last answer rather than a screen.
+- **How:** its own MCP server, named in the `--mcp-config` file a spawn writes for one child. pest starts that server for each tool call, so Bellwether never calls a pest child mute for having no connection. [pest.md](pest.md) gives the commands and the refusals.
+
 ## Refusing a child no one can hear
 
 A child calls `parent_report` through a Bellwether server or extension that holds its child id. When a harness has no such server, its entry says so. `agent_spawn` then refuses the spawn before it writes a record, a brief or a tab. The refusal reads:
@@ -132,7 +139,7 @@ When a release changes a kind's entry, the running daemon must serve the argumen
 
 ## Launch details
 
-The [OpenCode](opencode.md) and [Codex](codex.md) topics cover the launch arguments, the session lookup and the refusals, and so does the [kilo](kilo.md) topic.
+The [OpenCode](opencode.md) and [Codex](codex.md) topics cover the launch arguments, the session lookup and the refusals, and so does the [kilo](kilo.md) topic. For a kind without a pane, read [pest](pest.md).
 
 An omp child starts as `omp [--model provider/id] -e <pi extension>`, and takes its brief as a message once it runs. omp takes the model as one value, either `provider/id` or a name it matches, so `agent_spawn` refuses a separate `provider` for this kind.
 

@@ -37,7 +37,7 @@ import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree } from './retire.ts';
 import type { ChannelChange, ChannelPlan, ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
-import { firstRun, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
+import { firstRun, harnessSeen, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
 import { agentNamed, firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 
@@ -441,6 +441,15 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
   // Refused before the record, so a wrong route or half a pair leaves nothing behind.
   const entry = requireHarness(options.kind);
   const host = options.host ?? LOCAL_HOST;
+  // A child whose run lives on its harness's server has no tab, no launcher and
+  // no provider of Bellwether's choosing: its harness's own configuration picks
+  // the provider and supplies the key (docs/pest.md).
+  if (entry.runs) {
+    if (options.via?.trim() && options.via.trim() !== BARE) throw new Error(`${options.name} was not started: a ${entry.label} child runs on ${entry.label}'s own server, which no route's launcher starts, and ${entry.label}'s own configuration picks the provider. Drop via.`);
+    if (options.provider) throw new Error(`${options.name} was not started: ${entry.label}'s own configuration picks the provider for a model, and Bellwether passes only model. Drop provider.`);
+    if (options.keyFile) throw new Error(`${options.name} was not started: ${entry.label}'s own configuration supplies the key, and Bellwether never handles one for it. Drop key_file.`);
+    if (options.workspace?.trim() || options.workspaceLabel !== undefined) throw new Error(`${options.name} was not started: a ${entry.label} child has no pane, so it opens in no workspace. Drop workspace.`);
+  }
   // A bare pi child takes its parent's provider and model, so it takes the
   // route that pair runs on too, unless the caller names one of the three
   // (#401). The route is the session's own child record here, or what its tab
@@ -491,10 +500,11 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
   await checkHarness(entry, options, harnessOptions.model, harnessHooks, client);
   // A warning, not a refusal: the child runs and reports, but without the
   // integration herdr reports no session, so nothing can reopen it later.
-  const unseen = await missingIntegration(client, entry);
+  const unseen = entry.runs ? undefined : await missingIntegration(client, entry);
   // The workspace is settled before the record too, so a name that matches
-  // nothing leaves nothing behind. Nothing is created yet.
-  const placement = await placeChild({
+  // nothing leaves nothing behind. Nothing is created yet. A child with no
+  // pane takes no workspace, and herdr is not asked.
+  const placement = entry.runs ? undefined : await placeChild({
     workspace: options.workspace,
     label: options.workspaceLabel,
     childName: options.name,
@@ -537,7 +547,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     name: options.name,
     kind: options.kind,
     harness: entry.harness,
-    ...firstRun({ paneId: '', host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: options.cwd, ...(store?.mint ? { session: { kind: 'id' as const, value: store.mint() } } : {}) }),
+    ...firstRun({ paneId: '', host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: options.cwd, ...(store?.mint ? { session: { kind: 'id' as const, value: store.mint({ id }) } } : {}) }),
     ...acquired('spawn'),
     ...declaredWorktree(options.ownsWorktree === true),
     ...firstPlacement({ at: now }),
@@ -559,6 +569,9 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   hooks.beforeRecord?.(child);
   // 1. The record lands before herdr is asked for anything.
   upsertChild(parent.id, child);
+  // A run on the harness's own server takes no tab: the record stands, and the
+  // server holds the session from here.
+  if (entry.runs) return spawnOnServer({ entry, runs: entry.runs, parent, child, prompt, hooks, model: harnessOptions.model, at: now });
 
   let opened: ChildTab | undefined;
   let startup: StartupWatch | undefined;
@@ -604,6 +617,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     const env = { ...childEnv(parent, child, files.piExtension), ...files.env };
     // A new workspace is made on the child's machine, through that machine's
     // herdr, and the child runs in its root pane, so it holds no empty shell.
+    if (!placement) throw new Error(`${child.name} was not started: the spawn placed it in no workspace`);
     const tab = await openChildTab(client, placement, { cwd: options.cwd, label: child.name, env, focus: options.focus ?? false }, signal);
     opened = tab;
     if (!tab.paneId) throw new Error('herdr created no pane for the child tab');
@@ -760,6 +774,52 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const integrationNote = unseen ? noSessionWarning(unseen, host, child.name) : undefined;
   const routeNote = routeSource(child.route, resolved);
   return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}), ...(launched?.note ?? farChannelNote ? { channelNote: launched?.note ?? farChannelNote } : {}) };
+}
+
+/**
+ * Start a child whose run lives on its harness's own server, after its record
+ * landed: its tool files and brief first, as any child's, then the session,
+ * created on the server with the brief as its first prompt. No tab opens and
+ * herdr is not asked. A start that fails removes the record and the files, so
+ * the parent hears nothing about a child that never ran. The session id was
+ * chosen before the record, so a retried spawn finds the same session.
+ */
+async function spawnOnServer(input: { entry: HarnessEntry; runs: NonNullable<HarnessEntry['runs']>; parent: ParentRecord; child: ChildRecord; prompt: string | undefined; hooks: SpawnHooks; model: string | undefined; at: string }): Promise<SpawnResult> {
+  const { entry, runs, parent, child, prompt, hooks } = input;
+  let briefNote: string | undefined;
+  try {
+    if (prompt === undefined) throw new Error(`${child.name} was not started: a ${entry.label} session takes its brief as its first prompt, and this spawn has no prompt.`);
+    const files = await childStartFiles(parent, child, prompt, undefined, hooks.piExtension, input.model);
+    toolsChosen(child, files.toolSource);
+    if (!files.briefFile) throw new Error(`${child.name} was not started: its brief was not written`);
+    await runs.start({ child, briefFile: files.briefFile, ...(input.model ? { model: input.model } : {}), ...(files.mcpConfigFile ? { mcpConfigFile: files.mcpConfigFile } : {}) });
+  } catch (error) {
+    removeChild(parent.id, child.id);
+    hooks.forget?.(child.id);
+    removeChildFiles(child.id, child.cwd);
+    const message = (error as Error).message;
+    throw new Error(message.startsWith(`${child.name} was not started`) ? message : `${child.name} was not started: ${message}`);
+  }
+  const started = new Date().toISOString();
+  // The server took the brief file as the session's first prompt, and its own
+  // status confirmed the session, which is the acknowledgement for a session
+  // that no pane shows.
+  const first = child.briefs?.find((brief) => brief.n === 1);
+  if (first) {
+    const delivery = briefOnLaunch(first, `${entry.label} takes the brief file as the session's first prompt, and its server holds the session`, started);
+    briefNote = deliveryNote(child, first, delivery);
+  }
+  updateChild(parent.id, child.id, (record) => {
+    harnessSeen(record, started);
+    toolsChosen(record, child.toolSource);
+    const brief = record.briefs?.find((entry) => entry.n === 1);
+    if (brief && first?.delivery) briefDelivered(brief, first.delivery);
+    if (child.model && !record.model) record.model = child.model;
+  });
+  harnessSeen(child, started);
+  if (child.session) learnChild(parent, child);
+  const harnessNote = entry.spawnNote?.(child, []);
+  return { child, link: '', ...(harnessNote ? { harnessNote } : {}), ...(briefNote ? { briefNote } : {}) };
 }
 
 /**

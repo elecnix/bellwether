@@ -2577,7 +2577,7 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const cwd = text(parent['cwd']);
   const host = text(parent['host']);
   const herdrSocket = text(parent['herdrSocket']);
-  if (harness !== 'pi' && harness !== 'claude-code') throw new ProtocolError('invalid_hello', 'the parent harness must be pi or claude-code');
+  if (harness !== 'pi' && harness !== 'claude-code' && harness !== 'pest') throw new ProtocolError('invalid_hello', 'the parent harness must be pi, claude-code or pest');
   if (!session || !cwd || !host || !herdrSocket) throw new ProtocolError('invalid_hello', 'the parent needs a session, cwd, host and herdr socket');
   const depth = typeof parent['depth'] === 'number' && Number.isFinite(parent['depth']) ? parent['depth'] : 0;
   const optional = (key: string): string | undefined => (typeof parent[key] === 'string' && parent[key] ? (parent[key] as string) : undefined);

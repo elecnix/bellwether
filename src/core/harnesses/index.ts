@@ -10,15 +10,16 @@ import { codex } from './codex.ts';
 import { kilo } from './kilo.ts';
 import { omp } from './omp.ts';
 import { opencode } from './opencode.ts';
+import { pest } from './pest.ts';
 import { pi } from './pi.ts';
 import type { TranscriptLookup } from '../transcript.ts';
 import type { HarnessEntry } from './types.ts';
 import { agentKinds, registerDescriptor } from './kinds.ts';
 
-export type { HarnessEntry, HarnessHooks, HerdrRequester, HarnessSession, ChildFiles, LaunchInput, LocalContext, RouteSettings, VersionProbe } from './types.ts';
+export type { HarnessEntry, RunState, ServerChild, ServerRuns, HarnessHooks, HerdrRequester, HarnessSession, ChildFiles, LaunchInput, LocalContext, RouteSettings, VersionProbe } from './types.ts';
 
 /** The entries, in the order agent_spawn lists its kinds. */
-const HARNESSES: HarnessEntry[] = [pi, claude, codex, opencode, kilo, cline, omp];
+const HARNESSES: HarnessEntry[] = [pi, claude, codex, opencode, kilo, cline, omp, pest];
 
 /** Every harness Bellwether knows, by its herdr kind. */
 export function harnesses(): readonly HarnessEntry[] {
@@ -84,6 +85,26 @@ export function briefArgument(kind: string, file: string): string | undefined {
 export function spawnRefusal(entry: HarnessEntry, name: string): string | undefined {
   if (entry.reports.via !== 'none') return undefined;
   return `${name} was not started: ${entry.reports.reason}. A ${entry.kind} child cannot be adopted either, because its session would hold no Bellwether adapter: see docs/harnesses.md.`;
+}
+
+/**
+ * The operations of the server a child's run lives on, or undefined for a
+ * child that runs in a pane. Every verb that would ask herdr about the child's
+ * pane asks this first.
+ */
+export function serverRuns(child: { kind: string } | undefined): NonNullable<HarnessEntry['runs']> | undefined {
+  return child ? harnessFor(child.kind)?.runs : undefined;
+}
+
+/**
+ * Why a verb that needs a pane cannot act on this child, or undefined when it
+ * can: a child whose run lives on its harness's server has no pane to restart,
+ * move, teleport or resume into (docs/pest.md).
+ */
+export function panelessRefusal(child: { kind: string; name: string } | undefined, verb: string): string | undefined {
+  const entry = child ? harnessFor(child.kind) : undefined;
+  if (!child || !entry?.runs) return undefined;
+  return `${child.name} cannot be ${verb}: it is a ${entry.label} child, whose session runs on ${entry.label}'s own server and has no pane. Stop it with agent_stop and spawn another, or message it with agent_send.`;
 }
 
 /**

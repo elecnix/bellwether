@@ -4,7 +4,7 @@
 // writing its entry and naming it in the registry (`index.ts`).
 import type { StartupDialogSet } from '../startup-dialogs.ts';
 import type { ToolSource } from '../tool-source.ts';
-import type { TranscriptLookup } from '../transcript.ts';
+import type { FoundTranscript, TranscriptLookup } from '../transcript.ts';
 import type { ChildRecord, ChildSession, ModelPair } from '../types.ts';
 import type { SessionWork, TurnError } from '../transcript.ts';
 import type { HarnessDescriptor } from './kinds.ts';
@@ -270,6 +270,13 @@ export type SessionSource =
 export interface Conversation {
   /** Where the transcript of a session is, or why there is none. */
   locate(session: string | undefined, cwd: string | undefined): TranscriptLookup;
+  /**
+   * The transcript of a session this machine holds no record of, found among
+   * the harness's transcript roots on this machine, with the folder the
+   * transcript records it ran in. Undefined when the harness keeps no folder
+   * to read, or no transcript on this machine names the session (issue #861).
+   */
+  foundTranscript?(sessionId: string): FoundTranscript | undefined;
   /** The child's last answer, read from its store, for a harness whose conversation is not a transcript file. */
   lastMessage?(child: ChildRecord): string | undefined;
   /** What agent_read says when the store holds no answer yet: a note, and whether the screen should follow it. */

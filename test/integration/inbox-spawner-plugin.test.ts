@@ -122,7 +122,8 @@ test('a start resumes the session through the daemon once, and a second frame of
     { type: 'start-started', id: 's_example1', host: 'example-self', place: 'pane w1:p7' },
   ]);
   assert.equal(r.requests.length, 1);
-  assert.deepEqual({ ...r.requests[0], text: undefined }, { key: 'inbox:c1:1', to: 'session:claude-code-example-8d93', card: 'c1', by: 'person', text: undefined });
+  assert.deepEqual({ ...r.requests[0], text: undefined }, { key: 'inbox:c1:1', to: 'session:claude-code-example-8d93', card: 'c1', by: 'person', host: 'example-self', text: undefined });
+  assert.equal(r.requests[0]?.text, '', 'the request carries no text of its own');
   r.inbox.start(start({ id: 's_example2' }));
   await r.inbox.until('the repeat', () => steps(r.inbox, 's_example2').length === 2);
   assert.deepEqual(steps(r.inbox, 's_example2').map((frame) => frame.type), ['start-accepted', 'start-started']);

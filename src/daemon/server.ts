@@ -3437,8 +3437,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (resumedHere && hello.paneId && hello.session) await services.get(resumedHere.parentId)?.sessionSaidHello?.(hello.paneId, hello.session);
         const pending = session.service.pending();
         reply({ type: 'hello', protocol: ownProtocol, parentId: session.parentId, pid, pending, ...rosterFor(session.service, pending), version: BELLWETHER_VERSION, build: BELLWETHER_BUILD_ID, minProtocol: MIN_CLIENT_PROTOCOL, features: SERVED, tools });
-        // A session restarted on another route or model reads what changed once, in its session.
-        if (!hello.childId && request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
+        // A session restarted on another route or model, or whose restart failed,
+        // reads what changed once, in its session. A session that is also a child
+        // says hello from its own child server with its child id, and the notice
+        // sits on its own record all the same, so that hello tells it too: without
+        // it, the failure line doctor prints for the session never clears.
+        if (request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
         // A hello from another herdr session while this session's children live elsewhere here: said once, at this hello (issue #504).
         const split = request.parent.accepts?.includes('message') ? splitNotice(readParent(session.parentId) ?? { children: [] }, ownPaneHerdr(hello)) : undefined;
         if (split && socket.writable) {

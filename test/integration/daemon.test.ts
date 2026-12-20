@@ -193,6 +193,31 @@ test('a session restarted on another launch reads what changed once, in its sess
   space.cleanup();
 });
 
+test('a session that is also a child reads its failed restart from its own server, and doctor stops reporting it', async () => {
+  const space = workspace();
+  const fake = fakeFactory();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+  // A child that restarted itself and did not come back holds the failure and
+  // its notice on its own record. Its tools come from its child server, which
+  // says hello with the child id its parent gave it.
+  const id = registryId('claude-code', 'restarted-child');
+  const at = new Date().toISOString();
+  saveParent({ ...emptyParent('claude-code', 'restarted-child', '/tmp', { host: 'machine' }), restartFailed: { at, oldPane: 'w1:p1', session: 'restarted-child', error: 'herdr detected no claude in the new pane', reopen: 'bellwether resume claude-code-restarted-child' }, restartNotice: { at, text: `Bellwether could not restart this session at ${at}: herdr detected no claude in the new pane.` } });
+  const hello = { ...parent('restarted-child'), harness: 'claude-code' as const, childId: 'c-own', accepts: ['message', 'tools'] };
+
+  const seen: InboxMessage[] = [];
+  const client = await DaemonClient.connect(hello, { home: space.home, spawn: false });
+  assert.equal(client.parentId, id);
+  client.onMessage((message) => seen.push(message));
+  await until(() => seen.length === 1);
+  assert.match(seen[0]?.text ?? '', /could not restart this session/);
+  assert.ok(readParent(id)?.restartNotice?.toldAt, 'the record says the session read it');
+  assert.equal(readParent(id)?.restartFailed, undefined, 'the failure doctor reports goes with the notice');
+  await client.close();
+  await daemon.close();
+  space.cleanup();
+});
+
 test('an entry the daemon settled arrives read, and the client drops it rather than resending it', async () => {
   const space = workspace();
   const fake = fakeFactory();

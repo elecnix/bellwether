@@ -36,9 +36,11 @@ export const KILO: HarnessDescriptor = { kind: 'kilo', harness: 'kilo', label: '
 // An older daemon refuses cline without -y, or starts it without a sandbox.
 export const CLINE: HarnessDescriptor = { kind: 'cline', harness: 'cline', label: 'Cline', since: { protocol: 4, version: '0.1.5' } };
 export const OMP: HarnessDescriptor = { kind: 'omp', harness: 'omp', label: 'omp', since: { protocol: 4, version: '0.1.5' } };
+// An older daemon does not know the kind, and would open a pane for it.
+export const PEST: HarnessDescriptor = { kind: 'pest', harness: 'pest', label: 'pest', since: { protocol: 6, version: '0.1.42' } };
 
 /** The descriptors, in the order agent_spawn lists its kinds. */
-const DESCRIPTORS: HarnessDescriptor[] = [PI, CLAUDE, CODEX, OPENCODE, KILO, CLINE, OMP];
+const DESCRIPTORS: HarnessDescriptor[] = [PI, CLAUDE, CODEX, OPENCODE, KILO, CLINE, OMP, PEST];
 
 /** Every harness Bellwether knows, by its descriptor. */
 export function descriptors(): readonly HarnessDescriptor[] {

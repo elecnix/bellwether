@@ -15,7 +15,7 @@ import { readParent, updateChild } from './registry.ts';
 import type { NextBrief } from './brief-history.ts';
 import { holdsSession, resumableChild, resumeArgs, resumeChild, sessionOf, type HarnessSession, type ResumeOptions } from './resume.ts';
 import { herdrLink, nextLaunch } from './spawn.ts';
-import { agentKinds, harnessFor } from './harnesses/index.ts';
+import { agentKinds, harnessFor, panelessRefusal } from './harnesses/index.ts';
 import { BARE, routeLabel } from './routes.ts';
 import { isMoving } from './move-plan.ts';
 import { messageChild, type Inbox } from './send.ts';
@@ -167,6 +167,8 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
     const child = record.children.find((entry) => entry.id === known.id) ?? known;
     // Only a child this parent may speak for comes back (issue #279).
     requireAuthority(child, 'resume');
+    const paneless = panelessRefusal(child, 'resumed');
+    if (paneless) throw new Error(paneless);
     // A move outlasts the lock's stale age, so its record mark is checked too.
     if (isMoving(child)) throw new Error(`${child.name} (child ${child.id}) is being moved to ${child.moving?.to === LOCAL_HOST ? 'this machine' : `machine ${child.moving?.to}`}, since ${child.moving?.since}. Wait for the move to finish, then call agent_spawn with resume again.`);
     const session = sessionOf(child);

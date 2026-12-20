@@ -20,7 +20,8 @@ import { store } from './store/index.ts';
 import { describeDecisions, mutateParent, readParent, recordDecisions, takeUntoldDecisions, updateChild } from './registry.ts';
 import { endConsultation, learnChild, learnTranscript, learnWorkedTurn } from './knowledge-lineage.ts';
 import { detectDialog, dialogName, watchStartup } from './startup-dialogs.ts';
-import { harnessFor, harnessNamed } from './harnesses/index.ts';
+import { harnessFor, harnessNamed, serverRuns, type RunState } from './harnesses/index.ts';
+import { checkCommandReceipts } from './send.ts';
 import { detectModal } from './modal.ts';
 import { routedFirstTurn, routeServingModel } from './routes.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
@@ -175,6 +176,9 @@ export const START_CONFIRM_MS = 20_000;
  */
 export const PANE_GRACE_MS = 15_000;
 
+/** How long the writes of one step in a session's folder settle before the watcher reads its status. */
+const SERVER_SETTLE_MS = 50;
+
 /**
  * How long a hello waits for a resumed child to come back before its reply goes
  * (issue #529). herdr answers a local socket in milliseconds, so this is only a
@@ -248,6 +252,15 @@ export class Watcher {
   /** Each store-backed child's activity stamp at the last look, read from its harness's store. */
   private readonly storeStamps = new Map<string, number>();
   private readonly transcriptLookAt = new Map<string, number>();
+  /**
+   * Each live child whose run lives on its harness's server, with the watch on
+   * the folder that server writes as the session moves (docs/pest.md). The
+   * watch stands in for herdr's subscription: a change in the folder makes
+   * the watcher read the session's status, and nothing reads it on a timer.
+   */
+  private readonly serverWatches = new Map<string, { watch: fs.FSWatcher; folder: string; timer?: NodeJS.Timeout }>();
+  /** The last status each such child's server reported, for the pass that judges it. */
+  private readonly serverStates = new Map<string, RunState>();
 
   private controller: AbortController | undefined;
   /**
@@ -385,8 +398,13 @@ export class Watcher {
     return job;
   }
 
-  /** Whether herdr still lists the child's pane, or any pane in its tab. */
+  /** Whether herdr still lists the child's pane, or any pane in its tab. A run on its harness's server is live until that server says it stopped. */
   private async paneOrTabLive(child: ChildRecord): Promise<boolean> {
+    const runs = serverRuns(child);
+    if (runs) {
+      const state = await runs.status(child);
+      return state !== undefined && state.state !== 'stopped';
+    }
     const client = await this.clientFor(hostOf(child), child.paneHerdr);
     const result = await client.request('pane.list', {});
     const panes = isRecord(result) && Array.isArray(result['panes']) ? (result['panes'] as Record<string, unknown>[]) : [];
@@ -401,6 +419,7 @@ export class Watcher {
     // opens after the stop rather than leaving it behind (issue #407).
     for (const link of this.links.values()) link.subscription.close();
     this.links.clear();
+    for (const childId of [...this.serverWatches.keys()]) this.unwatchServer(childId);
     this.controller?.abort();
     this.controller = undefined;
     this.reconcileAgain = false;
@@ -590,8 +609,10 @@ export class Watcher {
     const signal = controller?.signal;
     if (!controller || !signal) return;
     const record = readParent(this.parentId);
+    // A child whose run lives on its harness's server is watched through that server's folder, never herdr.
+    this.syncServerRuns(record);
     // A child whose own machine judges it, answers its dialogs and tells its end needs no subscription on that machine's herdr (issue #762).
-    const byHost = groupByHost((record?.children ?? []).filter(watched).filter((child) => !farEnds(child)));
+    const byHost = groupByHost((record?.children ?? []).filter(watched).filter((child) => !farEnds(child) && !serverRuns(child)));
     // A host whose last child left needs no subscription.
     for (const [host, link] of this.links) {
       if (byHost.has(host)) continue;
@@ -1293,6 +1314,100 @@ export class Watcher {
    * another pane counts that pane's turns: a restart, resume, move or teleport
    * gave the child a new one (issue #271).
    */
+  /**
+   * Watch the folder of each live child whose run lives on its harness's
+   * server, and stop watching one that left. The registry alone decides, so
+   * the tick that calls this reads no status. A watch that opens reads the
+   * session's status once, after it is in place, as a herdr subscription is
+   * followed by its snapshot, so no change between the two goes unseen.
+   */
+  private syncServerRuns(record: ParentRecord | undefined): void {
+    if (this.stopped) return;
+    const live = new Set<string>();
+    for (const child of record?.children ?? []) {
+      const runs = serverRuns(child);
+      if (!runs || child.exitedAt || hostOf(child) !== LOCAL_HOST) continue;
+      live.add(child.id);
+      if (this.serverWatches.has(child.id)) continue;
+      const folder = runs.folder(child);
+      // The record lands before the session exists: the next tick watches it.
+      if (!folder || !fs.existsSync(folder)) continue;
+      let watch: fs.FSWatcher;
+      try {
+        watch = fs.watch(folder, () => this.serverChanged(child.id));
+      } catch (error) {
+        this.log(`could not watch ${child.name}'s session folder ${folder}: ${String(error)}`);
+        continue;
+      }
+      watch.on('error', (error) => {
+        this.log(`the watch on ${child.name}'s session folder ${folder} failed: ${String(error)}`);
+        this.unwatchServer(child.id);
+      });
+      watch.unref?.();
+      this.serverWatches.set(child.id, { watch, folder });
+      this.log(`watching ${child.name}'s session folder ${folder}`);
+      this.serverChanged(child.id);
+    }
+    for (const childId of [...this.serverWatches.keys()]) if (!live.has(childId)) this.unwatchServer(childId);
+  }
+
+  private unwatchServer(childId: string): void {
+    const held = this.serverWatches.get(childId);
+    if (!held) return;
+    if (held.timer) clearTimeout(held.timer);
+    held.watch.close();
+    this.serverWatches.delete(childId);
+  }
+
+  /** A change in a session's folder: read its status once the burst of writes settles. */
+  private serverChanged(childId: string): void {
+    const held = this.serverWatches.get(childId);
+    if (!held || held.timer) return;
+    held.timer = setTimeout(() => {
+      held.timer = undefined;
+      void this.readServerRun(childId).catch((error: unknown) => this.log(`could not read the status of child ${childId}: ${String(error)}`));
+    }, SERVER_SETTLE_MS);
+    held.timer.unref?.();
+  }
+
+  /**
+   * Read one session's status from its harness's server and hand it to the
+   * classifier as herdr's status event would: the turn number, the status,
+   * then a pass. A stopped session is an exit. A server that no longer holds
+   * the folder is started again, and a message that waited for its receipt
+   * is read once the conversation holds it.
+   */
+  private async readServerRun(childId: string): Promise<void> {
+    const child = readParent(this.parentId)?.children.find((entry) => entry.id === childId);
+    const runs = serverRuns(child);
+    if (!child || !runs || child.exitedAt || this.stopped) return;
+    const state = await runs.status(child);
+    if (!state) {
+      this.unwatchServer(child.id);
+      this.markExited(child, undefined, undefined, 'missing');
+      return;
+    }
+    this.serverStates.set(child.id, state);
+    if (state.state === 'stopped') {
+      this.unwatchServer(child.id);
+      this.markExited(child, undefined, undefined, 'exited');
+      return;
+    }
+    if (!state.served) void runs.ensure(child).catch((error: unknown) => this.log(`could not start the server for ${child.name}: ${String(error)}`));
+    const at = new Date().toISOString();
+    const ended = state.state === 'idle' && state.turn > 0 && state.turn !== child.completionSeq;
+    const turned = updateChild(this.parentId, child.id, (entry) => {
+      harnessSeen(entry, at);
+      if (ended) turnNumbered(entry, state.turn, at);
+    });
+    // A message that waits in the inbox is work the session takes next, so it counts as a turn under way.
+    const status: AgentStatus = state.state === 'working' || state.inbox > 0 ? 'working' : 'idle';
+    this.observeStatus(turned ?? child, status, at);
+    if (ended && turned) learnWorkedTurn(turned, at);
+    await checkCommandReceipts(this.parentId, turned ?? child).catch((error: unknown) => this.log(`could not read ${child.name}'s message receipts: ${String(error)}`));
+    await this.evaluate();
+  }
+
   private stateFor(child: ChildRecord, now: number): ClassifierState {
     const held = this.states.get(child.id);
     if (held && held.paneId === child.paneId) return held;
@@ -1551,9 +1666,12 @@ export class Watcher {
           // would retire the rest.
           // detectModal decides a dialog first, on every line, and needs its marker
           // or y/n question solid, so a faint suggestion in the box is no dialog.
-          const screen = await this.clientFor(hostOf(child), child.paneHerdr)
-            .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
-            .catch(() => BLANK_SCREEN);
+          // A run on its harness's server has no screen, and no dialog to read on one.
+          const screen = serverRuns(child)
+            ? BLANK_SCREEN
+            : await this.clientFor(hostOf(child), child.paneHerdr)
+                .then((client) => client.paneRead({ paneId: child.paneId, source: 'detection', lines: 30 }))
+                .catch(() => BLANK_SCREEN);
           const line = detectModal(screen);
           if (line) {
             // The turn stays unreported, so the idle event still comes once the
@@ -1585,7 +1703,7 @@ export class Watcher {
         const quietSince = event === 'inactive' ? next.lastActivityAt : next.lastBusyAt;
         // The turn this idle event tells: the pane and its number, which the
         // outbox takes once (issue #772). The record learns it after the offer.
-        const idleTurn = event === 'idle' && next.completionSeq !== undefined && child.paneId ? { paneId: child.paneId, seq: next.completionSeq } : undefined;
+        const idleTurn = event === 'idle' && next.completionSeq !== undefined && (child.paneId || serverRuns(child)) ? { paneId: child.paneId, seq: next.completionSeq } : undefined;
         this.offer(child, event, fresh ? this.describeFailure(child, fresh) : await this.describe(child, event, quietSince, now, inside, stuckOn), undefined, notice, idleTurn);
       } finally {
         // The status herdr reported, the turn told and a report that waits, in one write after any offer.
@@ -1630,7 +1748,7 @@ export class Watcher {
   /** What the record should keep of the turns told in the child's pane, or nothing when it keeps it already. */
   private toldTurn(child: ChildRecord): { told: { crossing: boolean; seq: number | undefined; baseline: ChildRecord['turnBaseline'] }; pending: boolean } | undefined {
     const state = this.states.get(child.id);
-    if (!state || !child.paneId || state.paneId !== child.paneId) return undefined;
+    if (!state || !(child.paneId || serverRuns(child)) || state.paneId !== child.paneId) return undefined;
     const pending = Boolean(state.reportPending);
     // In a pane the child crossed into, before a turn there was told, the
     // record keeps where counting starts rather than a turn (issue #271): a
@@ -1780,6 +1898,18 @@ export class Watcher {
 
   /** Whether the child moved since the last look. Transcript growth, then screen. */
   private async childIsBusy(child: ChildRecord, now: number): Promise<boolean> {
+    // A run on its harness's server says when it last moved in the status the folder's change made the watcher read.
+    if (serverRuns(child)) {
+      const stamp = this.serverStates.get(child.id)?.activity;
+      if (stamp === undefined) return false;
+      const previous = this.storeStamps.get(child.id);
+      this.storeStamps.set(child.id, stamp);
+      if (previous === undefined || stamp <= previous) return false;
+      updateChild(this.parentId, child.id, (entry) => {
+        busyAt(entry, new Date().toISOString());
+      });
+      return true;
+    }
     // A harness with a store of its own, such as OpenCode, changes a row with
     // each step its session takes, and the store says so without a screen read.
     const activity = harnessFor(child.kind)?.conversation.activity;
@@ -1956,6 +2086,11 @@ export class Watcher {
    */
   private turnError(child: ChildRecord): TurnError | undefined {
     if (hostOf(child) !== LOCAL_HOST) return undefined;
+    // A run on its harness's server names its last turn's failure in its status.
+    if (serverRuns(child)) {
+      const state = this.serverStates.get(child.id);
+      return state?.failed ? { at: new Date(state.activity ?? Date.parse(child.lastBusyAt)).toISOString(), message: state.failed, auth: false } : undefined;
+    }
     const read = harnessFor(child.kind)?.conversation.turnError;
     if (!read) return undefined;
     const transcript = child.transcript;
@@ -2053,6 +2188,7 @@ export class Watcher {
   private readonly transcriptClocks = new Map<string, { run: string; clock: TurnClock }>();
 
   private async screenTail(child: ChildRecord, lines = 40): Promise<string> {
+    if (serverRuns(child)) return '';
     // Pane feature: the last screen lines go into the parent's event text, for a
     // stuck or inactive child, or an idle one with no report and no transcript.
     // A suggestion in the input box stays out of it, and its last line says what
@@ -2089,6 +2225,11 @@ export class Watcher {
       } finally {
         clearTimeout(timer);
       }
+    }
+    const runs = serverRuns(child);
+    if (runs) {
+      const last = await runs.last(child).catch((error: unknown) => ({ failed: (error as Error).message }) as { text?: string; failed?: string });
+      return last.text ? { text: last.text } : { why: last.failed ? `Its last turn failed: ${last.failed}` : `${harnessFor(child.kind)?.label ?? 'Its harness'} holds no answer from it yet.` };
     }
     const fromStore = harnessFor(child.kind)?.conversation.lastMessage;
     if (fromStore) return { text: fromStore(child) };
@@ -2428,8 +2569,9 @@ export class Watcher {
     this.tailSpool();
     const record = readParent(this.parentId);
     this.noticeOutages(record);
+    this.syncServerRuns(record);
     // A child whose own machine judges it, answers its dialogs and tells its end needs no subscription on that machine's herdr (issue #762).
-    const byHost = groupByHost((record?.children ?? []).filter(watched).filter((child) => !farEnds(child)));
+    const byHost = groupByHost((record?.children ?? []).filter(watched).filter((child) => !farEnds(child) && !serverRuns(child)));
     // A new child, or one that left, changes the set of panes to watch. The
     // tick reads only the local registry, so the steady state stays at zero
     // herdr calls.

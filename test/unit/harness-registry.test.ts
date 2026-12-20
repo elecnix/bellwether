@@ -12,7 +12,7 @@ import test from 'node:test';
 const ROOT = path.resolve(import.meta.dirname, '../..');
 const SCANNED = ['src', 'bin'];
 const REGISTRY = path.join('src', 'core', 'harnesses');
-const NAMES = '(?:pi|claude|claude-code|opencode|codex|cline|kilo|omp)';
+const NAMES = '(?:pi|claude|claude-code|opencode|codex|cline|kilo|omp|pest)';
 const COMPARISON = new RegExp(`(?:[!=]==?\\s*'${NAMES}'|'${NAMES}'\\s*[!=]==?)`);
 
 /**
@@ -21,10 +21,11 @@ const COMPARISON = new RegExp(`(?:[!=]==?\\s*'${NAMES}'|'${NAMES}'\\s*[!=]==?)`)
  * fails, so the exemption cannot grow by accident.
  */
 const ALLOWED: Record<string, { lines: RegExp; why: string }> = {
-  [path.join('src', 'daemon', 'protocol.ts')]: { lines: /harness !== 'pi' && harness !== 'claude-code'/, why: 'a parent session runs in pi or Claude Code, the two harnesses with a Bellwether adapter' },
+  [path.join('src', 'daemon', 'protocol.ts')]: { lines: /harness !== 'pi' && harness !== 'claude-code' && harness !== 'pest'/, why: 'a session says hello from pi, Claude Code or pest, the harnesses whose adapter names itself' },
   [path.join('src', 'core', 'restart.ts')]: { lines: /record\.harness|holder\.harness|plan\.kind/, why: 'restarting a parent session, which runs in pi or Claude Code' },
   [path.join('src', 'core', 'move-plan.ts')]: { lines: /harness/, why: "agent_move's session layouts, for the harnesses whose entries say movable" },
   [path.join('src', 'core', 'session-state.ts')]: { lines: /harness/, why: "agent_move's session layouts, for the harnesses whose entries say movable" },
+  [path.join('src', 'integrations', 'claude', 'channel.ts')]: { lines: /namedHarness === 'pest'|harness === 'claude-code'/, why: 'the child server decides which harness it says hello as, from the `--harness` its own MCP configuration names' },
   [path.join('src', 'cli.ts')]: { lines: /harness === 'pi'/, why: "doctor's check of agent_move, for the harnesses whose entries say movable" },
 };
 

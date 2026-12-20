@@ -19,7 +19,7 @@ import { authorityFor } from './authority.ts';
 import path from 'node:path';
 import { carryChild, routeOnTarget, where, type CarryDeps, type CarryPolicy, type CarryPreflight, type CarryRequest } from './carry.ts';
 import type { FarRoute } from './routes.ts';
-import { harnessFor } from './harnesses/index.ts';
+import { harnessFor, panelessRefusal } from './harnesses/index.ts';
 import type { MoveStage } from './move-plan.ts';
 import { bellwetherHome } from './paths.ts';
 import { updateChild } from './registry.ts';
@@ -287,6 +287,8 @@ export async function requestSelfTeleport(deps: SelfTeleportDeps, caller: Caller
  * `docs/teleporting.md` state that rule.
  */
 export async function deferChildTeleport(deps: SelfTeleportDeps, parentId: string, child: ChildRecord, request: ParentTeleportRequest, hooks: RestartHooks): Promise<string> {
+  const paneless = panelessRefusal(child, 'teleported');
+  if (paneless) throw new Error(paneless);
   const timeoutMs = hooks.deferTimeoutMs ?? RESTART_DEFER_MS;
   const pending = child.teleportRequest;
   if (pending) {

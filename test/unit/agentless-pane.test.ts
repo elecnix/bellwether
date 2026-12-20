@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrApiError, type HerdrClient, type HerdrPane } from '../../src/core/herdr-client.ts';
-import { agentKinds } from '../../src/core/harnesses/index.ts';
+import { agentKinds, harnessFor } from '../../src/core/harnesses/index.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { addJob, recordTick } from '../../src/core/schedules.ts';
 import { readLiveness, runJobTick } from '../../src/core/schedule-tick.ts';
@@ -81,7 +81,8 @@ function scratch(): string {
 }
 
 test('the tick and agent_send give the same refusal for a pane herdr lists with no agent, for every harness kind', async () => {
-  for (const kind of agentKinds()) {
+  // A kind whose session runs on its harness's own server has no pane for herdr to list (docs/pest.md).
+  for (const kind of agentKinds().filter((name) => !harnessFor(name)?.runs)) {
     // agent_send, from the owner's session.
     const sent = ownerWith(kind);
     const toolHerdr = herdrWithoutAgent('program');

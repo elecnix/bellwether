@@ -1,0 +1,1 @@
+The `agent_spawn` reply for a pest child now says it started on pest's server and names its session. Before, it printed an empty pane and tab, with a herdr link that led nowhere, since a pest child has no pane.

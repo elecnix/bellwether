@@ -4,11 +4,12 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { slug } from '../../src/core/paths.ts';
-import { ensureMachineId, findInbox, InboxSpawner, refusalOf, resumeRequestOf, shortHost, machineKeyFile } from '../../plugins/inbox-spawner/spawner.js';
+import { ensureMachineId, findInbox, InboxSpawner, refusalOf, sleep, resumeRequestOf, shortHost, machineKeyFile } from '../../plugins/inbox-spawner/spawner.js';
 import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 function home(): string {
@@ -18,6 +19,21 @@ function home(): string {
 }
 
 const write = (dir: string, file: string, value: unknown) => fs.writeFileSync(path.join(dir, '.your-attention', file), JSON.stringify(value), { mode: 0o600 });
+
+test('a sleep adds one listener while it waits and takes it off when the timer fires (issue #862)', async () => {
+  const signal = new AbortController().signal;
+  const waiting = sleep(50, signal);
+  assert.equal(getEventListeners(signal, 'abort').length, 1, 'one listener while the sleep waits');
+  await waiting;
+  assert.equal(getEventListeners(signal, 'abort').length, 0, 'none once the timer fired');
+  for (let n = 0; n < 50; n++) await sleep(1, signal);
+  assert.equal(getEventListeners(signal, 'abort').length, 0, 'many sleeps on one signal leave none behind');
+  const stop = new AbortController();
+  const cut = sleep(5_000, stop.signal);
+  stop.abort();
+  await cut;
+  assert.equal(getEventListeners(stop.signal, 'abort').length, 0, 'an abort that ends a sleep takes its listener off');
+});
 
 test('the spawner finds the inbox in your-attention order: the variable, then client.json, then server.json', () => {
   const dir = home();

@@ -113,6 +113,28 @@ A pane on one machine can have holders from these places. Parents on that machin
 - A claim yields to a started child whose adapter now holds a live connection from the pane ([#244](https://github.com/elecnix/bellwether/issues/244)).
 - Any other pair of holders is a conflict. `agent_adopt` refuses, a remote adoption refuses, and a session that says hello from that pane doesn't get a parent. Each refusal lists both holders.
 
+## A process that inherits a child's identity
+
+Each spawn puts the child id in `BELLWETHER_CHILD` and the pane in `HERDR_PANE_ID`. When the child runs a headless `claude -p` probe from its shell, the probe inherits both, and so do a `pi -p` run and a desktop app with its own Bellwether plugin. Each loads an adapter, which then says hello as the child, with a harness session of its own ([#849](https://github.com/elecnix/bellwether/issues/849), [#877](https://github.com/elecnix/bellwether/issues/877)).
+
+Only the daemon knows which session the child's record names and which connections hold the child now, so it judges each hello that claims a child id. The daemon refuses the claim when herdr reports another session in the pane, or when a connection that holds the child id is open now.
+
+Refused, a session keeps less than it asked for:
+
+- Its connection, without the child id and without the pane, as a session with no parent.
+- None of the child's acts: `parent_report` and `request_retirement` stay with the child, and so do the child's messages.
+- One notice in its own conversation that says why. Each refusal also leaves a line in the daemon log.
+
+Where the facts are thin, the daemon keeps the claim:
+
+- After a restart or a resume, the hello matches, because both launch the session named on the record.
+- After a `/resume` inside the pane, the hello comes again from an adapter process the daemon accepted before, so it keeps the claim while herdr still reports the old session.
+- When neither herdr nor a connection shows the recorded session, the daemon takes the claim, as for a launch into a new session.
+
+`src/core/child-identity.ts` gives the rule, and `model/ChildIdentity.tla` checks it with the routing below.
+
+When several records claim one child id, as the records of nested runs did before the daemon refused them, the record that speaks for the id is the one whose session the child's record names, then a connected one, then the newest. Registry listing order never decides. At its hello, the session that holds the id takes the peer messages that wait unread in a stale claimant's spool, each with a note saying where it waited, and the stale claimant loses the id, so the prune can remove it.
+
 ## What doctor prints
 
 `bellwether doctor` prints one line for each live child. The line names who holds the child, on which machine, and by what evidence:

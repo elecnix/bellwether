@@ -13,6 +13,7 @@
 // one it leaves, keeping the child id and the run the child is in. Adoption to
 // a session that has ended, to the retiring session itself, or to a child on
 // another machine is refused before anything is written.
+import { chooseHolder, recordedSessionOf } from './child-identity.ts';
 import { acquired } from './authority.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { freeHeldChild, ownRecordsOf, type FreeHooks } from './free.ts';
@@ -145,7 +146,8 @@ function recordForPeer(entry: PeerEntry): ParentRecord | undefined {
     const named = readParent(entry.registryId);
     if (named) return named;
   }
-  return listParents().find((record) => record.peerAddress === entry.address || record.childId === entry.address);
+  const records = listParents();
+  return chooseHolder(records.filter((record) => record.peerAddress === entry.address || record.childId === entry.address), recordedSessionOf(entry.address, records));
 }
 
 /** Why a registry cannot take children: its session ended, or it moved away. */

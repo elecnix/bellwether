@@ -30,6 +30,7 @@ import { ceilingOf } from './depth.ts';
 import { FREED_DEPTH_RAISE, addPeer, findPeer, freedBookOfSession, freedOf, listPeerBooks, newPeerToken, readPeerBook, sameSessionSpelling, sessionAddress, sessionAddresses, tokensMatch, unlinkPeer, unknownPeer, verifyPeer, type PeerBook, type PeerEntry } from './peers.ts';
 import { localParentOf } from './report.ts';
 import { childById, listParents, mutateParent, readParent } from './registry.ts';
+import { heldReason } from './child-identity.ts';
 import { readRelayRecord, unheldAnswer } from './relay-records.ts';
 import { releaseClaims } from './pane-claims.ts';
 import { acceptLinkedMessage, deliverLinked } from './peer-link.ts';
@@ -853,6 +854,9 @@ export async function peerSend(hooks: PeerHooks, self: PeerSelf, to: string, tex
     throw new Error(`${entry.name} did not get the message: ${(error as Error).message}. Nothing was sent.`);
   }
   acceptPeerMessage(entry.registryId, { from: self.address, name: self.name, kind: readPeerBook(self.address)?.freed?.kind ?? 'agent', id }, text);
+  const target = readParent(entry.registryId);
+  const waits = target ? heldReason(target) : undefined;
+  if (waits) return heldAnswer(entry, id, waits, LOCAL_HOST);
   return `Sent to ${entry.name} (${entry.address}) as message ${id}: it reaches that session as an event at its next turn.`;
 }
 
@@ -876,7 +880,13 @@ async function linkedSend(hooks: PeerHooks, self: PeerSelf, entry: PeerEntry, me
     answer = await hooks.relayPeer(host, self.registryId, entry.address, message, { from: self.address, token: entry.token });
   }
   if (!answer.delivered) throw new Error(`${entry.name} did not get the message: ${farWording(answer.reason, host).replace(/[.\s]+$/, '')}. Nothing was typed, because a peer's pane is not yours.`);
+  if (answer.waits) return heldAnswer(entry, message.id, answer.waits, host);
   return `Sent to ${entry.name} (${entry.address}) as message ${message.id}${host === LOCAL_HOST ? '' : ` on machine ${host}`}: it reaches that session as an event at its next turn.`;
+}
+
+/** The answer to a peer message the target's spool keeps for a session that left, which never says Sent (issue #877). */
+function heldAnswer(entry: PeerEntry, id: string, waits: string, host: string): string {
+  return `Held for ${entry.name} (${entry.address}) as message ${id}${host === LOCAL_HOST ? '' : ` on machine ${host}`}: ${waits}. No running session has it yet.`;
 }
 
 /** Put a peer's message where a parent session's watcher reads it: the session's spool. */

@@ -159,6 +159,8 @@ A freeing also gives the session an address it keeps when its adapter's hello ha
 
 Once the pair has been quiet past its bound and the relay link has closed, that machine prunes the pair's relay record. The child's peer book stays, and it carries the pair's token and the address of the child's session. A message from the former parent enters that session all the same, and the reply says which machine the child runs on. A refusal that another machine answered says which machine it was, so a reader does not take it for this one's. When the child's machine has no record and no book, the refusal says so.
 
+A message for a session that left waits in its spool, and the reply to `peer_send` says so. It opens with `Held for`, says when that session left or how its pane ended, and never says `Sent`. The session reads the message when it says hello again. On another machine, a daemon from 0.1.43 or earlier still answers `Sent`.
+
 ## The peer token
 
 At freeing, the parent's daemon draws a random 256-bit token for the pair, and each side's record stores it. Each message includes its sender's address and the token, and the target's daemon checks that token against the copy its record stores for that sender. A message with a missing or wrong token gets dropped.

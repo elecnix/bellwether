@@ -20,7 +20,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
-import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { RELAY_SCHEMA, listForwards, readRelayRecord, saveForward, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import { type Inbox } from '../../src/core/send.ts';
@@ -31,7 +31,7 @@ import { DaemonClient } from '../../src/daemon/client.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { armPendingRestarts, armRestartFromAfar, type RestartHooks } from '../../src/core/restart.ts';
+import { acceptRestartFromAfar, armPendingRestarts, armRestartFromAfar, type RestartHooks } from '../../src/core/restart.ts';
 import { harnessStarts, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
@@ -443,4 +443,34 @@ test('a second delivery of the same receipt after the restart ran restarts nothi
   assert.equal(child().restartedAt, back.restartedAt, 'and recorded nothing new');
   assert.equal(child().restartRequestedAt, undefined);
   assert.equal(calls(space.far, 'tab.close').length + calls(space.far, 'pane.close').length, 0, 'nothing closed');
+});
+
+test('a receipt the record already holds restarts nothing after a resume cleared the failure (issue #884 review)', async (t) => {
+  await room(t);
+  // A restart from another machine ran, failed after closing the pane, and a resume brought the child back, which cleared
+  // restartFailed. The receipt it took stays on the record, and the relay outbox sends the same entry once more.
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    const writable = entry as { restartReceipt?: string };
+    writable.restartReceipt = 'rp-again';
+  });
+  const before = child();
+  const answer = await acceptRestartFromAfar(PARENT_ID, CHILD_ID, {}, 'rp-again', {});
+  assert.match(answer, /already took the restart of first-mate/, answer);
+  assert.deepEqual(child(), before, 'the record is unchanged, and no second request was recorded');
+  assert.equal(child().restartRequestedAt, undefined);
+});
+
+test('a delivery of the same receipt while its act runs says the restart is under way, not that an earlier one ran (issue #884 review)', async (t) => {
+  await room(t);
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    const writable = entry as { restartReceipt?: string; restartWait?: ChildRecord['restartWait']; restartedAt?: string };
+    writable.restartReceipt = 'rp-act';
+    writable.restartWait = { paneId: PANE, acting: new Date().toISOString(), until: new Date(Date.now() + 60_000).toISOString() };
+    writable.restartedAt = '2026-01-01T00:00:00.000Z';
+  });
+  const before = child();
+  const answer = await acceptRestartFromAfar(PARENT_ID, CHILD_ID, {}, 'rp-act', {});
+  assert.match(answer, /is under way/, answer);
+  assert.doesNotMatch(answer, /already ran/, answer);
+  assert.deepEqual(child(), before, 'the record is unchanged');
 });

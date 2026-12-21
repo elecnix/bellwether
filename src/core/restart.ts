@@ -2849,14 +2849,19 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
 export async function acceptRestartFromAfar(parentId: string, childId: string, request: SelfRestartAsk, receipt: string, hooks: RestartHooks = {}): Promise<string> {
   const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
   if (!child) throw new RestartRefused(`the daemon of parent ${parentId} holds no child ${childId}`);
-  if (child.restartRequestedAt && child.restartWait) return restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { messages: messagesSince(child, child.restartRequestedAt), working: [] });
-  // A second delivery of a request this daemon already took ends the same way, and records nothing again.
+  const phase = restartPhase(child);
+  // A second delivery of a request this daemon already took ends with what the record says about it, and records nothing again.
   if (receipt && child.restartReceipt === receipt) {
     const askedAt = child.restartStalled?.requestedAt ?? child.restartStalled?.at;
+    if (phase === 'acted') return `The restart of ${child.name} (child ${child.id}) you asked for is under way: this daemon took the request once its turn ended, and the answer its record gets says what became of the child.`;
+    if (phase === 'waiting' || phase === 'requested') return child.restartRequestedAt && child.restartWait ? restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { messages: messagesSince(child, child.restartRequestedAt), working: [] }) : `The daemon of parent ${parentId} already took the restart of ${child.name} (child ${child.id}) this request asked for, and records nothing again.`;
     if (child.restartStalled) return `The restart of ${child.name} (child ${child.id}) you asked for${askedAt ? ` at ${askedAt}` : ''} did not run: ${child.restartStalled.reason}`;
     if (child.restartFailed) return `The restart of ${child.name} (child ${child.id}) did not bring it back: ${child.restartFailed.error}`;
     if (child.restartedAt) return `The restart of ${child.name} (child ${child.id}) you asked for already ran at ${child.restartedAt}; nothing restarted it again.`;
+    // The request ended, and a resume cleared the failure it left: the record keeps the receipt and nothing asks again.
+    return `The daemon of parent ${parentId} already took the restart of ${child.name} (child ${child.id}) this request asked for, and records nothing again.`;
   }
+  if (child.restartRequestedAt && child.restartWait) return restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { messages: messagesSince(child, child.restartRequestedAt), working: [] });
   if (child.restartInDoubt) throw new RestartRefused(`the outcome of the last restart of ${child.name} on machine ${child.restartInDoubt.host} is unknown since ${child.restartInDoubt.at}, so a second restart could start the session twice. The daemon there keeps its answer, and this daemon takes it when the connection to ${child.restartInDoubt.host} returns; restart it after that.`);
   requireAuthority(child, 'restart', {}, (message) => new RestartRefused(message));
   const paneless = panelessRefusal(child, 'restarted');

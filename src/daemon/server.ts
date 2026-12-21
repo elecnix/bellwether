@@ -2367,7 +2367,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       services.get(parentId)?.restart?.(childId);
       return { answer };
     } catch (error) {
-      if (!(error instanceof RestartRefused) && !(error instanceof Error)) throw error;
       log(`restart of child ${childId} from machine ${host} refused: ${(error as Error).message}`);
       return { answer: (error as Error).message };
     }

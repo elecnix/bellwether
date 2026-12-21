@@ -616,9 +616,18 @@ export class RelayLinks {
     // field, so this refuses it by name. A restart that asks for none goes on,
     // as it always did, and that machine carries what it can (issue #561).
     const feature = channelAsk(ask.child) ? 'relay-restart.channel-change' : undefined;
-    const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...ask, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs, feature);
+    // A daemon there that predates the bare model would start the child without it: the field stays off the request,
+    // the record keeps the model, and the answer says the restart ran without it (issue #883).
+    const sent: RelayRestartAsk = { ...ask, child: { ...ask.child } };
+    let omittedModel: string | undefined;
+    const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...sent, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs, feature, (farFeatures) => {
+      if (sent.child.bareModel !== undefined && (farFeatures === undefined || !farFeatures.includes('relay-restart.bareModel'))) {
+        omittedModel = sent.child.bareModel;
+        delete sent.child.bareModel;
+      }
+    });
     const answer = JSON.parse(text) as Partial<RelayRestartAnswer>;
-    if (answer.restarted === true && typeof answer.record?.paneId === 'string' && answer.record.paneId && answer.outcome) return answer as RelayRestartAnswer;
+    if (answer.restarted === true && typeof answer.record?.paneId === 'string' && answer.record.paneId && answer.outcome) return { ...answer, ...(omittedModel ? { omittedModel } : {}) } as RelayRestartAnswer;
     if (answer.restarted === false && typeof answer.reason === 'string' && answer.reason) return answer as RelayRestartAnswer;
     throw new Error(`machine ${host} answered the restart without a new pane or a reason`);
   }
@@ -829,7 +838,7 @@ export class RelayLinks {
   }
 
   /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */
-  private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string): Promise<string> {
+  private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string, beforeBuild?: (farFeatures: string[] | undefined) => void): Promise<string> {
     // The machine is named before its connection is asked for, so a record's spelling and herdr's own reach the same link (issue #396).
     const key = await this.learn(host);
     const known = this.links.get(key);
@@ -843,6 +852,7 @@ export class RelayLinks {
       // A field this build sends that the daemon there does not serve: refused
       // here, by name, before the request goes out (issue #561).
       if (feature && link.state.farFeatures && !link.state.farFeatures.includes(feature)) throw new FarPredates(predates(link.state, feature));
+      beforeBuild?.(link.state.farFeatures);
       const id = `r${++this.sequence}`;
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {

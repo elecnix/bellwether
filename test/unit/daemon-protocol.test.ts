@@ -151,6 +151,9 @@ test('relay-restart parses with the child it restarts, and refuses one without a
   assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c' })), (error: unknown) => error instanceof ProtocolError && error.code === 'invalid_restart');
   // The request id names the restart, so the far daemon keeps its answer for a parent whose connection ends (issue #211).
   assert.equal((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child, requestId: 'rs-example' })) as { requestId?: string }).requestId, 'rs-example');
+  // The bare model the child's last launch named travels with the restart, and an old parent that names none parses as before (issue #883).
+  assert.equal((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child: { ...child, bareModel: 'example-model' } })) as { child: { bareModel?: string } }).child.bareModel, 'example-model');
+  assert.equal((parseRequest(JSON.stringify({ type: 'relay-restart', id: 'r1', parentId: 'p', childId: 'c', child })) as { child: { bareModel?: string } }).child.bareModel, undefined);
 });
 
 test('a relay subscribe that offers a newer protocol than this daemon speaks still parses, so the pair can negotiate down (issue #414)', () => {

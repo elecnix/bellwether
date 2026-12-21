@@ -567,3 +567,116 @@ test('a far daemon that predates the channel change is refused by name, with the
   assert.equal(seen.includes('relay-restart'), false, 'the request never went out');
   unchanged(space, before);
 });
+
+/** A far daemon from before the bare model crossed with a restart (issue #883): it serves relay-restart and ignores any model field. */
+async function beforeBareModel(socketPath: string, seen: Record<string, unknown>[]): Promise<() => Promise<void>> {
+  fs.mkdirSync(path.dirname(socketPath), { recursive: true });
+  const sockets = new Set<net.Socket>();
+  const features = FEATURES.map((feature) => feature.name).filter((name) => name !== 'relay-restart.bareModel');
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    let buffer = '';
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        if (!line.trim()) continue;
+        const request = JSON.parse(line) as Record<string, unknown>;
+        if (request['type'] === 'relay-subscribe') {
+          socket.write(`${JSON.stringify({ type: 'relay-hello', protocol: 6, pid: process.pid, waiting: 0, version: '0.1.43', build: 'abc1234', features })}\n`);
+          socket.write(`${JSON.stringify({ type: 'relay-drained', sent: 0 })}\n`);
+        } else if (request['type'] === 'relay-restart') {
+          seen.push(request);
+          const child = (request['child'] ?? {}) as Record<string, unknown>;
+          const answer = {
+            restarted: true,
+            outcome: { target: 'child', id: CHILD_ID, name: NAME, oldPane: PANE, newPane: PANE, session: SESSION, kind: 'claude', command: `resume ${SESSION}`, samePane: true },
+            record: { paneId: PANE, session: { kind: 'id', value: SESSION } },
+          };
+          socket.write(`${JSON.stringify({ type: 'result', id: request['id'], text: JSON.stringify(answer) })}\n`);
+          void child;
+        } else {
+          socket.write(`${JSON.stringify({ type: 'error', code: 'unknown_type', message: `unknown request type ${JSON.stringify(request['type'])}` })}\n`);
+        }
+      }
+    });
+  });
+  await new Promise<void>((done) => server.listen(socketPath, done));
+  return async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((done) => server.close(() => done()));
+  };
+}
+
+test('a far restart replays the bare model the child last started on, both times in a row (issue #883)', async (t) => {
+  const space = await room(t);
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const first = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(first, /Restarted first-mate/, first);
+  const [startOne] = harnessStarts(space.far);
+  assert.ok(startOne, 'the harness started in the new pane');
+  assert.deepEqual(startOne.args.slice(startOne.args.indexOf('--model'), startOne.args.indexOf('--model') + 2), ['--model', 'example-model-a'], `first restart line: ${startOne.args.join(' ')}`);
+  assert.equal(child().bareModel, 'example-model-a', 'the parent record keeps the model');
+
+  const second = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(second, /Restarted first-mate/, second);
+  const starts = harnessStarts(space.far);
+  assert.equal(starts.length, 2);
+  assert.deepEqual(starts[1]?.args.slice(starts[1].args.indexOf('--model'), starts[1].args.indexOf('--model') + 2), ['--model', 'example-model-a'], `second restart line: ${starts[1]?.args.join(' ')}`);
+  assert.equal(child().bareModel, 'example-model-a', 'and keeps it after the second restart');
+});
+
+test('a far restart that names another model starts on it, and a later restart keeps it (issue #883)', async (t) => {
+  const space = await room(t);
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const named = await space.parent.tool('agent_restart', { target: NAME, model: 'example-model-b' });
+  assert.match(named, /Restarted first-mate/, named);
+  const [start] = harnessStarts(space.far);
+  assert.deepEqual(start?.args.slice(start.args.indexOf('--model'), start.args.indexOf('--model') + 2), ['--model', 'example-model-b'], `line: ${start?.args.join(' ')}`);
+  assert.equal(child().bareModel, 'example-model-b', 'the record keeps the model the caller named');
+  const again = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(again, /Restarted first-mate/, again);
+  const starts = harnessStarts(space.far);
+  assert.deepEqual(starts[1]?.args.slice(starts[1].args.indexOf('--model'), starts[1].args.indexOf('--model') + 2), ['--model', 'example-model-b'], `second line: ${starts[1]?.args.join(' ')}`);
+});
+
+test('a far restart that moves the child onto a route starts there and leaves the bare model behind (issue #883)', async (t) => {
+  const space = await room(t, { routes: { 'example-router': { launcher: ['example-far-router', '--yes'], tierArgs: ['--tier', '{tier}'], tiers: ['example-fast'], defaultTier: 'example-fast' } } });
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const moved = await space.parent.tool('agent_restart', { target: NAME, via: 'example-router' });
+  assert.match(moved, /started claude in pane \S+ \S+ \S+ with example-far-router --yes --tier example-fast claude/, moved);
+  const line = typedLines(space.far)[0] ?? '';
+  assert.match(line, /example-far-router --yes --tier example-fast claude/);
+  assert.doesNotMatch(line, /--model example-model-a/, 'the bare model is not on the routed line');
+  assert.deepEqual(child().route, { name: 'example-router', tier: 'example-fast' });
+  assert.equal(child().bareModel, undefined, 'the record no longer names a bare model');
+  const again = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(again, /Restarted first-mate/, again);
+  assert.match(typedLines(space.far)[1] ?? '', /example-far-router --yes --tier example-fast claude/, 'a later restart keeps the route');
+});
+
+test('a far daemon that predates the bare model field starts the child without it, keeps the recorded model, and the reply says so (issue #883)', async (t) => {
+  const seen: Record<string, unknown>[] = [];
+  const space = await room(t, { farDaemon: (socketPath) => beforeBareModel(socketPath, seen) });
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const reply = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(reply, /Restarted first-mate/, reply);
+  assert.match(reply, /ran without the recorded model example-model-a/, reply);
+  assert.match(reply, /bellwether 0\.1\.44/, reply);
+  const [ask] = seen;
+  assert.ok(ask, 'the old daemon received the restart');
+  const sent = ask['child'] as Record<string, unknown>;
+  assert.equal(sent['bareModel'], undefined, 'the request carried no bare model field the old daemon cannot read');
+  assert.equal(child().bareModel, 'example-model-a', 'the parent record keeps the model it had');
+});

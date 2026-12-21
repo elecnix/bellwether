@@ -1013,3 +1013,5 @@ The parent's record keeps the receipt it took, so a request delivered twice is a
 | `AnsweredRan` | No calibration | **Holds**, 60 distinct states | **The record answers what ran.** A record that says answered follows one restart (issue #880, commit 54e91681). |
 
 `FarSelfRestart.cfg` runs the four invariants together, and each `FarSelfRestart-<Invariant>.cfg` runs one alone. The calibrations are `FarSelfRestartNoDedupe-OneRestart.cfg` and `FarSelfRestartNoWait-RestartWaitsTurn.cfg`, each run through `model/check.sh`.
+
+Issue [#883](https://github.com/elecnix/bellwether/issues/883) sends the bare harness model the child's last launch named with the `relay-restart` request and the answer, and records it in the write that already records the restart. It alters no interleaving: the field travels inside the same request and answer, changes nothing until the act starts the harness, and no variable or transition of `FarSelfRestart.tla` or `Lifecycle.tla` changes.

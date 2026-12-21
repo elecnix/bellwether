@@ -281,6 +281,8 @@ export interface RestartOutcome {
   channelChange?: string;
   /** Every line of the machine's channel config this launch skipped, for the reply (issue #572). */
   channelNote?: string;
+  /** What the restart left out of the launch, when the machine that holds the child predates a field (issue #883). */
+  modelNote?: string;
   /** The machine the child runs on, when it is another one. */
   host?: string;
   /** What became of the nudge, in the words the reply gives after the nudge's text. Absent when the restart sent none. */
@@ -1128,6 +1130,13 @@ export interface RelayRestartChild {
   route?: ChildRoute;
   /** The pi provider and model the child runs on, for a bare start there. */
   model?: { provider: string; id: string };
+  /**
+   * The model the child's last bare launch named, for a harness that takes a
+   * single model flag, so a restart there replays it as a local restart does
+   * (issue #883). A field a daemon there predates is left off, and the reply
+   * says the restart ran without it.
+   */
+  bareModel?: string;
   /** What the caller asked to change about the route. That machine resolves it against its own file. */
   change?: { via?: string; model?: string; keyFile?: string; provider?: string };
   /**
@@ -1164,6 +1173,8 @@ export interface RelayRestartRecord {
   route?: ChildRoute;
   /** The pi provider and model a bare start there runs on, as the restart chose them. */
   model?: { provider: string; id: string };
+  /** The harness model a bare start there ran on, for a harness that takes one flag (issue #883). */
+  bareModel?: string;
   /** The routes file that gave the route, so the parent's reply says which machine's definition ran. */
   routeFile?: string;
   workspaceId?: string;
@@ -1182,7 +1193,18 @@ export interface RelayRestartRecord {
  * failure, so the parent's record says the child is gone.
  */
 export type RelayRestartAnswer =
-  | { restarted: true; outcome: RestartOutcome; record: RelayRestartRecord; decisions?: DialogDecision[] }
+  | {
+      restarted: true;
+      outcome: RestartOutcome;
+      record: RelayRestartRecord;
+      decisions?: DialogDecision[];
+      /**
+       * Set by the parent's relay link when that machine predates
+       * relay-restart.bareModel: the request went without the recorded model,
+       * and the reply says so (issue #883).
+       */
+      omittedModel?: string;
+    }
   | {
       restarted: false;
       reason: string;
@@ -1301,6 +1323,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       session: { kind: session.kind, value: session.value },
       ...(child.route ? { route: child.route } : {}),
       ...(child.model ? { model: { provider: child.model.provider, id: child.model.id } } : {}),
+      ...(child.bareModel ? { bareModel: child.bareModel } : {}),
       change: { via: change.via, model: change.model, keyFile: change.keyFile, provider: change.provider },
       // Only what the caller asked to change crosses. The list and the plan an
       // earlier launch kept are that machine's to read, because it is where
@@ -1371,9 +1394,9 @@ function requestedLaunch(child: ChildRecord, change: RouteChange, plan?: Channel
   // The channels the request named, which the record takes once that machine says the child came back.
   const channels = plan ? { channels: { plan } } : {};
   if (route) return { route, ...(change.provider ? { provider: change.provider } : {}), ...channels };
-  // A bare start: the pair the change names, or the one the child ran on.
+  // A bare start: the pair the change names, the pair the child ran on, or the bare model its last launch named (issue #883).
   const provider = change.provider ?? child.model?.provider;
-  const harnessModel = change.model ?? child.model?.id;
+  const harnessModel = change.model ?? child.model?.id ?? child.bareModel;
   return { ...(provider ? { provider } : {}), ...(harnessModel ? { harnessModel } : {}), ...channels };
 }
 
@@ -1383,8 +1406,8 @@ function requestedLaunch(child: ChildRecord, change: RouteChange, plan?: Channel
  * so the parent's own reading of the record stands.
  */
 function settledLaunch(record: RelayRestartRecord): NextLaunch | undefined {
-  if (!record.route && !record.model) return undefined;
-  return { ...(record.route ? { route: record.route } : {}), ...(record.model ? { harnessModel: record.model.id, provider: record.model.provider } : {}) };
+  if (!record.route && !record.model && !record.bareModel) return undefined;
+  return { ...(record.route ? { route: record.route } : {}), ...(record.model ? { harnessModel: record.model.id, provider: record.model.provider } : record.bareModel ? { harnessModel: record.bareModel } : {}) };
 }
 
 /**
@@ -1426,7 +1449,9 @@ function settleRemoteRestart(parentId: string, child: ChildRecord, host: string,
   hooks.log?.(`restart ${child.name} on machine ${host}: closed ${outcome.oldPane}, opened ${outcome.newPane} on session ${sessionValue}${how.learned ? ', learned from the answer kept there' : ''}`);
   logRestart({ outcome: 'restarted', target: 'child', host, parent: parentId, child: child.id, name: child.name, oldPane: outcome.oldPane, newPane: outcome.newPane, ...(outcome.newTab ? { newTab: outcome.newTab } : {}), session: sessionValue, ...(outcome.sessionReported === false ? { sessionReported: false } : { sessionMatched: outcome.sessionMatched }), ...(outcome.waitedMs !== undefined ? { waitedMs: outcome.waitedMs } : {}), ...learned });
   const note = routeSource(record.route, record.routeFile ? { machine: host, file: record.routeFile } : undefined);
-  return { ...outcome, target: 'child', id: child.id, name: child.name, host, route: routeMove(child.route, launch), ...(note ? { routeNote: note } : {}) };
+  // A daemon there that predates the bare model ran the restart without it, and the record keeps the model it had.
+  const modelNote = answer.omittedModel ? `The restart ran without the recorded model ${answer.omittedModel}, because machine ${host} runs Bellwether that predates relay-restart.bareModel, which came with bellwether 0.1.44. Update @elecnix/bellwether on machine ${host}; the record keeps ${answer.omittedModel} for the next restart.` : undefined;
+  return { ...outcome, target: 'child', id: child.id, name: child.name, host, route: routeMove(child.route, launch), ...(note ? { routeNote: note } : {}), ...(modelNote ? { modelNote } : {}) };
 }
 
 /**
@@ -1626,6 +1651,8 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
     depth: wanted.depth,
     ...(wanted.maxDepth === undefined ? {} : { maxDepth: wanted.maxDepth }),
     ...(wanted.reads?.length ? { reads: wanted.reads } : {}),
+    // The model the parent's record keeps for a bare start runs here again, as a local restart replays it (issue #883).
+    ...(wanted.bareModel ? { bareModel: wanted.bareModel } : {}),
   };
   const decisions: DialogDecision[] = [];
   // The parent's registry is on its own machine. The act reads only its id, for the child's environment.
@@ -1682,6 +1709,7 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
       ...(held.route ? { route: held.route } : {}),
       ...(held.route && launch.from ? { routeFile: launch.from.file } : {}),
       ...(held.model ? { model: { provider: held.model.provider, id: held.model.id } } : {}),
+      ...(held.bareModel ? { bareModel: held.bareModel } : {}),
       ...(held.tabId ? { tabId: held.tabId } : {}),
       ...(held.workspaceId ? { workspaceId: held.workspaceId } : {}),
       ...(held.workspaceLabel ? { workspaceLabel: held.workspaceLabel } : {}),
@@ -2692,7 +2720,7 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
     const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}), ...nudging });
     const where = outcome.samePane ? `kept ${paneWords(outcome)} and started ${outcome.kind} there` : `closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
-    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.modelNote ? `\n${outcome.modelNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (resolved.kind === 'parent') {
     // A session restarts itself under a change as a child does: the request is
@@ -3001,6 +3029,7 @@ async function deferredChildRestart(client: HerdrClient | undefined, sessionPare
     try {
       const outcome = await restartChild(clientNow as HerdrClient, parentId, childId, hooks, { ...nudge, ...(far && change ? { change } : {}) });
       if (outcome.nudge) hooks.log?.(`deferred restart of ${childId}: nudge: ${outcome.nudge}`);
+      if (far && outcome.modelNote) await tellFarChild(parentId, childId, `Your restart finished, and ${outcome.modelNote}`, hooks);
     } catch (error) {
       const message = (error as Error).message;
       hooks.log?.(`deferred restart of ${childId} failed: ${message}`);

@@ -3,6 +3,7 @@
 // run lives, how its session id is chosen, how a message reaches it and why
 // its server's absence between tool calls is not a mute child (docs/pest.md).
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { harnessFor, panelessRefusal, serverRuns } from '../../src/core/harnesses/index.ts';
@@ -11,6 +12,7 @@ import { judgedForMute } from '../../src/core/mute.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { parseRequest } from '../../src/daemon/protocol.ts';
 import { featureNamed } from '../../src/daemon/features.ts';
+import { isolate } from '../fixtures/isolated.ts';
 
 test('the pest entry runs its children on pest\'s server, not in a pane', () => {
   const entry = harnessFor('pest');
@@ -58,11 +60,18 @@ test('a status line reads as a run state, and a line that is not one reads as no
 });
 
 test('the binary and the state folder follow the variables, and the folder of a session sits under the state', () => {
-  assert.equal(pestBinary({ BELLWETHER_PEST_BINARY: '/opt/example/rattle-agent' }), '/opt/example/rattle-agent');
+  assert.equal(pestBinary({ BELLWETHER_PEST_BINARY: '/opt/example/pest' }), '/opt/example/pest');
   assert.throws(() => pestBinary({ PATH: '', BELLWETHER_HARNESS_DIRS: '' }), /not on this machine's PATH/);
   assert.equal(pestStateDir({ PEST_STATE: '/state/example' }), '/state/example');
   assert.equal(pestStateDir({ HOME: '/home/example' }), path.join('/home/example', '.local', 'state', 'pest'));
   assert.equal(pestSessionFolder({ id: 'a', name: 'tern', store: '/state/example', session: { kind: 'id', value: 'bw-a' } }), path.join('/state/example', 'sessions', 'bw-a'));
+});
+
+test('without the variable, the lookup finds the program named pest on PATH', (t) => {
+  const { root } = isolate(t, 'bellwether-pest-lookup-');
+  const binary = path.join(root, 'pest');
+  fs.writeFileSync(binary, '#!/bin/sh\n', { mode: 0o755 });
+  assert.equal(pestBinary({ PATH: root }), binary);
 });
 
 test('the child\'s MCP configuration names its child id, harness and session, and carries the tab\'s variables', () => {

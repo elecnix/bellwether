@@ -1,9 +1,9 @@
-// pest, a headless coding agent. One `rattle-agent serve` process holds every
+// pest, a headless coding agent. One `pest serve` process holds every
 // session in a state folder, so a pest child has no pane and herdr never hears
 // of it. The spawn creates the session under an id Bellwether chooses, with
 // the brief as its first prompt; the watcher reads its turns from pest's own
 // status, woken by changes in the session's folder; a message goes in with
-// `rattle-agent deliver`. The child gets parent_report from Bellwether's child
+// `pest deliver`. The child gets parent_report from Bellwether's child
 // server, which pest's MCP client starts while the session calls it.
 // pest-store.ts holds the command-line code, and docs/pest.md the contract.
 import { LOCAL_HOST } from '../machine.ts';
@@ -16,7 +16,7 @@ const PANELESS = 'a pest session runs on pest\'s own server and has no pane';
 
 export const pest: HarnessEntry = {
   ...PEST,
-  // `rattle-agent new --prompt-file` takes the brief file as the session's first prompt.
+  // `pest new --prompt-file` takes the brief file as the session's first prompt.
   brief: { where: 'prompts' },
   // pest reads the brief from its file, so no launch line carries it.
   launchArgs: () => [],
@@ -35,7 +35,7 @@ export const pest: HarnessEntry = {
     from: 'store',
     storePath: (hooks) => hooks.store ?? pestStateDir(),
     mint: (child) => pestSessionId(child.id),
-    // The paneless spawn confirms the session itself, from `rattle-agent new`.
+    // The paneless spawn confirms the session itself, from `pest new`.
     async confirm({ session }) {
       if (!session) throw new Error('the spawn chose no pest session id');
       return session;
@@ -50,7 +50,7 @@ export const pest: HarnessEntry = {
     },
     remoteRefusal: 'a pest child runs on this machine only for now, because its server and its state folder are read where it runs',
   },
-  // The daemon runs `rattle-agent deliver`, and `rattle-agent received` is the receipt.
+  // The daemon runs `pest deliver`, and `pest received` is the receipt.
   inbox: {
     via: 'command',
     adopted: { adapter: 'server', why: () => 'cannot be adopted', reply: 'A pest session cannot be adopted.' },

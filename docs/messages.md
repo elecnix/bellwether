@@ -11,7 +11,7 @@ A name that belongs to a peer rather than a child takes the message to that peer
 | -- | -- |
 | `claude` | in the session, as a channel notification from the child's own Bellwether server |
 | `pi`, `omp` | in the session, through the Bellwether pi extension's `pi.sendMessage` |
-| `pest` | in the session's inbox, through pest's own `rattle-agent deliver`, and read once `rattle-agent received` says the conversation holds it. herdr types nothing, because a pest session has no pane |
+| `pest` | in the session's inbox, through `pest deliver`, and read once `pest received` says the conversation holds it. herdr types nothing, because a pest session has no pane |
 | `codex`, `cline`, `kilo`, `opencode` | typed into the pane through herdr's `agent.prompt`, because each loads Bellwether as an ordinary MCP server, and its MCP client takes no message from a server into the session |
 
 Even a `claude`, `pi` or `omp` child can receive a message in its pane. That happens in four cases:

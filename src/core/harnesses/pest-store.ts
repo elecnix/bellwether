@@ -1,7 +1,7 @@
 // pest's command line, as the pest entry calls it. pest runs every session in
-// one server process, `rattle-agent serve`, which holds a state folder of
+// one server process, `pest serve`, which holds a state folder of
 // sessions on disk. Bellwether never types into it: each operation is one
-// run of `rattle-agent` with its arguments as an argv, never through a shell,
+// run of `pest` with its arguments as an argv, never through a shell,
 // and a message goes on standard input. docs/pest.md describes the contract.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,9 +14,9 @@ import { nodeCommand, stablePath } from '../stable-path.ts';
 import type { RunState, ServerChild } from './types.ts';
 
 /** The program pest installs. */
-export const PEST_BINARY = 'rattle-agent';
+export const PEST_BINARY = 'pest';
 
-/** The variable that names the `rattle-agent` to run, ahead of PATH. */
+/** The variable that names the `pest` program to run, ahead of PATH. */
 export const PEST_BINARY_ENV = 'BELLWETHER_PEST_BINARY';
 
 /** How long one command may take before Bellwether gives up on it. */
@@ -26,7 +26,7 @@ const COMMAND_MS = 30_000;
 export const SERVE_WAIT_MS = 10_000;
 
 /**
- * The `rattle-agent` this machine runs: the path BELLWETHER_PEST_BINARY names,
+ * The `pest` program this machine runs: the path BELLWETHER_PEST_BINARY names,
  * or the first one on PATH or in the usual install places. Throws naming
  * where it looked.
  */
@@ -34,7 +34,7 @@ export function pestBinary(env: NodeJS.ProcessEnv = process.env): string {
   const named = env[PEST_BINARY_ENV]?.trim();
   if (named) return named;
   const found = executables([...pathCandidates(PEST_BINARY, env['PATH']), ...installCandidates(PEST_BINARY, env)])[0];
-  if (!found) throw new Error(`${PEST_BINARY} is not on this machine's PATH or in the usual install places, so Bellwether cannot run pest. Install pest, or name the program in ${PEST_BINARY_ENV}`);
+  if (!found) throw new Error(`${PEST_BINARY} is not on this machine's PATH or in the usual install places, so Bellwether cannot run it. Install pest, or name the program in ${PEST_BINARY_ENV}`);
   return found;
 }
 
@@ -59,14 +59,14 @@ export function pestMessageId(id: string): string {
   return id.replace(/[^A-Za-z0-9_-]/g, '_') || 'message';
 }
 
-/** What one run of `rattle-agent` printed and how it ended. */
+/** What one run of `pest` printed and how it ended. */
 export interface PestRun {
   code: number;
   stdout: string;
   stderr: string;
 }
 
-/** Run `rattle-agent` with an argv, never a shell, with `input` on standard input. */
+/** Run `pest` with an argv, never a shell, with `input` on standard input. */
 export function runPest(args: string[], options: { input?: string; env?: NodeJS.ProcessEnv } = {}): Promise<PestRun> {
   const env = options.env ?? process.env;
   return new Promise((resolve, reject) => {
@@ -108,7 +108,7 @@ function addressOf(child: ServerChild): { state: string; session: string } {
   return { state: child.store ?? pestStateDir(), session: child.session.value };
 }
 
-/** One line of `rattle-agent status`, or undefined for a line that is not one. */
+/** One line of `pest status`, or undefined for a line that is not one. */
 export function parseStatusLine(line: string): RunState | undefined {
   let value: unknown;
   try {
@@ -136,7 +136,7 @@ export async function pestStatus(child: ServerChild): Promise<RunState | undefin
 }
 
 /**
- * Start `rattle-agent serve` for the state folder when no server holds it,
+ * Start `pest serve` for the state folder when no server holds it,
  * and wait until one does. The server runs detached in a process group of its
  * own, so it outlives the daemon, and its output goes to a log under the
  * Bellwether home. A second server exits on the folder's lock, so two starts

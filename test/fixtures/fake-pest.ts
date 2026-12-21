@@ -1,4 +1,4 @@
-// A stand-in for pest's `rattle-agent`, written as a script under the case's
+// A stand-in for the `pest` program, written as a script under the case's
 // temporary root, which speaks the command line Bellwether's pest entry calls
 // (docs/pest.md): new, deliver, received, status, last, stop and serve. A
 // session is a folder under <state>/sessions/<id>/ holding `meta` (JSON),
@@ -19,7 +19,7 @@ for (let i = 0; i < rest.length; i++) {
   if (arg.startsWith('--')) { flags[arg.slice(2)] = rest[i + 1]; i++; } else positional.push(arg);
 }
 const state = flags.state || process.env.PEST_STATE;
-if (!state) { process.stderr.write('rattle-agent: no state folder\n'); process.exit(2); }
+if (!state) { process.stderr.write('pest: no state folder\n'); process.exit(2); }
 fs.mkdirSync(path.join(state, 'sessions'), { recursive: true });
 fs.appendFileSync(path.join(state, 'calls.log'), JSON.stringify([command, ...rest]) + '\n');
 const dir = (id) => path.join(state, 'sessions', id);
@@ -29,7 +29,7 @@ const exists = (id) => fs.existsSync(path.join(dir(id), 'meta'));
 const served = () => {
   try { process.kill(Number(fs.readFileSync(path.join(state, 'serve.pid'), 'utf8')), 0); return true; } catch { return false; }
 };
-const missing = (id) => { process.stderr.write('rattle-agent: no agent has the id or name ' + id + '\n'); process.exit(2); };
+const missing = (id) => { process.stderr.write('pest: no agent has the id or name ' + id + '\n'); process.exit(2); };
 if (command === 'new') {
   const id = flags.id;
   if (!exists(id)) {
@@ -42,7 +42,7 @@ if (command === 'new') {
 } else if (command === 'deliver') {
   const id = positional[0];
   if (!exists(id)) missing(id);
-  if (read(id).state === 'stopped') { process.stderr.write('rattle-agent: ' + id + ' is stopped\n'); process.exit(2); }
+  if (read(id).state === 'stopped') { process.stderr.write('pest: ' + id + ' is stopped\n'); process.exit(2); }
   const text = fs.readFileSync(0, 'utf8');
   const name = 'd-' + flags.id;
   fs.writeFileSync(path.join(dir(id), 'inbox', name), JSON.stringify({ from: flags.from, text }));
@@ -67,7 +67,7 @@ if (command === 'new') {
   if (!exists(id)) missing(id);
   const meta = read(id);
   if (meta.failed) { process.stderr.write(meta.failed + '\n'); process.exit(1); }
-  if (!meta.answer) { process.stderr.write('rattle-agent: no answer yet\n'); process.exit(1); }
+  if (!meta.answer) { process.stderr.write('pest: no answer yet\n'); process.exit(1); }
   process.stdout.write(meta.answer + '\n');
 } else if (command === 'stop') {
   const id = positional[0];
@@ -78,14 +78,15 @@ if (command === 'new') {
   write(id, meta);
   fs.appendFileSync(path.join(dir(id), 'journal'), 'stopped\n');
 } else if (command === 'serve') {
-  if (served()) { process.stderr.write('rattle-agent: another server holds ' + state + '\n'); process.exit(1); }
+  if (served()) { process.stderr.write('pest: another server holds ' + state + '\n'); process.exit(1); }
   fs.writeFileSync(path.join(state, 'serve.pid'), String(process.pid));
   const end = () => { try { fs.rmSync(path.join(state, 'serve.pid')); } catch {} process.exit(0); };
   process.on('SIGTERM', end);
   process.on('SIGINT', end);
-  setInterval(() => {}, 1 << 30);
+  // The case's root goes before its own hooks run, and the pid file with it, so the server ends when the file does.
+  setInterval(() => { if (!fs.existsSync(path.join(state, 'serve.pid'))) process.exit(0); }, 100);
 } else {
-  process.stderr.write('rattle-agent: unknown command ' + command + '\n');
+  process.stderr.write('pest: unknown command ' + command + '\n');
   process.exit(2);
 }
 `;
@@ -107,7 +108,7 @@ export interface FakePest {
 export function fakePest(t: { after: (fn: () => void) => void }, root: string): FakePest {
   const bin = path.join(root, 'fake-pest-bin');
   fs.mkdirSync(bin, { recursive: true });
-  const binary = path.join(bin, 'rattle-agent');
+  const binary = path.join(bin, 'pest');
   fs.writeFileSync(binary, SCRIPT, { mode: 0o755 });
   const state = path.join(root, 'fake-pest-state');
   const before = { binary: process.env['BELLWETHER_PEST_BINARY'], state: process.env['PEST_STATE'] };

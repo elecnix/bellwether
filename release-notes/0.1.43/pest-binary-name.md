@@ -1,0 +1,1 @@
+Bellwether now runs pest as `pest`, the program's new name, and looks for that name on the daemon's `PATH` and in the install directories. Install a `pest` built after its own rename before you upgrade a machine that spawns `kind: "pest"`. `BELLWETHER_PEST_BINARY` still names a program at any path.

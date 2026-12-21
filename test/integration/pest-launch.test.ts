@@ -1,5 +1,5 @@
 // Tier 2: a pest child, which runs on pest's own server and has no pane,
-// against a fake `rattle-agent` (test/fixtures/fake-pest.ts) and the fake
+// against a fake `pest` (test/fixtures/fake-pest.ts) and the fake
 // herdr. The spawn creates the session under the id Bellwether chose and
 // starts the server, without a tab. The watcher reads the session's turns from
 // pest's status, woken by changes in its folder, and wakes the parent at the
@@ -184,7 +184,7 @@ test('a pest spawn whose session pest refuses leaves no record and no files', as
   // A state folder that is a file makes every command fail.
   fs.writeFileSync(path.join(path.dirname(space.pest.state), 'not-a-folder'), '');
   process.env['PEST_STATE'] = path.join(path.dirname(space.pest.state), 'not-a-folder');
-  await assert.rejects(spawnChild(space.client, readParent(space.parentId)!, { kind: 'pest', name: 'broken', prompt: 'x', cwd: space.cwd }), /broken was not started: rattle-agent exited/);
+  await assert.rejects(spawnChild(space.client, readParent(space.parentId)!, { kind: 'pest', name: 'broken', prompt: 'x', cwd: space.cwd }), /broken was not started: pest exited/);
   assert.deepEqual(readParent(space.parentId)?.children, []);
   assert.deepEqual(fs.readdirSync(path.dirname(mcpConfigPath('x'))).filter((name) => name.endsWith('.json')), []);
 });

@@ -172,6 +172,37 @@ describe('the vendored copy has one pinned version and one way to refresh it', (
   });
 });
 
+describe('the local patches to vendored rules are applied and checked', () => {
+  const patchesDir = path.join(ROOT, '.github', 'vale', 'patches');
+  const patches = fs.readdirSync(patchesDir).filter((file) => file.endsWith('.patch'));
+
+  it('commits a patch for the duplicate-content rule and applies every patch when vendoring', () => {
+    assert.ok(patches.includes('ContentDuplication.tengo.patch'), 'the fix to ContentDuplication.tengo is not recorded as a patch');
+    const refresh = fs.readFileSync(REFRESH, 'utf8');
+    assert.match(refresh, /\.github\/vale\/patches/, 'the refresh does not read .github/vale/patches');
+    const applied = refresh.indexOf('for patch_file in');
+    const digested = refresh.indexOf('packages.sha256"');
+    assert.ok(applied >= 0, 'the refresh applies no patch');
+    assert.ok(digested >= 0 && applied < digested, 'the refresh records the digests before it applies the patches');
+  });
+
+  it('fails the styles check when a patched file is restored from the release alone', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vale-patch-'));
+    try {
+      fs.cpSync(STYLES, root, { recursive: true });
+      assert.equal(run(['bash', CHECK, root]).status, 0, 'the patched copy fails the styles check');
+      const patchFile = 'ContentDuplication.tengo.patch';
+      const reversed = run(['patch', '-d', root, '-p1', '-R', '-i', path.join(patchesDir, patchFile)]);
+      assert.equal(reversed.status, 0, `the patch does not reverse-apply: ${reversed.out}`);
+      const unpatched = run(['bash', CHECK, root]);
+      assert.equal(unpatched.status, 1, 'a copy without the patch passes the styles check');
+      assert.match(unpatched.out, /ContentDuplication\.tengo\.patch is not applied to the vendored styles: FAILED/, unpatched.out);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('the styles check reads sha256sum under the C locale', () => {
   // A machine whose language is French, or any other, sees GNU sha256sum print
   // its own word for a match: Réussi where the script looks for OK. The 0.1.27

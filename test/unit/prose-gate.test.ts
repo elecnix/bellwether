@@ -27,6 +27,14 @@ test('the prose job lints the docs at warning level and runs the coverage guard'
   assert.doesNotMatch(job, /min_alert_level|minAlertLevel=error/, 'the prose job fails on a warning, the level the pr-body comment reports');
 });
 
+test('the prose job runs the duplicate-content tests where vale is installed and fails when it is missing', () => {
+  const job = jobText('ci.yml', 'prose');
+  assert.match(job, /test\/unit\/content-duplication\.test\.ts/, 'the duplicate-content tests never run in CI, because the test job has no vale');
+  assert.match(job, /--import \.\/test\/fixtures\/isolation\.ts/, 'the duplicate-content step runs without the isolation preload');
+  assert.match(job, /--test-concurrency=2/, 'the duplicate-content step runs without a concurrency bound');
+  assert.match(job, /BELLWETHER_REQUIRE_VALE: 1/, 'a missing vale skips every duplicate-content case and passes the step');
+});
+
 // The pr-body check reports its findings in one comment on the pull request
 // and stays green, so a finding in a description never blocks a merge. Only a
 // checker that could not run fails the job. The action rewrites that comment

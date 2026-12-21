@@ -5,11 +5,16 @@
 #
 # It also compares every file the pinned release wrote against the digest that
 # .github/vale/packages.sha256 records, so a deleted or edited rule fails here
-# by name rather than leaving vale to lint with one rule fewer.
+# by name rather than leaving vale to lint with one rule fewer. And it checks
+# that every patch in .github/vale/patches is applied to the vendored styles:
+# the patches carry this repository's fixes to release files (issue #825), and
+# a copy restored from the release alone fails here by name.
 #
 # Usage: scripts/check-vale-styles.sh [STYLES_DIR]
-# Exit:  0 every style is there and every release file matches its digest,
-#        1 a style, a file or the digest list is missing, or a file differs.
+# Exit:  0 every style is there, every release file matches its digest and
+#          every patch is applied,
+#        1 a style, a file or the digest list is missing, a file differs, or
+#          a patch is not applied.
 
 set -uo pipefail
 
@@ -75,6 +80,24 @@ else
 	done <"$manifest"
 fi
 
+# Each patch must still apply in reverse to the vendored copy: that dry run
+# succeeds only when the patched text is there, so a file refreshed from the
+# release alone fails here by name.
+patches=$here/.github/vale/patches
+patched=0
+if [[ -d $patches ]]; then
+	shopt -s nullglob
+	for patch_file in "$patches"/*.patch; do
+		[[ -n $patch_file ]] || continue
+		patched=$((patched + 1))
+		name=${patch_file#"$here"/}
+		if ! patch -d "$styles" -p1 -R --dry-run -i "$patch_file" </dev/null >/dev/null 2>&1; then
+			missing+=("$name is not applied to the vendored styles: FAILED")
+		fi
+	done
+	shopt -u nullglob
+fi
+
 if ((${#missing[@]} > 0)); then
 	{
 		echo "prose: the vendored Vale styles are incomplete or differ from the pinned release, so vale would lint with the wrong rules:"
@@ -85,4 +108,4 @@ if ((${#missing[@]} > 0)); then
 	exit 1
 fi
 
-printf 'prose: %d styles and %d rule files in %s, and %d release files match their digests\n' "$named" "$rules" "${styles#"$here"/}" "$release_files"
+printf 'prose: %d styles and %d rule files in %s, %d release files match their digests, patches applied: %d\n' "$named" "$rules" "${styles#"$here"/}" "$release_files" "$patched"

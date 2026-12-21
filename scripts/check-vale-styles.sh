@@ -82,7 +82,10 @@ fi
 
 # Each patch must still apply in reverse to the vendored copy: that dry run
 # succeeds only when the patched text is there, so a file refreshed from the
-# release alone fails here by name.
+# release alone fails here by name. -N keeps patch from trying the other way:
+# macOS's patch finds an unpatched file, asks "Ignore -R? [y]", takes the yes
+# from the closed input, and exits 0, so without it the check passed there
+# with the patch missing.
 patches=$here/.github/vale/patches
 patched=0
 if [[ -d $patches ]]; then
@@ -91,7 +94,7 @@ if [[ -d $patches ]]; then
 		[[ -n $patch_file ]] || continue
 		patched=$((patched + 1))
 		name=${patch_file#"$here"/}
-		if ! patch -d "$styles" -p1 -R --dry-run -i "$patch_file" </dev/null >/dev/null 2>&1; then
+		if ! patch -d "$styles" -p1 -R -N --dry-run -i "$patch_file" </dev/null >/dev/null 2>&1; then
 			missing+=("$name is not applied to the vendored styles: FAILED")
 		fi
 	done

@@ -45,7 +45,8 @@ import { RELAY_DEPTH_FORWARD, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/
 import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
-import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
+import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
+import { checkChannelChange } from '../core/channels.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
@@ -2137,6 +2138,41 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * agent_restart with no target, from a child whose record belongs to a
+   * parent on another machine (issue #880). This daemon holds only the relay
+   * record, so the request waits in the relay outbox for the daemon that holds
+   * the record, which answers it. A child this daemon holds a parent record
+   * for, or a call that names a target, restarts through its own session's tool.
+   */
+  const relayRestart = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
+    if (restartNamed(args).target) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.retiredAt) return undefined;
+    // The same checks the tool makes, so a bad argument is refused before anything is kept.
+    const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
+    const chosen = args['nudge'] !== undefined || args['nudge_text'] !== undefined;
+    const nudge = checkNudge(args['nudge'], args['nudge_text']);
+    if (args['reads'] !== undefined) throw new RestartRefused('reads changes what a child reads, which a child on another machine cannot ask for itself: ask its parent to run agent_restart with reads. Nothing was restarted.');
+    const field = (name: string): string | undefined => (typeof args[name] === 'string' && (args[name] as string).trim() ? (args[name] as string).trim() : undefined);
+    const via = field('via');
+    const model = field('model');
+    const keyFile = field('key_file');
+    const provider = field('provider');
+    const ask: SelfRestartAsk = {
+      ...(via ? { via } : {}),
+      ...(model ? { model } : {}),
+      ...(keyFile ? { keyFile } : {}),
+      ...(provider ? { provider } : {}),
+      ...(channels?.add ? { addChannels: channels.add } : {}),
+      ...(channels?.remove ? { removeChannels: channels.remove } : {}),
+      ...(chosen ? { nudge } : {}),
+    };
+    return outbox.restart(record, ask);
+  };
+
+  /**
    * peer_send from a freed child on this machine to a former parent on
    * another (issue #262). This machine never dials that one, so the message
    * waits in the relay outbox under the parent's registry id, as a report
@@ -2318,6 +2354,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * A restart request that crossed from the machine a child runs on (issue
+   * #880). It goes on the child's record here, and the parent's connected
+   * service waits for the child's turn to end on that machine and restarts it
+   * there. With no service of that parent connected, the next one that starts
+   * arms it. A refusal writes nothing and goes back as the answer.
+   */
+  const acceptRestart = async (host: string, parentId: string, childId: string, request: SelfRestartAsk, receipt: string): Promise<{ answer: string }> => {
+    try {
+      const answer = await acceptRestartFromAfar(parentId, childId, request, receipt, { log });
+      log(`restart of child ${childId} requested from machine ${host} for parent ${parentId}`);
+      services.get(parentId)?.restart?.(childId);
+      return { answer };
+    } catch (error) {
+      log(`restart of child ${childId} from machine ${host} refused: ${(error as Error).message}`);
+      return { answer: (error as Error).message };
+    }
+  };
+
+  /**
    * A retirement request that crossed from the machine a child runs on. The
    * request settles on the child's record here, and a child that has already
    * exited is cleaned up at once by its parent's service, or by the next
@@ -2428,6 +2483,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (report.retire) return acceptRetire(place, route.parent.id, route.child.id, report.retire.reason, report.retire.worktree, report.retire.children);
     // Not a report: the child asks from that machine to be teleported.
     if (report.teleport) return acceptTeleport(place, route.parent.id, route.child.id, report.teleport);
+    // Not a report: the child asks from that machine to be restarted.
+    if (report.restart) return acceptRestart(place, route.parent.id, route.child.id, report.restart, report.receipt);
     if (report.retireAnswer) {
       // Not a report: the answer of a far retirement this daemon asked for there, kept after a lost connection (issue #242).
       log(learnRelayRetire(route.parent.id, route.child.id, place, report.retireAnswer.requestId, report.retireAnswer.answer, log));
@@ -3607,7 +3664,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             reply({ type: 'result', id: request.id, text });
             return;
           }
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

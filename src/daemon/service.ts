@@ -13,7 +13,7 @@ import { LOCAL_HOST, hostOf, knownHosts, machineClients } from '../core/machine.
 import type { ChildRecord } from '../core/types.ts';
 import { askStartedHold, reclaimRemote, remoteOps } from '../core/remote.ts';
 import { followParentPane } from '../core/parent-pane.ts';
-import { armPendingRestarts, type RestartHooks } from '../core/restart.ts';
+import { armPendingRestarts, armRestartFromAfar, type RestartHooks } from '../core/restart.ts';
 import { recoverCrossings } from '../core/recover-crossing.ts';
 import { armPendingTeleports, armTeleportFor } from '../core/teleport.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
@@ -55,6 +55,8 @@ export interface ParentService {
   retire?(childId: string): void;
   /** Start the wait for a teleport a child on another machine asked for, which the record now holds (issue #226). */
   teleport?(childId: string): void;
+  /** Start the wait for a restart a child on another machine asked for, which the record now holds (issue #880). */
+  restart?(childId: string): void;
   /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
   forget?(childId: string): void;
   /**
@@ -213,11 +215,14 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // with the service. One act per target, so a second request joins the first.
   const restartStop = new AbortController();
   const restartJobs = new Map<string, Promise<void>>();
+  // A restart of a child on another machine goes over the relay connection this daemon holds to its machine.
+  const relayRestart = remote.restart;
   const restart: RestartHooks = {
     signal: restartStop.signal,
     // A restarted session's nudge goes the way agent_send's message does, so an act armed again after a daemon stopped sends it too.
     ...(deps.inbox ? { inbox: deps.inbox } : {}),
     herdrFor: clientFor,
+    ...(relayRestart ? { relay: (host, ask) => relayRestart(host, ask) } : {}),
     ...(deps.noticeTold ? { noticeTold: deps.noticeTold } : {}),
     ...(deps.sessionWaitMs !== undefined ? { sessionWaitMs: deps.sessionWaitMs } : {}),
     ...(deps.sessionHello ? { sessionHello: deps.sessionHello } : {}),
@@ -329,6 +334,9 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     },
     teleport: (childId) => {
       armTeleportFor(teleportDeps, record.id, childId, restart);
+    },
+    restart: (childId) => {
+      armRestartFromAfar(record.id, childId, restart);
     },
     depthAnswered: () => settleForwardedDepth(context),
     followPane,

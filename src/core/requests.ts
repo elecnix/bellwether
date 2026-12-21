@@ -55,6 +55,7 @@
 // Which field holds each phase, and which transition writes it:
 //
 //   field                 phase         written by                         cleared by
+//   restartReceipt        (kept)        restartFromAfarRequested          never
 //   restartRequestedAt    requested,    restartRequested                   restartTaken, restartAnswered,
 //                         waiting                                          restartStalled, restartFailedEnds
 //   restartWait           waiting,      restartRequested, restartArmed,    restartAnswered, restartStalled,
@@ -71,7 +72,8 @@
 //   moving                acted         crossingBegun, crossingStep,       crossingEnded
 //                                       keepCrossing
 //   retireRequest,        requested     relayRequestSaved                  relayRequestAnswered
-//   teleportRequest
+//   teleportRequest,
+//   restartRequest
 //   (relay record)
 //   depthFarGrants        in doubt      farDepthSaved                      farDepthAnswered
 //
@@ -177,6 +179,7 @@ export interface RestartHolder {
   readonly restartWait?: RestartWait;
   readonly restartStalled?: RestartStall;
   readonly restartedAt?: string;
+  readonly restartReceipt?: string;
   readonly restartRoute?: ChildRecord['restartRoute'];
   readonly restartNudge?: ChildRecord['restartNudge'];
   readonly restartFailed?: ChildRecord['restartFailed'];
@@ -227,6 +230,26 @@ export function restartRequested(holder: RestartHolder, at: string, bound: Bound
     const entry = writable(holder);
     entry.restartRequestedAt = at;
     entry.restartWait = { until: bound.until, paneId: bound.paneId };
+    delete entry.restartStalled;
+    if (route) entry.restartRoute = route;
+    else delete entry.restartRoute;
+    if (nudge === undefined) delete entry.restartNudge;
+    else entry.restartNudge = nudge;
+  });
+}
+
+/**
+ * A child on another machine asked its parent's daemon to restart it (issue
+ * #880). The request is a self-restart's, and the receipt its machine gave it
+ * stays on the record after the request ends, so a second delivery of that
+ * same request is taken once.
+ */
+export function restartFromAfarRequested(holder: RestartHolder, at: string, bound: Bound, receipt: string, route?: ChildRecord['restartRoute'], nudge?: ChildRecord['restartNudge']): boolean {
+  return move(restartPhase(holder), 'request', () => {
+    const entry = writable(holder);
+    entry.restartRequestedAt = at;
+    entry.restartWait = { until: bound.until, paneId: bound.paneId };
+    entry.restartReceipt = receipt;
     delete entry.restartStalled;
     if (route) entry.restartRoute = route;
     else delete entry.restartRoute;
@@ -541,12 +564,13 @@ export function crossingEnded(child: TeleportHolder, outcome: { ran: true } | { 
 
 // The requests a far machine keeps in its relay record for the parent's daemon.
 
-type RelayRequestKind = 'retireRequest' | 'teleportRequest';
+type RelayRequestKind = 'retireRequest' | 'teleportRequest' | 'restartRequest';
 
 /** A request saved in the relay outbox, for doctor on the machine that runs the child. */
 export function relayRequestSaved(record: RelayRecord, kind: RelayRequestKind, request: { at: string; receipt: string; machine?: string }): void {
   const entry = writable(record);
   if (kind === 'retireRequest') entry.retireRequest = { at: request.at, receipt: request.receipt };
+  else if (kind === 'restartRequest') entry.restartRequest = { at: request.at, receipt: request.receipt };
   else entry.teleportRequest = { at: request.at, receipt: request.receipt, ...(request.machine ? { machine: request.machine } : {}) };
 }
 
@@ -765,4 +789,4 @@ export function requestLines(items: readonly InFlight[], now = Date.now()): stri
 }
 
 /** The fields this module owns, which the ownership gate reads: on a child record, a parent record and a relay record. */
-export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartNudge', 'restartWait', 'restartStalled', 'restartedAt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'depthFarGrants'] as const;
+export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartNudge', 'restartWait', 'restartStalled', 'restartedAt', 'restartReceipt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'restartRequest', 'depthFarGrants'] as const;

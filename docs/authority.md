@@ -117,7 +117,9 @@ A pane on one machine can have holders from these places. Parents on that machin
 
 Each spawn puts the child id in `BELLWETHER_CHILD` and the pane in `HERDR_PANE_ID`. When the child runs a headless `claude -p` probe from its shell, the probe inherits both, and so do a `pi -p` run and a desktop app with its own Bellwether plugin. Each loads an adapter, which then says hello as the child, with a harness session of its own ([#849](https://github.com/elecnix/bellwether/issues/849), [#877](https://github.com/elecnix/bellwether/issues/877)).
 
-Only the daemon knows which session the child's record names and which connections hold the child now, so it judges each hello that claims a child id. The daemon refuses the claim when herdr reports another session in the pane, or when a connection that holds the child id is open now.
+Only the daemon can read the process table and knows which connections hold the child now, so it judges each hello that claims a child id. Each adapter's hello gives the pid of its harness's process. The daemon refuses the claim when that process runs under another harness process: one that Claude Code's `sessions/<pid>.json` names, or the harness of another connection.
+
+A session that differs from the one on the child's record, or from the one herdr reports in the pane, doesn't prove a nested run. A `/clear` changes the session inside the same process, and herdr and the record can go on naming the old one, so the daemon keeps that claim and writes the difference to its log ([#893](https://github.com/elecnix/bellwether/issues/893)). Version 0.1.44 refused such a claim on herdr's report alone.
 
 Refused, a session keeps less than it asked for:
 
@@ -129,11 +131,12 @@ Where the facts are thin, the daemon keeps the claim:
 
 - After a restart or a resume, the hello matches, because both launch the session named on the record.
 - After a `/resume` inside the pane, the hello comes again from an adapter process the daemon accepted before, so it keeps the claim while herdr still reports the old session.
-- When neither herdr nor a connection shows the recorded session, the daemon takes the claim, as for a launch into a new session.
+- An adapter older than 0.1.45 leaves the pid out. The daemon then looks it up in the harness's files by the session, and with no answer it takes the claim.
+- When the daemon can't read the process table, it takes the claim and writes the failure to its log.
 
 `src/core/child-identity.ts` gives the rule, and `model/ChildIdentity.tla` checks it with the routing below.
 
-When several records claim one child id, as the records of nested runs did before the daemon refused them, the record that speaks for the id is the one whose session the child's record names, then a connected one, then the newest. Registry listing order never decides. At its hello, the session that holds the id takes the peer messages that wait unread in a stale claimant's spool, each with a note saying where it waited, and the stale claimant loses the id, so the prune can remove it.
+When several records claim one child id, as the records of nested runs did before the daemon refused them, the record that speaks for the id is a connected one, preferring the session on the child's record. With none connected, it is the record of that session, then the newest. A connected claimant comes first because, after a `/clear`, the child's record still names the session that left. Registry listing order never decides. At its hello, the session on the child's record takes the peer messages that wait unread in a stale claimant's spool, each with a note saying where it waited, and the stale claimant loses the id, so the prune can remove it.
 
 ## What doctor prints
 

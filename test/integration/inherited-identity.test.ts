@@ -6,6 +6,8 @@
 // herdr, and every session is a bare daemon client that says hello the way
 // its adapter would.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -124,35 +126,102 @@ function link(harness: Harness): { token: string; director: string } {
 
 const peerEvents = (who: Connected): OutboxEntry[] => who.events.filter((entry) => entry.event === 'peer-message');
 
-for (const harness of ['claude-code', 'pi'] as const) {
-  test(`a ${harness} run started in a child's pane says hello as the child, and the daemon keeps the child's identity off it`, async (t) => {
-    const space = await room(t, harness);
-    const probeRegistry = parentId(harness, PROBE.session);
-    // The probe connects first, before the child's own session reconnects, as it did when it started the daemon.
-    const probe = await space.connect({ session: PROBE.session, childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', instance: 'probe-process' });
-    const record = readParent(probeRegistry);
-    assert.equal(record?.childId, undefined, 'the probe\'s record claims no child id');
-    assert.equal(record?.paneId, undefined, 'the probe\'s record claims no pane');
-    await assert.rejects(probe.client.tool('parent_report', { status: 'done', text: 'not mine to send' }), /nobody to report to/);
-    await assert.rejects(probe.client.tool('request_retirement', {}), /./);
-    const child = readParent(parentId(harness, PARENT.session))?.children.find((entry) => entry.id === CHILD_ID);
-    assert.equal(child?.session?.value, CHILD.session, 'the child record keeps its session');
-    assert.equal(child?.retireIntent, undefined, 'the probe retired nothing');
-    const notice = (): { text: string } | undefined => probe.messages.find((message) => /You are not that child/.test(message.text));
-    await until('the probe to hear why', () => notice() !== undefined);
-    assert.match(notice()?.text ?? '', new RegExp(`that child is session ${CHILD.session}`));
-    await probe.client.close();
-
-    // The child's own session says hello, and a peer's message reaches it.
-    const live = await space.connect({ session: CHILD.session, childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', instance: 'child-process' });
-    assert.equal(readParent(parentId(harness, CHILD.session))?.childId, CHILD_ID);
-    link(harness);
-    const director = await space.connect({ session: DIRECTOR.session, paneId: DIRECTOR.pane, workspaceId: 'w1' });
-    const sent = await director.client.tool('peer_send', { to: CHILD_ID, text: 'The ruling is in.' });
-    assert.match(sent, /^Sent to orchestrator/);
-    await until('the child to read the peer message', () => peerEvents(live).some((entry) => /The ruling is in\./.test(entry.text ?? '')));
+/**
+ * A harness stand-in and a process it started, as a child's Claude Code runs a
+ * `claude -p` probe from its shell. Both are real processes, so the daemon reads
+ * their ancestry from the process table as it does on a live machine.
+ */
+async function processTree(t: test.TestContext): Promise<{ harness: number; nested: number }> {
+  const script = "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1 << 30)'], { stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1 << 30);";
+  const harness = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+  let out = '';
+  harness.stdout?.setEncoding('utf8').on('data', (chunk: string) => (out += chunk));
+  await until('the stand-in harness to start its child', () => out.includes('\n'));
+  const nested = Number(out.trim());
+  t.after(() => {
+    for (const pid of [nested, harness.pid ?? 0]) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Gone already.
+      }
+    }
   });
+  return { harness: harness.pid ?? 0, nested };
 }
+
+/** Claude Code's own record of the session a process runs, which the daemon reads to know a harness process. */
+function claudeSessionFile(pid: number, session: string): void {
+  const dir = path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${pid}.json`), JSON.stringify({ pid, sessionId: session, cwd: '/' }));
+}
+
+/** What a refused probe can and cannot do, and what it hears. */
+async function assertRefused(harness: Harness, probe: Connected, holder: string): Promise<void> {
+  const record = readParent(parentId(harness, PROBE.session));
+  assert.equal(record?.childId, undefined, 'the probe\'s record claims no child id');
+  assert.equal(record?.paneId, undefined, 'the probe\'s record claims no pane');
+  await assert.rejects(probe.client.tool('parent_report', { status: 'done', text: 'not mine to send' }), /nobody to report to/);
+  await assert.rejects(probe.client.tool('request_retirement', {}), /./);
+  const child = readParent(parentId(harness, PARENT.session))?.children.find((entry) => entry.id === CHILD_ID);
+  assert.equal(child?.session?.value, CHILD.session, 'the child record keeps its session');
+  assert.equal(child?.retireIntent, undefined, 'the probe retired nothing');
+  const notice = (): { text: string } | undefined => probe.messages.find((message) => /You are not that child/.test(message.text));
+  await until('the probe to hear why', () => notice() !== undefined);
+  assert.match(notice()?.text ?? '', new RegExp(`that child is session ${holder}`));
+}
+
+test('a claude -p run started under a child\'s Claude Code says hello as the child, and the daemon keeps the child\'s identity off it', async (t) => {
+  const space = await room(t, 'claude-code');
+  const tree = await processTree(t);
+  claudeSessionFile(tree.harness, CHILD.session);
+  // The probe connects first, before the child's own session reconnects, as it did when it started the daemon.
+  const probe = await space.connect({ session: PROBE.session, childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', instance: 'probe-process', harnessPid: tree.nested });
+  await assertRefused('claude-code', probe, CHILD.session);
+  await probe.client.close();
+
+  // The child's own session says hello, and a peer's message reaches it.
+  const live = await space.connect({ session: CHILD.session, childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', instance: 'child-process', harnessPid: tree.harness });
+  assert.equal(readParent(parentId('claude-code', CHILD.session))?.childId, CHILD_ID);
+  link('claude-code');
+  const director = await space.connect({ session: DIRECTOR.session, paneId: DIRECTOR.pane, workspaceId: 'w1' });
+  const sent = await director.client.tool('peer_send', { to: CHILD_ID, text: 'The ruling is in.' });
+  assert.match(sent, /^Sent to orchestrator/);
+  await until('the child to read the peer message', () => peerEvents(live).some((entry) => /The ruling is in\./.test(entry.text ?? '')));
+});
+
+test('a pi -p run started under a connected pi child says hello as the child, and the daemon keeps the child\'s identity off it', async (t) => {
+  const space = await room(t, 'pi');
+  const tree = await processTree(t);
+  // pi keeps no file by process, so the proof is the child's own connection: the probe runs under the harness that holds the child id.
+  const live = await space.connect({ session: CHILD.session, childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', instance: 'child-process', harnessPid: tree.harness });
+  const probe = await space.connect({ session: PROBE.session, childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', instance: 'probe-process', harnessPid: tree.nested });
+  await assertRefused('pi', probe, CHILD.session);
+  assert.equal(readParent(parentId('pi', CHILD.session))?.childId, CHILD_ID, 'the child keeps its id');
+  await live.client.close();
+});
+
+test('a child whose session changed in place keeps its id while herdr and its record name the old session (issue #893)', async (t) => {
+  const space = await room(t, 'claude-code');
+  const tree = await processTree(t);
+  // The pane's own harness, under no other harness, now runs a new session, as after /clear; herdr and the record still name the old one.
+  claudeSessionFile(tree.harness, 'sess-child-cleared');
+  const cleared = await space.connect({ session: 'sess-child-cleared', childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', instance: 'child-process', harnessPid: tree.harness });
+  assert.equal(readParent(parentId('claude-code', 'sess-child-cleared'))?.childId, CHILD_ID, 'the claim holds');
+  assert.equal(readParent(parentId('claude-code', 'sess-child-cleared'))?.paneId, CHILD.pane);
+  assert.match(await cleared.client.tool('parent_report', { status: 'progress', text: 'still the child' }), /./);
+  assert.equal(cleared.messages.some((message) => /You are not that child/.test(message.text)), false, 'nothing tells it otherwise');
+  // A peer's message goes to the connected session, not to the record of the session that left.
+  saveParent(emptyParent('claude-code', CHILD.session, space.root, { paneId: CHILD.pane, workspaceId: 'w1', host: LOCAL_HOST, childId: CHILD_ID }));
+  mutateParent(parentId('claude-code', CHILD.session), (record) => {
+    record.disconnectedAt = new Date(Date.now() - 60_000).toISOString();
+  });
+  link('claude-code');
+  const director = await space.connect({ session: DIRECTOR.session, paneId: DIRECTOR.pane, workspaceId: 'w1' });
+  assert.match(await director.client.tool('peer_send', { to: CHILD_ID, text: 'After the clear.' }), /^Sent to orchestrator/);
+  await until('the cleared session to read it', () => peerEvents(cleared).some((entry) => /After the clear\./.test(entry.text ?? '')));
+});
 
 test('a record a nested run left claiming the child id loses it, its unread peer messages reach the child, and new ones go to the child', async (t) => {
   const space = await room(t);

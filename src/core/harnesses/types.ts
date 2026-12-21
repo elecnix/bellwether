@@ -552,6 +552,19 @@ export interface HarnessEntry extends HarnessDescriptor {
   /** How a parent's message enters the child's session, or why it is typed instead. */
   inbox: InboxPath;
   conversation: Conversation;
+  /**
+   * The harness's own files that map a process to the session it runs, as
+   * Claude Code's `sessions/<pid>.json` does. The daemon reads them to know a
+   * harness process among a hello's ancestors, and to find the process of a
+   * session whose adapter names none (issue #893). Absent for a harness whose
+   * files name no process.
+   */
+  processes?: {
+    /** The session the process runs, or undefined when it is no process of this harness. */
+    sessionOf(pid: number): string | undefined;
+    /** The process that runs the session now, or undefined when none does. */
+    pidOf(session: string): number | undefined;
+  };
   /** How the harness reopens a session. Absent for a harness Bellwether cannot resume. */
   resume?: {
     args(session: HarnessSession): string[];

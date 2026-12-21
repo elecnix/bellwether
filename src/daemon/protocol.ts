@@ -220,6 +220,13 @@ export interface ParentHello {
   herdrSocket: string;
   /** The child id a spawn handed this session, when it is a Bellwether child. */
   childId?: string;
+  /**
+   * The process of the harness this adapter serves: Claude Code's pid for its
+   * MCP server, pi's own pid for its extension. The daemon walks its ancestry to
+   * tell a run nested in a child's pane from the child (issue #893). Added
+   * without a protocol bump: a daemon that predates it ignores it.
+   */
+  harnessPid?: number;
   /** The gateway this session's process sends its model requests through (issue #813). Added without a protocol bump. */
   gateway?: GatewayReport | undefined;
   /** The ceiling the spawn put in the session's environment. Added without a protocol bump. */
@@ -2621,6 +2628,8 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const session = text(parent['session']);
   const cwd = text(parent['cwd']);
   const host = text(parent['host']);
+  // A positive whole number, or nothing: a pid any other shape names no process (issue #893).
+  const harnessPid = Number.isSafeInteger(parent['harnessPid']) && (parent['harnessPid'] as number) > 1 ? (parent['harnessPid'] as number) : undefined;
   const herdrSocket = text(parent['herdrSocket']);
   if (harness !== 'pi' && harness !== 'claude-code' && harness !== 'pest') throw new ProtocolError('invalid_hello', 'the parent harness must be pi, claude-code or pest');
   if (!session || !cwd || !host || !herdrSocket) throw new ProtocolError('invalid_hello', 'the parent needs a session, cwd, host and herdr socket');
@@ -2636,7 +2645,7 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}), ...(harnessPid === undefined ? {} : { harnessPid }) },
   };
 }
 

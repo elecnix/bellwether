@@ -1,5 +1,5 @@
 ---- MODULE ChildIdentity ----
-\* Which session holds a child id (issues #849 and #877). A child's pane
+\* Which session holds a child id (issues #849, #877 and #893). A child's pane
 \* runs its live session, the one its record names. A process the child
 \* starts from its own shell, such as a headless `claude -p` probe, inherits
 \* the child id and the pane and says hello as the child, with a session of
@@ -11,6 +11,13 @@
 \* the live session runs, whether a send that reaches no running session can
 \* answer Sent, and whether the messages an older daemon's routing left in a
 \* dead spool reach the live session.
+\*
+\* The pane's own process can also change its session in place, as `/clear`
+\* does (issue #893): it leaves as the live session and says hello as the
+\* cleared one. herdr and the child record go on naming the live session. The
+\* daemon tells that hello from the probe's by the process table alone: the
+\* probe's harness runs under the child's, and the cleared session's harness
+\* is the child's own. A further question is whether that hello is refused.
 EXTENDS Naturals
 
 \* Each constant turns off one guard the code keeps:
@@ -21,11 +28,18 @@ EXTENDS Naturals
 \* NoReclaim: the live session's hello leaves a stale claimant's spool and claim as they are.
 \* Stale:     the run starts from what an older daemon left on disk: the
 \*            probe's record claims the id, and a message waits in its spool.
-CONSTANTS NoCheck, NoChoose, NoHeld, NoReclaim, Stale, MaxSends
+\* ByHerdr:   the claim holds only for the session herdr and the record
+\*            name, the rule 0.1.44 shipped, in place of the process table.
+\* RecordFirst: routing takes the record of the session the child record
+\*            names before a connected claimant, as 0.1.44 did.
+CONSTANTS NoCheck, NoChoose, NoHeld, NoReclaim, Stale, ByHerdr, RecordFirst, MaxSends
 
 Live == "live"
 Probe == "probe"
-Sessions == {Live, Probe}
+Cleared == "cleared"
+Sessions == {Live, Probe, Cleared}
+\* The sessions the pane's own harness process runs, one after the other.
+Own == {Live, Cleared}
 
 VARIABLES
   connected, \* the sessions whose adapter is connected now
@@ -36,9 +50,11 @@ VARIABLES
   probeDone, \* the probe exited, so it never says hello again
   helloed,   \* ghost: the live session said hello at least once
   sentGone,  \* ghost: a send answered Sent with no running session to take it
-  misrouted  \* ghost: a message landed with the probe while the live session claimed the id
+  misrouted, \* ghost: a message landed with the probe, or with a session that left while another claimant is connected
+  cleared,   \* the pane's process changed its session in place
+  refusedOwn \* ghost: the daemon refused a hello from the pane's own process
 
-vars == <<connected, claims, spool, read, sends, probeDone, helloed, sentGone, misrouted>>
+vars == <<connected, claims, spool, read, sends, probeDone, helloed, sentGone, misrouted, cleared, refusedOwn>>
 
 Init ==
   /\ connected = {}
@@ -50,10 +66,13 @@ Init ==
   /\ helloed = FALSE
   /\ sentGone = FALSE
   /\ misrouted = FALSE
+  /\ cleared = FALSE
+  /\ refusedOwn = FALSE
 
-\* The claim holds unless a second fact names another session as the child:
-\* herdr reports the live session in the pane for the whole run.
-Holds(s) == NoCheck \/ s = Live
+\* The claim holds unless the hello's harness runs under another harness
+\* process. ByHerdr holds it only for the session herdr reports, which is the
+\* live one for the whole run.
+Holds(s) == NoCheck \/ (IF ByHerdr THEN s = Live ELSE s \in Own)
 
 \* The live session says hello, again after each time it left. Its hello takes
 \* what a stale claimant's spool kept unread, and the stale claimant loses the id.
@@ -66,36 +85,57 @@ HelloLive ==
             /\ UNCHANGED spool
        ELSE /\ claims' = {Live}
             /\ spool' = [s \in Sessions |-> IF s = Live THEN spool[Live] + spool[Probe] ELSE 0]
-  /\ UNCHANGED <<read, sends, probeDone, sentGone, misrouted>>
+  /\ UNCHANGED <<read, sends, probeDone, sentGone, misrouted, cleared, refusedOwn>>
 
 \* The probe says hello once, with the inherited child id and pane.
 HelloProbe ==
   /\ ~probeDone /\ Probe \notin connected
   /\ connected' = connected \cup {Probe}
   /\ claims' = IF Holds(Probe) THEN claims \cup {Probe} ELSE claims
-  /\ UNCHANGED <<spool, read, sends, probeDone, helloed, sentGone, misrouted>>
+  /\ UNCHANGED <<spool, read, sends, probeDone, helloed, sentGone, misrouted, cleared, refusedOwn>>
 
 \* The probe exits five seconds after it starts.
 ProbeExits ==
   /\ Probe \in connected
   /\ connected' = connected \ {Probe}
   /\ probeDone' = TRUE
-  /\ UNCHANGED <<claims, spool, read, sends, helloed, sentGone, misrouted>>
+  /\ UNCHANGED <<claims, spool, read, sends, helloed, sentGone, misrouted, cleared, refusedOwn>>
 
 \* The live session's adapter leaves, as a daemon hand-over or a restart makes it.
 LiveLeaves ==
   /\ Live \in connected
   /\ connected' = connected \ {Live}
-  /\ UNCHANGED <<claims, spool, read, sends, probeDone, helloed, sentGone, misrouted>>
+  /\ UNCHANGED <<claims, spool, read, sends, probeDone, helloed, sentGone, misrouted, cleared, refusedOwn>>
 
-\* The record a send lands in: the one the child record's session holds, then
-\* a connected claimant, then any. NoChoose takes the first listed instead.
+\* The pane's process changes its session in place, as /clear does: the live
+\* session leaves, and its record keeps its claim on the id.
+Clear ==
+  /\ Live \in connected /\ ~cleared
+  /\ connected' = connected \ {Live}
+  /\ cleared' = TRUE
+  /\ UNCHANGED <<claims, spool, read, sends, probeDone, helloed, sentGone, misrouted, refusedOwn>>
+
+\* The same process says hello as the cleared session. It takes no stranded
+\* messages, because only the session the child record names does.
+HelloCleared ==
+  /\ cleared /\ Cleared \notin connected
+  /\ connected' = connected \cup {Cleared}
+  /\ claims' = IF Holds(Cleared) THEN claims \cup {Cleared} ELSE claims
+  /\ refusedOwn' = (refusedOwn \/ ~Holds(Cleared))
+  /\ UNCHANGED <<spool, read, sends, probeDone, helloed, sentGone, misrouted, cleared>>
+
+\* The record a send lands in: a connected claimant, the child record's
+\* session first, then the child record's session while away, then any.
+\* RecordFirst takes the child record's session first, connected or not, and
+\* NoChoose takes the first listed.
+First(set) == IF Live \in set THEN Live ELSE IF Cleared \in set THEN Cleared ELSE Probe
 Target ==
   IF NoChoose
-    THEN IF Probe \in claims THEN Probe ELSE Live
-    ELSE IF Live \in claims THEN Live
-    ELSE IF Probe \in claims THEN Probe
-    ELSE Live
+    THEN IF Probe \in claims THEN Probe ELSE IF Live \in claims THEN Live ELSE IF Cleared \in claims THEN Cleared ELSE Live
+  ELSE IF RecordFirst /\ Live \in claims THEN Live
+  ELSE IF claims \cap connected # {} THEN First(claims \cap connected)
+  ELSE IF claims # {} THEN First(claims)
+  ELSE Live
 
 \* A linked peer sends the child a message. The spool keeps it either way, and
 \* the answer says Sent only when the target's session is connected.
@@ -104,36 +144,42 @@ Send ==
   /\ LET t == Target IN
        /\ spool' = [spool EXCEPT ![t] = @ + 1]
        /\ sentGone' = (sentGone \/ (t \notin connected /\ NoHeld))
-       /\ misrouted' = (misrouted \/ (t = Probe /\ helloed))
+       /\ misrouted' = (misrouted \/ (t = Probe /\ helloed) \/ (t \notin connected /\ claims \cap connected # {}))
   /\ sends' = sends + 1
-  /\ UNCHANGED <<connected, claims, read, probeDone, helloed>>
+  /\ UNCHANGED <<connected, claims, read, probeDone, helloed, cleared, refusedOwn>>
 
-\* The live session's watcher reads its spool at its next turn.
-ReadLive ==
-  /\ Live \in connected /\ spool[Live] > 0
-  /\ read' = read + spool[Live]
-  /\ spool' = [spool EXCEPT ![Live] = 0]
-  /\ UNCHANGED <<connected, claims, sends, probeDone, helloed, sentGone, misrouted>>
+\* The pane's session reads its spool at its next turn.
+ReadOwn ==
+  \E s \in Own :
+    /\ s \in connected /\ spool[s] > 0
+    /\ read' = read + spool[s]
+    /\ spool' = [spool EXCEPT ![s] = 0]
+    /\ UNCHANGED <<connected, claims, sends, probeDone, helloed, sentGone, misrouted, cleared, refusedOwn>>
 
-Next == HelloLive \/ HelloProbe \/ ProbeExits \/ LiveLeaves \/ Send \/ ReadLive
+Next == HelloLive \/ HelloProbe \/ ProbeExits \/ LiveLeaves \/ Clear \/ HelloCleared \/ Send \/ ReadOwn
 
 Spec == Init /\ [][Next]_vars
 
-\* Once the live session said hello, no other session claims its child id.
-OneClaimant == helloed => claims \subseteq {Live}
+\* Once the live session said hello, no session but the pane's own claims its child id.
+OneClaimant == helloed => claims \subseteq Own
 
-\* No message lands with the probe after the live session said hello.
+\* No message lands with the probe after the live session said hello, nor
+\* with a session that left while a connected session claims the id.
 NoMisroute == ~misrouted
+
+\* No hello from the pane's own process is refused, whatever session it names.
+NoFalseRefusal == ~refusedOwn
 
 \* No send answers Sent for a session that is not connected.
 NoSentForGone == ~sentGone
 
-\* While the live session is connected, no message waits in the probe's spool.
-NothingStranded == Live \in connected => spool[Probe] = 0
+\* While the pane's session is connected, no message waits in the probe's spool.
+NothingStranded == Own \cap connected # {} => spool[Probe] = 0
 
 TypeOK ==
   /\ connected \subseteq Sessions /\ claims \subseteq Sessions
   /\ spool \in [Sessions -> 0..(MaxSends + 1)]
   /\ read \in 0..(MaxSends + 1) /\ sends \in 0..MaxSends
   /\ probeDone \in BOOLEAN /\ helloed \in BOOLEAN /\ sentGone \in BOOLEAN /\ misrouted \in BOOLEAN
+  /\ cleared \in BOOLEAN /\ refusedOwn \in BOOLEAN
 ====

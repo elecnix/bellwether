@@ -3,6 +3,7 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { execFileSync } from 'node:child_process';
 import { handlesHere } from '../core/session-handles.ts';
 import type { GatewayReport } from '../core/gateway.ts';
 import { localChildrenHerdr, ownPaneFields, ownPaneHerdr, splitNotice, workflowHolderPane } from '../core/herdr-link.ts';
@@ -57,11 +58,11 @@ import { listRelayRecords, readRelayParentList, readRelayRecord, removeRelayPare
 import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } from '../core/pane-claims.ts';
 import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
 import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
-import { judgeClaim, needsPaneRead, reclaimStranded, recordOfChild, refusalNotice, type ClaimVerdict } from '../core/child-identity.ts';
+import { judgeClaim, mismatchNote, nearestHarnessAncestor, reclaimStranded, recordOfChild, refusalNotice, sameHarnessSession, type ClaimVerdict, type HarnessAncestor } from '../core/child-identity.ts';
 import { nextStart } from '../core/next-start.ts';
 import { clearDrain, readDrain, writeDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
-import { harnessFor, resolveTranscript } from '../core/harnesses/index.ts';
+import { harnessFor, harnesses, harnessNamed, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, ChildRecord, DialogDecision, OutboxEntry, ParentRecord } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
 import { crossingFar } from '../core/parent-crossing-far.ts';
@@ -851,19 +852,55 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
   };
 
-  /** The refusal of a hello's claim on a child id, or undefined when the claim holds. */
-  const refusedClaim = async (socket: net.Socket, hello: ParentHello): Promise<Extract<ClaimVerdict, { holds: false }> | undefined> => {
+  /** Each process's parent, from the process table, or an empty map when ps can't be read. */
+  const processParents = (): Map<number, number> => {
+    const parents = new Map<number, number>();
+    try {
+      const table = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 8 * 1024 * 1024 });
+      for (const line of table.split('\n')) {
+        const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+        if (match) parents.set(Number(match[1]), Number(match[2]));
+      }
+    } catch (error) {
+      log(`could not read the process table, to judge a hello that claims a child: ${(error as Error).message}`);
+    }
+    return parents;
+  };
+
+  /** A harness process at a pid: one whose harness files name its session, or the harness of a connection here. */
+  const harnessAt = (pid: number): HarnessAncestor | undefined => {
+    for (const entry of harnesses()) {
+      const session = entry.processes?.sessionOf(pid);
+      if (session) return { pid, session };
+    }
+    for (const entry of attached.values()) if (entry.parent.harnessPid === pid) return { pid, session: entry.parent.session };
+    return undefined;
+  };
+
+  /**
+   * The refusal of a hello's claim on a child id, or undefined when the claim
+   * holds (issues #877 and #893). A claim from a session other than the one
+   * the record and herdr name holds too, with a log line.
+   */
+  const refusedClaim = async (hello: ParentHello): Promise<Extract<ClaimVerdict, { holds: false }> | undefined> => {
     const childId = hello.childId;
     if (!childId) return undefined;
     const recorded = localParentOf(childId)?.child.session?.value ?? readRelayRecord(childId)?.session;
-    const holders = [...attached.entries()]
-      .filter(([other, entry]) => other !== socket && !refusedClaims.has(other) && entry.parent.childId === childId)
-      .map(([, entry]) => ({ session: entry.parent.session, ...(entry.parent.instance ? { instance: entry.parent.instance } : {}) }));
     const lastInstance = claimInstances.get(childId);
-    const facts = { childId, session: hello.session, ...(hello.paneId ? { paneId: hello.paneId } : {}), ...(hello.instance ? { instance: hello.instance } : {}), ...(recorded ? { recorded } : {}), ...(lastInstance ? { lastInstance } : {}), holders };
-    const inPane = needsPaneRead(facts) && hello.paneId ? await sessionInPane(hello, hello.paneId) : undefined;
-    const verdict = judgeClaim({ ...facts, inPane });
-    return verdict.holds ? undefined : verdict;
+    // An adapter older than the field names no process, and its harness's own files may still name it.
+    const harnessPid = hello.harnessPid ?? harnessNamed(hello.harness)?.processes?.pidOf(hello.session);
+    const facts = { childId, session: hello.session, ...(hello.paneId ? { paneId: hello.paneId } : {}), ...(hello.instance ? { instance: hello.instance } : {}), ...(lastInstance ? { lastInstance } : {}), ...(harnessPid !== undefined ? { harnessPid } : {}) };
+    // The session on record, or one connection already here, settles the claim without the process table.
+    const settled = (recorded && sameHarnessSession(hello.session, recorded)) || (hello.instance !== undefined && hello.instance === lastInstance);
+    const nestedUnder = !settled && harnessPid !== undefined ? nearestHarnessAncestor(harnessPid, processParents(), harnessAt) : undefined;
+    const verdict = judgeClaim({ ...facts, ...(nestedUnder ? { nestedUnder } : {}) });
+    if (!verdict.holds) return verdict;
+    if (!settled) {
+      const inPane = hello.paneId ? await sessionInPane(hello, hello.paneId) : undefined;
+      const note = mismatchNote({ childId, session: hello.session, ...(hello.paneId ? { paneId: hello.paneId } : {}), ...(recorded ? { recorded } : {}), inPane });
+      if (note) log(`hello: ${note}`);
+    }
+    return undefined;
   };
 
   /** A refused session's identity: its own session, with neither the child id nor the pane its environment inherited. */
@@ -3484,7 +3521,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return;
         }
         // A process a child started from its own shell inherits the child's id and pane, and says hello as that child (issues #849 and #877).
-        const refusal = await refusedClaim(socket, request.parent);
+        const refusal = await refusedClaim(request.parent);
         if (refusal) {
           refusedClaims.set(socket, refusal);
           request.parent = withoutClaim(request.parent);
@@ -3512,7 +3549,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
         });
         // The session that holds a child id takes the peer messages a stale claimant's spool kept unread, and the stale claimant loses the id (issue #877).
-        if (hello.childId) {
+        // Only the session the child record names takes them, so a claim the daemon could not disprove never does (issue #893).
+        const recordedHere = hello.childId ? localParentOf(hello.childId)?.child.session?.value : undefined;
+        if (hello.childId && sameHarnessSession(hello.session, recordedHere)) {
           const reclaimed = reclaimStranded(hello.childId, session.parentId);
           if (reclaimed.from.length) log(`hello: child ${hello.childId} is session ${session.parentId}: took child id ${hello.childId} off ${reclaimed.from.join(', ')}, and moved ${reclaimed.moved} unread peer message(s) from their spools`);
         }

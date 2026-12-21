@@ -173,8 +173,40 @@ export function channelGap(facts: AdapterFacts, daemonVersion: string = BELLWETH
   return `takes no messages: ${loaded}, whose hello did not report the channel flag on its command line, so this daemon cannot say whether one named Bellwether`;
 }
 
+/** The session a Claude Code process runs, from the file Claude Code keeps for it under `sessions/`. */
+function claudeProcessSession(pid: number): string | undefined {
+  try {
+    const value = (JSON.parse(fs.readFileSync(path.join(claudeConfigDir(), 'sessions', `${pid}.json`), 'utf8')) as { sessionId?: unknown }).sessionId;
+    return typeof value === 'string' && value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The live Claude Code process whose file under `sessions/` names a session. */
+function claudeSessionProcess(session: string): number | undefined {
+  let names: string[];
+  try {
+    names = fs.readdirSync(path.join(claudeConfigDir(), 'sessions'));
+  } catch {
+    return undefined;
+  }
+  for (const name of names) {
+    const pid = Number(name.replace(/\.json$/, ''));
+    if (!Number.isInteger(pid) || pid <= 1 || claudeProcessSession(pid) !== session) continue;
+    try {
+      process.kill(pid, 0);
+      return pid;
+    } catch {
+      // A file the process left behind when it ended.
+    }
+  }
+  return undefined;
+}
+
 export const claude: HarnessEntry = {
   ...CLAUDE,
+  processes: { sessionOf: claudeProcessSession, pidOf: claudeSessionProcess },
   // The brief arrives through the child's own channel as a message, after the
   // startup dialogs, so the pane shows the task rather than a path to it.
   brief: { where: 'prompts' },

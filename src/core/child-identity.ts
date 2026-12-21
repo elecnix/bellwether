@@ -1,4 +1,4 @@
-// Which session holds a child id (issues #849 and #877).
+// Which session holds a child id (issues #849, #877 and #893).
 //
 // A spawn hands a child its id in its environment, as BELLWETHER_CHILD, beside
 // the pane it runs in, as HERDR_PANE_ID. Every process the child starts from
@@ -13,25 +13,34 @@
 // whose unread lines then kept the record from the prune.
 //
 // The adapter can't tell on its own, because it holds no state: only the
-// daemon knows which session the child's record names and which connections
-// hold the child now. So the daemon judges each hello that claims a child id,
-// and a hello it refuses keeps its connection with neither the child id nor
-// the pane: the session runs as one of its own, with no parent. The rule errs
-// toward the claim. It refuses only when a second fact names another session
-// as the child: herdr reports that session in the pane, or a connection that
-// holds the child id is open now. A restart or a resume launches the session
-// the record names, and a `/resume` inside the pane says hello again from the
-// adapter process the daemon already accepted, so neither one is refused.
+// daemon can read the process table and knows which connections hold the
+// child now. So the daemon judges each hello that claims a child id, and a
+// hello it refuses keeps its connection with neither the child id nor the
+// pane: the session runs as one of its own, with no parent.
+//
+// It refuses only on proof that the hello comes from a nested run: the
+// hello's harness process has another harness process among its ancestors,
+// either a process whose harness files name its session, as Claude Code's
+// `sessions/<pid>.json` does, or the harness of another connection. A session
+// that differs from the one on the child record, or from the one herdr
+// reports in the pane, proves nothing: a `/clear` changes the session inside
+// the same process, and both the record and herdr can go on naming the old
+// one (issue #893). Such a hello keeps the claim, and the daemon logs the
+// difference.
 //
 // Three more rules follow from one child id having one holder:
 // - `chooseHolder` picks the record that speaks for a child id when several
-//   claim it, as the records a nested process wrote before this release do.
+//   claim it, as the records a nested process wrote before 0.1.44 do: a
+//   connected one, the recorded session first, because after a `/clear` the
+//   child record names a session that left.
 // - `heldReason` says why a message spooled for a session waits instead of
 //   reaching it, so a `peer_send` never answers "Sent" for a session that
 //   is gone.
 // - `reclaimStranded` moves the peer messages a stale claimant's spool kept
 //   unread into the holder's spool, and takes the child id off the stale
-//   record, so the prune can remove it.
+//   record, so the prune can remove it. Only the session the child record
+//   names takes them at its hello, so a claim the daemon could not disprove
+//   never does.
 import path from 'node:path';
 import { sessionIfWhole } from './holder.ts';
 import { describePaneEnd } from './pane-fate.ts';
@@ -40,6 +49,12 @@ import { listParents, mutateParent } from './registry.ts';
 import { spoolPath } from './paths.ts';
 import { store } from './store/index.ts';
 import type { ParentRecord } from './types.ts';
+
+/** A harness process found among another process's ancestors, with the session it runs when its files say. */
+export interface HarnessAncestor {
+  pid: number;
+  session?: string;
+}
 
 /** What the daemon knows when a hello claims a child id. */
 export interface ClaimFacts {
@@ -50,17 +65,12 @@ export interface ClaimFacts {
   paneId?: string;
   /** The adapter process that sent the hello. */
   instance?: string;
-  /** The harness session the child's record on this machine names. */
-  recorded?: string;
   /** The adapter process whose claim on this child id the daemon last accepted. */
   lastInstance?: string;
-  /** The other connections open now whose claim on this child id the daemon accepted. */
-  holders: readonly { session: string; instance?: string }[];
-  /**
-   * The harness session herdr reports in the hello's pane: a session, null
-   * when herdr reports none there, undefined when the daemon did not read it.
-   */
-  inPane?: string | null;
+  /** The process of the harness the hello's adapter serves, when the daemon knows it. */
+  harnessPid?: number;
+  /** The nearest harness process among that process's ancestors, when one is. */
+  nestedUnder?: HarnessAncestor;
 }
 
 export type ClaimVerdict = { holds: true } | { holds: false; holder: string; reason: string };
@@ -76,34 +86,48 @@ export function sameHarnessSession(a: string | undefined, b: string | undefined)
   return id(a) === id(b) || id(a).endsWith(`_${id(b)}`) || id(b).endsWith(`_${id(a)}`);
 }
 
-/** A session an adapter names before its harness reported one, such as `pid-4242`. */
-function unknownSession(session: string): boolean {
-  return session.startsWith('pid-');
-}
-
-/** Whether judging the claim needs herdr's report for the pane. */
-export function needsPaneRead(facts: Omit<ClaimFacts, 'inPane'>): boolean {
-  if (!facts.paneId || unknownSession(facts.session)) return false;
-  if (facts.instance && facts.instance === facts.lastInstance) return false;
-  if (facts.recorded && !sameHarnessSession(facts.session, facts.recorded)) return true;
-  return facts.holders.some((holder) => !sameHarnessSession(holder.session, facts.session));
+/**
+ * The nearest ancestor of a process that is a harness process itself, from
+ * the process table as a map of each pid to its parent's. The walk stops at
+ * the init process and at a pid the table doesn't list.
+ */
+export function nearestHarnessAncestor(pid: number, parents: ReadonlyMap<number, number>, harnessAt: (pid: number) => HarnessAncestor | undefined): HarnessAncestor | undefined {
+  const seen = new Set<number>([pid]);
+  for (let at = parents.get(pid); at !== undefined && at > 1 && !seen.has(at); at = parents.get(at)) {
+    seen.add(at);
+    const found = harnessAt(at);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 /**
- * The verdict on a hello that claims a child id. It holds unless a second
- * fact names another session as the child, as the header gives.
+ * The verdict on a hello that claims a child id. It holds unless the hello's
+ * harness runs under another harness process, as the header gives.
  */
 export function judgeClaim(facts: ClaimFacts): ClaimVerdict {
   // A `/resume` in the pane says hello again from the adapter process the daemon accepted (issue #184).
   if (facts.instance && facts.instance === facts.lastInstance) return { holds: true };
-  const other = facts.holders.find((holder) => !sameHarnessSession(holder.session, facts.session) && !(facts.instance && holder.instance === facts.instance));
-  if (unknownSession(facts.session)) return other ? refused(facts, other.session, `a connection from session ${other.session} holds child ${facts.childId} now`) : { holds: true };
-  if (facts.inPane && sameHarnessSession(facts.inPane, facts.session)) return { holds: true };
-  if (other) return refused(facts, other.session, `a connection from session ${other.session} holds child ${facts.childId} now`);
-  if (!facts.recorded || sameHarnessSession(facts.session, facts.recorded)) return { holds: true };
-  if (facts.inPane && sameHarnessSession(facts.inPane, facts.recorded)) return refused(facts, facts.recorded, `herdr reports session ${facts.recorded} in pane ${facts.paneId ?? '(none)'}`);
-  // The record names a session that neither herdr nor a connection shows: a launch into a new session, which keeps the claim.
-  return { holds: true };
+  const under = facts.nestedUnder;
+  if (!under || facts.harnessPid === undefined) return { holds: true };
+  // A harness that runs the hello's own session is the same session's process, not a parent of it.
+  if (under.session && sameHarnessSession(under.session, facts.session)) return { holds: true };
+  const holder = under.session ?? `the one in process ${under.pid}`;
+  return refused(facts, holder, `its harness, process ${facts.harnessPid}, runs under the harness process ${under.pid}${under.session ? `, which runs session ${under.session}` : ''}`);
+}
+
+/**
+ * The log line for a claim the daemon accepted from a session that differs
+ * from the one the child record names, or from the one herdr reports in the
+ * pane, or undefined when they agree. The difference proves no nesting, as
+ * after a `/clear`, so the line is all it gets (issue #893).
+ */
+export function mismatchNote(facts: { childId: string; session: string; paneId?: string; recorded?: string; inPane?: string | null }): string | undefined {
+  const fromRecord = facts.recorded && !sameHarnessSession(facts.session, facts.recorded);
+  const fromHerdr = facts.inPane && !sameHarnessSession(facts.session, facts.inPane);
+  if (!fromRecord && !fromHerdr) return undefined;
+  const parts = [fromRecord ? `the child record names session ${facts.recorded}` : '', fromHerdr ? `herdr reports session ${facts.inPane} in pane ${facts.paneId ?? '(none)'}` : ''].filter(Boolean);
+  return `session ${facts.session} said hello as child ${facts.childId}, and ${parts.join(', and ')}. Nothing in the process table puts it under another harness, so the claim holds, as after a /clear in the pane`;
 }
 
 function refused(facts: ClaimFacts, holder: string, because: string): ClaimVerdict {
@@ -127,16 +151,19 @@ export function heldReason(record: Pick<ParentRecord, 'disconnectedAt' | 'paneEn
 }
 
 /**
- * The record that speaks for a child id among those that claim it: the
- * record of the session the child's record names, then a connected one,
- * then the newest. One candidate is the answer as it stands.
+ * The record that speaks for a child id among those that claim it: a
+ * connected one, the record of the session the child's record names first,
+ * then the record of that session even while it is away, then the newest.
+ * A connected claimant comes first because the record can name a session
+ * that left, as after a `/clear` in the pane (issue #893). One candidate is
+ * the answer as it stands.
  */
 export function chooseHolder(candidates: readonly ParentRecord[], recorded?: string): ParentRecord | undefined {
   if (candidates.length <= 1) return candidates[0];
-  const named = recorded ? candidates.filter((record) => sameHarnessSession(sessionIfWhole(record)?.session, recorded)) : [];
-  if (named.length) return newest(named);
+  const named = (records: readonly ParentRecord[]): ParentRecord[] => (recorded ? records.filter((record) => sameHarnessSession(sessionIfWhole(record)?.session, recorded)) : []);
   const connected = candidates.filter((record) => !heldReason(record));
-  return newest(connected.length ? connected : candidates);
+  const pick = named(connected)[0] ? named(connected) : connected.length ? connected : named(candidates).length ? named(candidates) : candidates;
+  return newest(pick);
 }
 
 function newest(records: readonly ParentRecord[]): ParentRecord | undefined {

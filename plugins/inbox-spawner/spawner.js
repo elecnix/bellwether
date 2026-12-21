@@ -25,7 +25,7 @@ const PROTOCOL = 1;
 const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
 
 /**
- * @typedef {{ key: string, to: string, text: string, card?: string, by: 'person' }} ResumeRequest
+ * @typedef {{ key: string, to: string, text: string, card?: string, by: 'person', host?: string }} ResumeRequest
  * @typedef {{ outcome: 'resumed', paneId?: string, session?: string, text?: string } | { outcome: 'queued', position: number, reason: string } | { outcome: 'refused', reason: string }} ResumeAnswer
  * @typedef {Record<string, any> & { type: string }} Frame
  * @typedef {Record<string, unknown> & { type: string, id: string }} Step
@@ -186,11 +186,13 @@ export function resumeRequestOf(start) {
   if (!harness) return refuse('harness missing', `this spawner starts claude and pi sessions, and ${String(start['harness']).slice(0, 32)} is neither`);
   if (typeof start['session'] !== 'string' || !SESSION.test(start['session'])) return refuse('not allowed', 'the session id is not one a harness takes');
   const card = typeof start['card'] === 'string' ? start['card'].slice(0, 200) : undefined;
-  const act = start['why'] === 'forward' ? `forwarded card ${card} to this session` : start['why'] === 'command' ? `pressed Start this session on card ${card}` : `answered card ${card}`;
+  // No text of its own: the inbox delivers the person's answer once the session connects. A request with
+  // no text is also what lets the daemon start a session it holds no record of, from its transcript (#861).
   return {
     key: `inbox:${String(start['key'])}`.slice(0, 200),
     to: `session:${harness}-${slug(start['session'])}`,
-    text: `The person ${act} in their inbox, and the inbox asked Bellwether to start this session again. The inbox delivers the answer once this session connects to it.`,
+    text: '',
+    ...(typeof start['host'] === 'string' && start['host'] ? { host: start['host'].slice(0, 253) } : {}),
     ...(card ? { card } : {}),
     by: 'person',
   };
@@ -215,11 +217,16 @@ export function refusalOf(given) {
   return { reason: head.slice(0, 64), detail };
 }
 
-const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) =>
+export const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) =>
   new Promise((resolve) => {
     if (signal.aborted) return resolve(undefined);
-    const timer = setTimeout(() => resolve(undefined), ms);
-    signal.addEventListener('abort', () => (clearTimeout(timer), resolve(undefined)), { once: true });
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve(undefined);
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
   });
 
 /**

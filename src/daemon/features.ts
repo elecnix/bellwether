@@ -58,6 +58,8 @@ const PR_FAR_ENDS = 783;
 const PR_RELAY_PANE_GATE = 831;
 /** The pull request that has a far child forward its own child's depth request across the relay (issue #843). */
 const PR_DEPTH_FORWARD = 845;
+/** The pull request that finds a resume target in a child record or its transcript (issue #861). Set when it opens. */
+const PR_RESUME_TRANSCRIPT = 865;
 /** The pull request that has a restart nudge the session it brought back. */
 const PR_RESTART_NUDGE = 856;
 
@@ -530,6 +532,12 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.28', {
     'resume-request.by': "A plugin says a person's own act asked for the resume, so a freed session comes back at its peer address and one whose adopter's record this machine dropped as a root, and the lineage records the card.",
   }, [PR_RESUME_PERSON]),
+  // A person's request for a session no record answers starts it as a root
+  // from its transcript, when the request names this machine and carries no
+  // text (issue #861). An older daemon ignores `host` and answers no such agent.
+  ...brought('argument', 6, '0.1.41', {
+    'resume-request.host': "A plugin names the machine a resume request starts the session on, so a person's request for a session no record answers brings it back as a root from its transcript on that machine, when the request carries no text.",
+  }, [PR_RESUME_TRANSCRIPT]),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it
   // does not list the tool, and the adapter refuses it by name.

@@ -87,7 +87,11 @@ A request whose `by` is `person` comes from a person's own act, such as an answe
 | no parent at all, such as a root session | a root | a root |
 | any of these, while the session runs as a consultation | `consulted now` | `consulted now` |
 
-A session target whose own record runs as a child resolves to that child, so it comes back with its parent link rather than as a session of its own. A parent that gets a child back without asking hears a `resumed` event that specifies the plugin and the card. The daemon writes it to the parent's spool, so a parent that runs nowhere reads it once it comes back. A person's answer lets a session that lost its parent link come back without one, since a refusal would leave that answer waiting with no session to take it. A consultation refuses every row, because a resume beside it would be a second copy of one transcript. `resumeLanding` in `src/core/authority.ts` holds the table.
+A session target whose own record runs as a child resolves to that child, so it comes back with its parent link rather than as a session of its own. That target also matches a child record's harness session, in a parent's live children, its archive or its freed list, so a child whose own session record the prune removed still resolves to that child.
+
+When the records answer nothing and `by` is `person`, the daemon starts the session as a root from its transcript on this machine, if the request gives this machine in `host` and sets `text` empty (issue #861).
+
+This adds authority: a compromised inbox can start any session whose transcript is on a machine the person approved. Empty text means the inbox says nothing to the session of its own. On that path the daemon refuses a transcript found on a machine outside the person's approval, and its search covers this machine's transcript roots alone. Load, cap, live-copy and consultation guards apply to this path as to every other. A parent that gets a child back without asking hears a `resumed` event that specifies the plugin and the card. The daemon writes it to the parent's spool, so a parent that runs nowhere reads it once it comes back. A person's answer lets a session that lost its parent link come back without one, since a refusal would leave that answer waiting with no session to take it. A consultation refuses every row, because a resume beside it would be a second copy of one transcript. `resumeLanding` in `src/core/authority.ts` holds the table.
 
 ## Policies the daemon applies on its own
 

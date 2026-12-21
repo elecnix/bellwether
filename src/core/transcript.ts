@@ -119,6 +119,82 @@ export function locatePiTranscript(sessionId: string | undefined): TranscriptLoo
   return found ? { path: found } : { missing: `no file under ${root} ends in ${sessionId}.jsonl` };
 }
 
+/** How much of a transcript's start the folder read takes, so a long session costs no whole-file read (issue #861). */
+const FOLDER_SCAN_BYTES = 256 * 1024;
+
+/** A transcript found for a session this machine holds no record of, with the folder it records (issue #861). */
+export interface FoundTranscript {
+  file: string;
+  cwd: string;
+}
+
+/** The leading lines of a transcript, read from a bounded prefix. */
+function transcriptHead(file: string): string[] {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch {
+    return [];
+  }
+  try {
+    const buffer = Buffer.alloc(FOLDER_SCAN_BYTES);
+    const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, read).toString('utf8').split('\n');
+  } catch {
+    return [];
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The folder a Claude Code transcript records, from its first line that carries one: every line of a session repeats it. */
+export function claudeTranscriptFolder(file: string): string | undefined {
+  for (const line of transcriptHead(file)) {
+    if (!line.includes('"cwd"')) continue;
+    try {
+      const entry = JSON.parse(line) as Record<string, unknown>;
+      const cwd = entry['cwd'];
+      if (typeof cwd === 'string' && path.isAbsolute(cwd)) return cwd;
+    } catch {
+      // A line cut short by a write in progress is not the entry.
+    }
+  }
+  return undefined;
+}
+
+/** The folder a pi session file records, on its first line, the session header. */
+export function piTranscriptFolder(file: string): string | undefined {
+  const first = transcriptHead(file).find((line) => line.trim() !== '');
+  if (!first) return undefined;
+  try {
+    const entry = JSON.parse(first) as Record<string, unknown>;
+    const cwd = entry['cwd'];
+    return entry['type'] === 'session' && typeof cwd === 'string' && path.isAbsolute(cwd) ? cwd : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A Claude Code session's transcript found by its id among this machine's
+ * transcript roots, with the folder it records: the fallback a person's resume
+ * request takes when no record answers to the session (issue #861).
+ */
+export function locateClaudeSession(sessionId: string): FoundTranscript | undefined {
+  const found = locateClaudeTranscript(sessionId, undefined);
+  if (!found.path) return undefined;
+  const cwd = claudeTranscriptFolder(found.path);
+  return cwd ? { file: found.path, cwd } : undefined;
+}
+
+/** The same fallback for a pi session, whose transcript is a file under pi's sessions directory ending in the session id. */
+export function locatePiSession(sessionId: string): FoundTranscript | undefined {
+  const found = locatePiTranscript(sessionId);
+  if (!found.path) return undefined;
+  const cwd = piTranscriptFolder(found.path);
+  return cwd ? { file: found.path, cwd } : undefined;
+}
+
 /** The most of a transcript's start a handle lookup reads, so a long session costs no whole-file read (issue #798). */
 const HANDLE_SCAN_BYTES = 1024 * 1024;
 

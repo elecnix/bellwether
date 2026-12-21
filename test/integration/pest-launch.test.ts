@@ -1,5 +1,5 @@
 // Tier 2: a pest child, which runs on pest's own server and has no pane,
-// against a fake `rattle-agent` (test/fixtures/fake-pest.ts) and the fake
+// against a fake `pest` (test/fixtures/fake-pest.ts) and the fake
 // herdr. The spawn creates the session under the id Bellwether chose and
 // starts the server, without a tab. The watcher reads the session's turns from
 // pest's status, woken by changes in its folder, and wakes the parent at the
@@ -92,6 +92,18 @@ test('a pest spawn creates the session on pest\'s server under the id Bellwether
   assert.match(harnessNote ?? '', /no pane/);
 });
 
+test('the spawn reply of a pest child names its session, and no pane, tab or herdr link', async (t) => {
+  const space = await room(t);
+  const watcher = new Watcher({ client: space.client, parentId: space.parentId, onEntries: () => {}, tickMs: 50 });
+  t.after(() => watcher.stop());
+  const ctx: ToolContext = { client: space.client, clientFor: async () => space.client, parentId: space.parentId, watcher };
+  const reply = await runBellwetherTool(ctx, 'agent_spawn', { kind: 'pest', name: 'tern', prompt: 'do it', cwd: space.cwd }, {});
+  const child = readParent(space.parentId)?.children.find((entry) => entry.name === 'tern');
+  assert.ok(child, reply);
+  assert.match(reply, new RegExp(`tern started as a pest agent on pest's server, as session bw-${child.id}\\.`));
+  assert.doesNotMatch(reply, /in pane|, tab |herdr link/);
+});
+
 test('a pest child wakes its parent at the end of each turn, takes a message by pest\'s inbox, answers agent_read and stops', async (t) => {
   const space = await room(t);
   const { child } = await spawnChild(space.client, readParent(space.parentId)!, { kind: 'pest', name: 'tern', prompt: 'do it', cwd: space.cwd });
@@ -172,7 +184,7 @@ test('a pest spawn whose session pest refuses leaves no record and no files', as
   // A state folder that is a file makes every command fail.
   fs.writeFileSync(path.join(path.dirname(space.pest.state), 'not-a-folder'), '');
   process.env['PEST_STATE'] = path.join(path.dirname(space.pest.state), 'not-a-folder');
-  await assert.rejects(spawnChild(space.client, readParent(space.parentId)!, { kind: 'pest', name: 'broken', prompt: 'x', cwd: space.cwd }), /broken was not started: rattle-agent exited/);
+  await assert.rejects(spawnChild(space.client, readParent(space.parentId)!, { kind: 'pest', name: 'broken', prompt: 'x', cwd: space.cwd }), /broken was not started: pest exited/);
   assert.deepEqual(readParent(space.parentId)?.children, []);
   assert.deepEqual(fs.readdirSync(path.dirname(mcpConfigPath('x'))).filter((name) => name.endsWith('.json')), []);
 });

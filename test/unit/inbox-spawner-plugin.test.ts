@@ -4,11 +4,12 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { getEventListeners } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { slug } from '../../src/core/paths.ts';
-import { ensureMachineId, findInbox, InboxSpawner, refusalOf, resumeRequestOf, shortHost, machineKeyFile } from '../../plugins/inbox-spawner/spawner.js';
+import { ensureMachineId, findInbox, InboxSpawner, refusalOf, sleep, resumeRequestOf, shortHost, machineKeyFile } from '../../plugins/inbox-spawner/spawner.js';
 import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
 
 function home(): string {
@@ -18,6 +19,21 @@ function home(): string {
 }
 
 const write = (dir: string, file: string, value: unknown) => fs.writeFileSync(path.join(dir, '.your-attention', file), JSON.stringify(value), { mode: 0o600 });
+
+test('a sleep adds one listener while it waits and takes it off when the timer fires (issue #862)', async () => {
+  const signal = new AbortController().signal;
+  const waiting = sleep(50, signal);
+  assert.equal(getEventListeners(signal, 'abort').length, 1, 'one listener while the sleep waits');
+  await waiting;
+  assert.equal(getEventListeners(signal, 'abort').length, 0, 'none once the timer fired');
+  for (let n = 0; n < 50; n++) await sleep(1, signal);
+  assert.equal(getEventListeners(signal, 'abort').length, 0, 'many sleeps on one signal leave none behind');
+  const stop = new AbortController();
+  const cut = sleep(5_000, stop.signal);
+  stop.abort();
+  await cut;
+  assert.equal(getEventListeners(stop.signal, 'abort').length, 0, 'an abort that ends a sleep takes its listener off');
+});
 
 test('the spawner finds the inbox in your-attention order: the variable, then client.json, then server.json', () => {
   const dir = home();
@@ -35,7 +51,7 @@ test('the spawner finds the inbox in your-attention order: the variable, then cl
   assert.equal(findInbox({ YOUR_ATTENTION_HOME: path.join(moved, 'elsewhere') }, moved), undefined, 'a file written halfway is no inbox');
 });
 
-test("a start becomes a resume request for the session's registry id, as the person's act, with no answer text", () => {
+test("a start becomes a resume request for the session's registry id, as the person's act, for its host, and with no text of its own", () => {
   const start = { type: 'start', id: 's_example1', key: 'c1:2', card: 'c1', agent: 'claude:8d93-example', harness: 'claude', session: '8d93-example', host: 'example-self', origin: {}, by: 'person', why: 'answer', at: 1 };
   const request = resumeRequestOf(start);
   assert.ok(request && !('refused' in request));
@@ -43,12 +59,15 @@ test("a start becomes a resume request for the session's registry id, as the per
   assert.equal(request.to, `session:claude-code-${slug('8d93-example')}`);
   assert.equal(request.by, 'person');
   assert.equal(request.card, 'c1');
-  assert.match(request.text, /answered card c1/);
-  assert.match(request.text, /delivers the answer once this session connects/);
+  assert.equal(request.host, 'example-self', 'the host the start names, after the spawner checked it');
+  assert.equal(request.text, '', 'the inbox delivers the answer itself once the session connects');
   const pi = resumeRequestOf({ ...start, harness: 'pi', session: '01a0e499-7d56-72d0', why: 'command' });
   assert.ok(pi && !('refused' in pi));
   assert.equal(pi.to, `session:pi-${slug('01a0e499-7d56-72d0')}`);
-  assert.match(pi.text, /pressed Start this session on card c1/);
+  assert.equal(pi.text, '');
+  const noHost = resumeRequestOf({ ...start, host: undefined });
+  assert.ok(noHost && !('refused' in noHost));
+  assert.equal(noHost.host, undefined, 'a start with no host carries none');
   assert.deepEqual(resumeRequestOf({ ...start, harness: 'codex' }), { refused: { reason: 'harness missing', detail: 'this spawner starts claude and pi sessions, and codex is neither' } });
   assert.deepEqual(resumeRequestOf({ ...start, session: '../etc' }), { refused: { reason: 'not allowed', detail: 'the session id is not one a harness takes' } });
   assert.deepEqual(resumeRequestOf({ ...start, by: 'agent' }), { refused: { reason: 'not allowed', detail: 'this spawner starts a session only when the person asks' } });

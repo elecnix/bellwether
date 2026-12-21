@@ -280,3 +280,47 @@ test('doctor names a live session that carries no inbox channel, and says how to
   // A machine with no such session says nothing about it.
   assert.doesNotMatch(describeUpgrade(threeInstalls(reply([session(0, { build: COMMIT_B })]))).lines.join('\n'), /inbox channel/);
 });
+
+// Issue #881: doctor's session line said nothing about when the session
+// connected, so a hello from a restarted process read the same as the one it
+// replaced. The daemon already sent the time, and the record keeps a restart.
+test("doctor's session line says when the session connected, and when its record says it last restarted", () => {
+  const restartedAt = '2026-12-21T19:20:00.000Z';
+  const restarted = threeInstalls(reply([session(0, { build: COMMIT_B })]), {});
+  restarted.restarts = [{ parentId: 'pi-0', restartedAt }];
+  const line = describeUpgrade(restarted).lines.find((entry) => entry.includes('session pi-0:')) ?? '';
+  assert.match(line, /Connected since 2026-11-27T00:00:00\.000Z, restarted at 2026-12-21T19:20:00\.000Z/, line);
+  // The times come together, so a reader sees that the hello came after the restart.
+  assert.ok(line.indexOf('Connected since') < line.indexOf('restarted at'), line);
+
+  // A child's restart sits on its child record, inside its parent's record.
+  const child = threeInstalls(reply([session(1, { childId: 'c-1', build: COMMIT_B })]));
+  child.restarts = [{ parentId: 'pi-1', childId: 'c-1', restartedAt }];
+  assert.match(describeUpgrade(child).lines.find((entry) => entry.includes('session pi-1 (child c-1):')) ?? '', /Connected since 2026-11-27T00:00:00\.000Z, restarted at 2026-12-21T19:20:00\.000Z/);
+
+  // The time is on every session line, whichever build its adapter runs.
+  const other = threeInstalls(reply([session(2, { build: COMMIT_C })]));
+  other.restarts = [{ parentId: 'pi-2', restartedAt }];
+  assert.match(describeUpgrade(other).lines.find((entry) => entry.includes('session pi-2:')) ?? '', /another build of the same release.*Connected since 2026-11-27T00:00:00\.000Z, restarted at 2026-12-21T19:20:00\.000Z\.$/);
+});
+
+test('doctor says a session connected, and says nothing about a restart when no record here holds one', () => {
+  const alone = threeInstalls(reply([session(0, { build: COMMIT_B })]));
+  const line = describeUpgrade(alone).lines.find((entry) => entry.includes('session pi-0:')) ?? '';
+  assert.match(line, /^ok {4}session pi-0: adapter 0\.1\.5 build bbbbbbbbbbbb on protocol 4, the daemon's build\. Connected since 2026-11-27T00:00:00\.000Z\.$/, line);
+  assert.doesNotMatch(line, /restart/, 'a record with no restart says nothing about one');
+
+  // A child whose parent runs on another machine has its child record there, so this machine may hold no restart for it.
+  const far = threeInstalls(reply([session(1, { childId: 'c-1', build: COMMIT_B, parentId: 'pi-child-own' })]));
+  far.restarts = [
+    { parentId: 'pi-1', restartedAt: '2026-12-21T19:20:00.000Z' },
+    { parentId: 'pi-child-own', childId: 'c-other', restartedAt: '2026-12-21T19:21:00.000Z' },
+  ];
+  const farLine = describeUpgrade(far).lines.find((entry) => entry.includes('session pi-child-own (child c-1):')) ?? '';
+  assert.match(farLine, /Connected since 2026-11-27T00:00:00\.000Z\.$/, farLine);
+  assert.doesNotMatch(farLine, /restarted at/, "another record's restart is not this child's");
+
+  // A daemon that leaves the time out still gets its line.
+  const older = threeInstalls(reply([{ ...session(2, { build: COMMIT_B }), connectedAt: undefined as unknown as string }]));
+  assert.match(describeUpgrade(older).lines.find((entry) => entry.includes('session pi-2:')) ?? '', /^ok {4}session pi-2: adapter 0\.1\.5 build bbbbbbbbbbbb on protocol 4, the daemon's build$/);
+});

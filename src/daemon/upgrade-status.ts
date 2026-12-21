@@ -82,6 +82,14 @@ export interface UpgradeInput {
   muteChildren?: { parentId: string; childId: string; name: string; mute: ChildMute }[];
   /** Live children whose Bellwether channel drops their messages (issue #837). */
   deafChildren?: { parentId: string; childId: string; name: string; deaf: ChildDeaf }[];
+  /**
+   * When a record on this machine says a session last restarted (issue #881).
+   * A parent record answers for the session whose id it is, and a child record
+   * answers for the child whose id it holds. A child whose parent runs on
+   * another machine has its child record there, so this machine says nothing
+   * about its restart.
+   */
+  restarts?: { parentId: string; childId?: string; restartedAt: string }[];
 }
 
 /**
@@ -225,6 +233,15 @@ export async function gatherUpgrade(home: string, socketPath = path.join(home, '
   // A live child whose channel drops its messages, by name (issue #837).
   const deafChildren = listParents().flatMap((record) => record.children.filter((child) => child.deaf && !child.exitedAt).map((child) => ({ parentId: record.id, childId: child.id, name: child.name, deaf: child.deaf as ChildDeaf })));
   if (deafChildren.length) input.deafChildren = deafChildren;
+  // When a session on this machine last restarted, from its parent record or, for a child, its child record (issue #881).
+  const restarts: NonNullable<UpgradeInput['restarts']> = [];
+  for (const record of listParents()) {
+    if (record.restartedAt) restarts.push({ parentId: record.id, restartedAt: record.restartedAt });
+    for (const child of record.children) {
+      if (child.restartedAt) restarts.push({ parentId: record.id, childId: child.id, restartedAt: child.restartedAt });
+    }
+  }
+  if (restarts.length) input.restarts = restarts;
   return input;
 }
 
@@ -326,6 +343,24 @@ export function distinctSessions(connections: readonly SessionInfo[]): DistinctS
     groups.set(key, [...(groups.get(key) ?? []), connection]);
   }
   return [...groups].map(([key, list]) => ({ key, connections: list }));
+}
+
+/**
+ * The trailing clause a session line carries: when the daemon saw the session
+ * connect, and when a record here says it last restarted (issue #881). A
+ * daemon older than the field leaves the time out, and a session with no
+ * record here that holds a restart gets no restart clause.
+ */
+export function sessionTimeClause(connection: Pick<SessionInfo, 'parentId' | 'childId' | 'connectedAt'>, restarts: UpgradeInput['restarts'] = []): string {
+  const own = restarts.find((entry) => entry.childId === undefined && entry.parentId === connection.parentId);
+  const restart = (connection.childId ? restarts.find((entry) => entry.childId === connection.childId) : undefined) ?? own;
+  const facts = [
+    ...(typeof connection.connectedAt === 'string' && connection.connectedAt ? [`connected since ${connection.connectedAt}`] : []),
+    ...(restart ? [`restarted at ${restart.restartedAt}`] : []),
+  ];
+  if (!facts.length) return '';
+  const words = facts.join(', ');
+  return ` ${words[0]?.toUpperCase()}${words.slice(1)}.`;
 }
 
 const STANDING_ORDER: SessionStanding[] = ['same-build', 'older-served', 'unknown-build', 'newer', 'other-build'];
@@ -645,23 +680,24 @@ export function describeUpgrade(input: UpgradeInput, options: DescribeOptions = 
       const children = liveChildren ? `Ending it leaves ${plural(liveChildren, 'live child', 'live children')} without their parent until the session resumes` : 'Ending it leaves no live child behind';
       const unread = unreadCount ? `, and ${plural(unreadCount, 'unread event')} ${unreadCount === 1 ? 'waits' : 'wait'} for it` : '';
       const minProtocol = Math.min(...group.connections.map((connection) => connection.protocol));
+      const since = sessionTimeClause(first, input.restarts);
       if (standing === 'same-build') {
-        lines.push(ok(`${who}: ${adapter}, the daemon's build`));
+        lines.push(ok(`${who}: ${adapter}, the daemon's build${since ? `.${since}` : ''}`));
       } else if (standing === 'older-served') {
         const oldest = minProtocol <= daemon.minClientProtocol ? ' It speaks the oldest protocol the daemon serves, so only a protocol change that breaks it would refuse it.' : '';
         const lacking = FEATURES.filter((feature) => feature.kind === 'tool' && feature.protocol > minProtocol);
         const gains = lacking.length ? ` Its adapter does not offer ${namedFeatures(lacking)}; the session gains ${lacking.length === 1 ? 'it' : 'them'} when it next starts from a newer install.` : '';
-        if (options.sessionDetail) lines.push(info(`${who}: ${adapter}, older than the daemon, which still serves it. Its tools run in the daemon's code; only its adapter stays on the older code until the session ends on its own. ${children}${unread}.${oldest}${gains}`));
+        if (options.sessionDetail) lines.push(info(`${who}: ${adapter}, older than the daemon, which still serves it. Its tools run in the daemon's code; only its adapter stays on the older code until the session ends on its own. ${children}${unread}.${since}${oldest}${gains}`));
         olderSessions.push(first.parentId);
         olderServed.push({ client: first.client, protocol: minProtocol, liveChildren, unread: unreadCount });
       } else if (standing === 'other-build') {
-        lines.push(info(`${who}: ${adapter}, where the daemon runs ${daemonVersion} ${namesCommit(daemon.build) ? `build ${daemon.build}` : 'with no commit named'}: another build of the same release, which it keeps until the session ends on its own. ${children}${unread}.`));
+        lines.push(info(`${who}: ${adapter}, where the daemon runs ${daemonVersion} ${namesCommit(daemon.build) ? `build ${daemon.build}` : 'with no commit named'}: another build of the same release, which it keeps until the session ends on its own. ${children}${unread}.${since}`));
         otherBuild.push(first.parentId);
       } else if (standing === 'newer') {
-        lines.push(info(`${who}: ${adapter}, newer than the daemon; a session started from that adapter's install hands the daemon over. ${children}${unread}.`));
+        lines.push(info(`${who}: ${adapter}, newer than the daemon; a session started from that adapter's install hands the daemon over. ${children}${unread}.${since}`));
         newerSessions.push(first.parentId);
       } else {
-        lines.push(info(`${who}: ${adapter}, the daemon's version, but whether it runs the daemon's commit cannot be told, because ${namesCommit(daemon.build) ? 'the adapter' : 'the daemon'} names none. ${children}${unread}.`));
+        lines.push(info(`${who}: ${adapter}, the daemon's version, but whether it runs the daemon's commit cannot be told, because ${namesCommit(daemon.build) ? 'the adapter' : 'the daemon'} names none. ${children}${unread}.${since}`));
         unknownBuild.push(first.parentId);
       }
     }

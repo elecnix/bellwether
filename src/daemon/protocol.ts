@@ -885,7 +885,12 @@ export interface RelayKnowledgeResumeRequest {
  * says herdr failed after the gate, so the text may have reached the pane.
  */
 export type RelayMessageAnswer =
-  | { delivered: true; via: string; unanswered?: string; typed?: true; reason?: string }
+  /**
+   * `waits` says why a message the daemon spooled reaches no running session
+   * yet, such as a session that left (issue #877). Added without a protocol
+   * bump: a daemon that predates it leaves it out, and its sender says Sent.
+   */
+  | { delivered: true; via: string; unanswered?: string; typed?: true; reason?: string; waits?: string }
   | { delivered: false; reason: string; unheld?: true; held?: true; paneRefused?: true; typedInDoubt?: true };
 
 /** The text of a relay-adopt result: the child id the claim stands under, and whether this parent already held it. */

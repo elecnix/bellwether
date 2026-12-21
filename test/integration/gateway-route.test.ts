@@ -87,9 +87,9 @@ test('a spawned child reads the route it launched with until its adapter says wh
   await r.parent.tool('agent_spawn', { kind: 'claude', name: 'routed', cwd: '/work/b', via: 'example-router' });
   assert.deepEqual(routesOf(await r.list()), { plain: 'unknown', routed: 'Example Gateway' });
   const plain = r.child('plain');
-  await r.connect({ session: 'plain-session', paneId: plain.paneId, childId: plain.id, gateway: { kind: 'subscription', vendor: 'Anthropic' } });
+  await r.connect({ session: plain.session?.value ?? 'plain-session', paneId: plain.paneId, childId: plain.id, gateway: { kind: 'subscription', vendor: 'Anthropic' } });
   const routed = r.child('routed');
-  await r.connect({ session: 'routed-session', paneId: routed.paneId, childId: routed.id, gateway: { kind: 'host', host: 'api.anthropic.com' } });
+  await r.connect({ session: routed.session?.value ?? 'routed-session', paneId: routed.paneId, childId: routed.id, gateway: { kind: 'host', host: 'api.anthropic.com' } });
   const listed = await r.list();
   assert.deepEqual(routesOf(listed), { plain: 'Anthropic subscription', routed: 'api.anthropic.com' }, 'what the process says beats how it was launched');
   assert.match(listed, /\nRoutes by machine:\nlocal: Anthropic subscription 1, api\.anthropic\.com 1$/m);
@@ -111,7 +111,7 @@ test('a session that changes model says so, and no key reaches a record or the o
   const r = await room(t);
   await r.parent.tool('agent_spawn', { kind: 'claude', name: 'worker', cwd: '/work/a' });
   const worker = r.child('worker');
-  const session = await r.connect({ session: 'worker-session', paneId: worker.paneId, childId: worker.id, gateway: { kind: 'host', host: 'api.example.test', token: KEY } });
+  const session = await r.connect({ session: worker.session?.value ?? 'worker-session', paneId: worker.paneId, childId: worker.id, gateway: { kind: 'host', host: 'api.example.test', token: KEY } });
   assert.equal(routesOf(await r.list())['worker'], 'Example Gateway');
   session.setGateway({ kind: 'host', host: 'other.test' });
   await new Promise((resolve) => setTimeout(resolve, 50));

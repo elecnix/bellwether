@@ -19,6 +19,7 @@
 // reaches it. The link forms only when the target calls agent_peer back,
 // which both sides asking for the link amounts to, and a decline stands for
 // PEER_ASK_WINDOW_MS. A link made before the consent step stays a link.
+import { chooseHolder, heldReason, recordedSessionOf } from './child-identity.ts';
 import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { adoptTarget } from './adopt.ts';
@@ -159,9 +160,17 @@ export function recordOfSession(session: string, paneId?: string): ParentRecord 
   return matches.find((record) => record.paneId === paneId) ?? (matches.length === 1 ? matches[0] : undefined);
 }
 
-/** The record on this machine whose session goes by an address. */
+/**
+ * The record on this machine whose session goes by an address. Several
+ * records can claim one child id, as a nested run's record did before the
+ * daemon refused its claim, so the record that speaks for the id is the one
+ * `chooseHolder` picks, never the first one listed (issue #877).
+ */
 export function recordOfAddress(address: string): ParentRecord | undefined {
-  return listParents().find((record) => record.id === address || record.childId === address || record.peerAddress === address);
+  const records = listParents();
+  const own = records.find((record) => record.id === address);
+  if (own) return own;
+  return chooseHolder(records.filter((record) => record.childId === address || record.peerAddress === address), recordedSessionOf(address, records));
 }
 
 function place(host: string): string {
@@ -260,7 +269,9 @@ export function deliverLinked(to: string, peer: { from: string; token: string },
   const owner = recordOfAddress(to);
   if (!owner) return { delivered: false, reason: `this machine holds no session that goes by ${to}` };
   acceptLinkedMessage(owner.id, { from: peer.from, name: entry.name, kind: entry.kind ?? 'agent', id: message.id }, message.text);
-  return { delivered: true, via: 'event' };
+  // The spool keeps the message for a session that left, and the sender hears that it waits (issue #877).
+  const waits = heldReason(owner);
+  return { delivered: true, via: 'event', ...(waits ? { waits } : {}) };
 }
 
 /**

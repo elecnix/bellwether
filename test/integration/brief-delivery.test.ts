@@ -105,7 +105,8 @@ function beginTurn(space: Room, paneId: string): void {
 
 /** A child's session as a bare daemon client, which records each push and acknowledges it, and whose model then does what `model` says. */
 async function bareSession(t: test.TestContext, space: Room, child: ChildRecord, harness: ParentHello['harness'], via: string, pushes: { id: string; text: string; replay: boolean; at: number }[], model: Model = prompt): Promise<DaemonClient> {
-  const hello: ParentHello = { harness, session: `session-${child.id}-${pushes.length}`, cwd: space.root, host: os.hostname(), paneId: child.paneId, depth: 1, herdrSocket: space.fake.socketPath, childId: child.id, reportsTo: space.parentId, accepts: ['message'] };
+  // An adapter names the session its harness runs, which the spawn minted and herdr reports in the pane (issue #877).
+  const hello: ParentHello = { harness, session: child.session?.value ?? `session-${child.id}-${pushes.length}`, cwd: space.root, host: os.hostname(), paneId: child.paneId, depth: 1, herdrSocket: space.fake.socketPath, childId: child.id, reportsTo: space.parentId, accepts: ['message'] };
   const client = await DaemonClient.connect(hello, { socketPath: space.socketPath, home: space.home, spawn: false });
   const timers: NodeJS.Timeout[] = [];
   client.onMessage((message: InboxMessage, replay: boolean) => {

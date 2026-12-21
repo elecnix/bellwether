@@ -21,7 +21,11 @@ export interface OwnedWorkflow {
 export function runningWorkflowsOf(store: Store, ownerIds: readonly string[]): WorkflowRecord[] {
   if (!ownerIds.length) return [];
   const owners = new Set(ownerIds);
-  return store.workflows().filter((record) => owners.has(record.ownerId) && record.workflowState !== 'ended');
+  // In the order they started, then by name and id: the store lists them by their random ids, and a refusal reads the same on every call.
+  return store
+    .workflows()
+    .filter((record) => owners.has(record.ownerId) && record.workflowState !== 'ended')
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || (a.name ?? '').localeCompare(b.name ?? '') || a.id.localeCompare(b.id));
 }
 
 /** The registry ids of a session's own records on this machine, which are the owners its workflows name. */

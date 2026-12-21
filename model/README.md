@@ -1010,6 +1010,6 @@ The parent's record keeps the receipt it took, so a request delivered twice is a
 | `OneRestart` | Breaks in 70 states, on `Ask, Deliver, TurnEnds, Take, Run, AgainDelivered, Take, Run`, with `Dedupe` off | **Holds**, 60 distinct states | **The receipt ends the request once.** A duplicate delivery after the restart is answered from the record; without the receipt it records a second request and runs a second restart. |
 | `RestartWaitsTurn` | Breaks in 37 states, on `Ask, Deliver, Take, Run`, with `WaitForTurn` off | **Holds**, 60 distinct states | **The act reads the turn it waits on.** A bound that fires without the turn cuts it short. |
 | `NeverLost` | No calibration | **Holds**, 60 distinct states | **The outbox and the record cover every request.** The entry leaves the outbox only when the record takes it or the receipt is already there. |
-| `AnsweredRan` | No calibration | **Holds**, 60 distinct states | **The record answers what ran.** A record that says answered follows one restart (issue #880, commit to follow). |
+| `AnsweredRan` | No calibration | **Holds**, 60 distinct states | **The record answers what ran.** A record that says answered follows one restart (issue #880, commit 54e91681). |
 
 `FarSelfRestart.cfg` runs the four invariants together, and each `FarSelfRestart-<Invariant>.cfg` runs one alone. The calibrations are `FarSelfRestartNoDedupe-OneRestart.cfg` and `FarSelfRestartNoWait-RestartWaitsTurn.cfg`, each run through `model/check.sh`.

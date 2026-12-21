@@ -58,8 +58,8 @@ const PR_FAR_ENDS = 783;
 const PR_RELAY_PANE_GATE = 831;
 /** The pull request that has a far child forward its own child's depth request across the relay (issue #843). */
 const PR_DEPTH_FORWARD = 845;
-/** The pull request that lets a child on another machine restart itself (issue #880). Set when it opens. */
-const PR_FAR_SELF_RESTART = 0;
+/** The pull request that lets a child on another machine restart itself (issue #880). */
+const PR_FAR_SELF_RESTART = 884;
 /** The pull request that finds a resume target in a child record or its transcript (issue #861). Set when it opens. */
 const PR_RESUME_TRANSCRIPT = 865;
 /** The pull request that has a restart nudge the session it brought back. */

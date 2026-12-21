@@ -5,6 +5,11 @@ it compares, so the rule ran past vale's 2 s script limit on long pages
 it fetches the pinned release, and scripts/check-vale-styles.sh proves each
 one is still applied to .github/vale/styles.
 
+Upstream made the same change on its main branch in
+https://github.com/tbhb/vale-ai-tells/pull/88, but no release has it yet:
+v1.37.0, the latest release, still rebuilds the sets. Drop this patch when
+this repository pins a release that includes that change.
+
 --- a/config/scripts/ContentDuplication.tengo
 +++ b/config/scripts/ContentDuplication.tengo
 @@ -95,14 +95,23 @@

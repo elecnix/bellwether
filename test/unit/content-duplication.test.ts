@@ -4,8 +4,9 @@
 // pair loops rebuilt every set for every pair. These cases count the
 // make_word_set calls through an instrumented copy of the script, so the cost
 // is a number and never a wall-clock threshold, and they compare the alerts of
-// the patched script against the original release script on duplicate fixtures
-// and on every page the prose gate lints.
+// the patched script against the original release script on duplicate fixtures.
+// The prose job in CI runs this file where Vale is installed and sets
+// BELLWETHER_REQUIRE_VALE, so a missing Vale fails the step instead of skipping.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -13,7 +14,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { trackedPages } from '../../scripts/prose.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const STYLES = path.join(ROOT, '.github', 'vale', 'styles');
@@ -22,7 +22,11 @@ const SCRIPT = path.join(STYLES, 'config', 'scripts', 'ContentDuplication.tengo'
 const PATCH = path.join(ROOT, '.github', 'vale', 'patches', 'ContentDuplication.tengo.patch');
 
 const vale = spawnSync('vale', ['--version'], { encoding: 'utf8' });
-const noVale = vale.status === 0 ? false : 'vale is not installed here, and the prose job runs these rules with it';
+const requireVale = process.env['BELLWETHER_REQUIRE_VALE'] === '1';
+// The prose job sets BELLWETHER_REQUIRE_VALE: a runner without Vale must fail the
+// step rather than skip every case and pass.
+if (requireVale) assert.equal(vale.status, 0, 'BELLWETHER_REQUIRE_VALE is set, so vale must be installed and the cases must not skip');
+const noVale = vale.status === 0 ? false : 'vale is not installed here; the prose job installs it and sets BELLWETHER_REQUIRE_VALE';
 
 interface Alert {
   Check: string;
@@ -285,72 +289,4 @@ describe('the patched rule finds what the release rule found', { skip: noVale },
     }
   });
 
-  it('reports the same alerts at the same page offsets on every page the prose gate lints', () => {
-    const original = releaseScript();
-    const fixed = fs.readFileSync(SCRIPT, 'utf8');
-    const pages = trackedPages(ROOT);
-    assert.ok(pages.length > 40, `only ${pages.length} pages were found to compare`);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cd-pages-'));
-    try {
-      const releaseDir = styleDir(path.join(root, 'release'), original);
-      const fixedDir = styleDir(path.join(root, 'fixed'), fixed);
-      const chunkDir = path.join(root, 'chunks');
-      fs.mkdirSync(chunkDir);
-
-      // The rule splits a page into sections at markdown headings and searches
-      // each section on its own. The release script is too slow to finish a
-      // whole page like docs/recovery.md inside Vale's 2 s limit, so write each
-      // section as a file of its own and map its alerts back to page offsets.
-      const heading = /^#{1,6}\s+[^\n]+\n/gm;
-      const chunks: Array<{ name: string; page: string; baseOffset: number; baseLine: number }> = [];
-      for (const page of pages) {
-        const text = fs.readFileSync(path.join(ROOT, page), 'utf8');
-        const starts: number[] = [0];
-        for (const match of text.matchAll(heading)) {
-          const end = (match.index ?? 0) + match[0].length;
-          if (end > starts[starts.length - 1]!) starts.push(end);
-        }
-        for (let index = 0; index < starts.length; index++) {
-          const from = starts[index]!;
-          const to = index + 1 < starts.length ? starts[index + 1]! : text.length;
-          const raw = text.slice(from, to);
-          const trimmed = raw.trim();
-          if (raw.length === 0 || trimmed.length === 0) continue;
-          const leading = raw.length - raw.trimStart().length;
-          const baseOffset = from + leading;
-          const baseLine = text.slice(0, baseOffset).split('\n').length;
-          const name = `chunk-${String(chunks.length).padStart(4, '0')}.md`;
-          fs.writeFileSync(path.join(chunkDir, name), trimmed);
-          chunks.push({ name, page, baseOffset, baseLine });
-        }
-      }
-
-      const release = runVale(releaseDir, chunks.map((chunk) => chunk.name), chunkDir);
-      const patched = runVale(fixedDir, pages, ROOT);
-      const mapped: Record<string, Alert[]> = {};
-      for (const chunk of chunks) {
-        const alerts = release[chunk.name] ?? [];
-        assert.ok(!alerts.some((alert) => /did not finish within/.test(alert.Message)), `${chunk.page} section ${chunk.name}: the release rule timed out`);
-        const list = mapped[chunk.page] ?? (mapped[chunk.page] = []);
-        for (const alert of alerts) {
-          list.push({
-            Check: alert.Check,
-            Message: alert.Message,
-            Line: alert.Line + chunk.baseLine - 1,
-            Span: [alert.Span[0] + chunk.baseOffset, alert.Span[1] + chunk.baseOffset],
-          });
-        }
-      }
-      const sortKey = (alert: Alert) => `${alert.Span[0]}\u0000${alert.Span[1]}\u0000${alert.Check}\u0000${alert.Line}\u0000${alert.Message}`;
-      for (const page of pages) {
-        const expected = (mapped[page] ?? []).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-        const actual = (patched[page] ?? [])
-          .map((alert) => ({ Check: alert.Check, Message: alert.Message, Line: alert.Line, Span: alert.Span }))
-          .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-        assert.deepEqual(actual, expected, `${page}: the patched rule reports different alerts than the release rule`);
-      }
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
 });

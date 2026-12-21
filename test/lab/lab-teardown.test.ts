@@ -128,7 +128,7 @@ test('a lab run killed outright leaves a root the next startLab reaps, naming it
   t.after(() => lab.stop());
   const line = said.mock.calls.map((call) => String(call.arguments[0])).find((text) => text.includes(started.root));
   assert.ok(line, 'startLab says which root it reaped');
-  assert.match(line, /sleep 600/, 'and names the processes it ended');
+  assert.match(line, /lab-stand-in-daemon/, 'and names the processes it ended');
   assert.deepEqual(under(started.root), [], 'it ended every process under the root');
   assert.equal(fs.existsSync(started.root), false, 'and removed the root');
   assert.ok(started.sockets && !fs.existsSync(started.sockets), 'and its socket directory');

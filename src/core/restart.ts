@@ -3029,7 +3029,7 @@ async function deferredChildRestart(client: HerdrClient | undefined, sessionPare
     try {
       const outcome = await restartChild(clientNow as HerdrClient, parentId, childId, hooks, { ...nudge, ...(far && change ? { change } : {}) });
       if (outcome.nudge) hooks.log?.(`deferred restart of ${childId}: nudge: ${outcome.nudge}`);
-      if (far && outcome.modelNote) await tellFarChild(parentId, childId, `Your restart finished, and ${outcome.modelNote}`, hooks);
+      if (far && outcome.modelNote) await tellFarChild(parentId, childId, `Your restart finished. ${outcome.modelNote}`, hooks);
     } catch (error) {
       const message = (error as Error).message;
       hooks.log?.(`deferred restart of ${childId} failed: ${message}`);

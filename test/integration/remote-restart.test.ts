@@ -680,3 +680,36 @@ test('a far daemon that predates the bare model field starts the child without i
   assert.equal(sent['bareModel'], undefined, 'the request carried no bare model field the old daemon cannot read');
   assert.equal(child().bareModel, 'example-model-a', 'the parent record keeps the model it had');
 });
+
+test('an old far daemon starts a restart that names another model on it, and the reply says nothing about the recorded one (issue #883)', async (t) => {
+  const seen: Record<string, unknown>[] = [];
+  const space = await room(t, { farDaemon: (socketPath) => beforeBareModel(socketPath, seen) });
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const reply = await space.parent.tool('agent_restart', { target: NAME, model: 'example-model-b' });
+  assert.match(reply, /Restarted first-mate/, reply);
+  assert.doesNotMatch(reply, /ran without the recorded model/, reply);
+  assert.doesNotMatch(reply, /keeps example-model-a/, reply);
+  const ask = seen[0]?.['child'] as { change?: { model?: string }; bareModel?: string } | undefined;
+  assert.equal(ask?.change?.model, 'example-model-b', 'the request named the new model');
+  assert.equal(ask?.bareModel, undefined, 'and never the recorded one: the old daemon does not read it');
+  assert.equal(child().bareModel, 'example-model-b', 'the record takes the model the restart named');
+});
+
+test('an old far daemon starts a restart that moves the child onto a route on the route, with no note about the recorded model (issue #883)', async (t) => {
+  const seen: Record<string, unknown>[] = [];
+  const space = await room(t, { routes: { 'example-router': { launcher: ['example-far-router', '--yes'], tierArgs: ['--tier', '{tier}'], tiers: ['example-fast'], defaultTier: 'example-fast' } }, farDaemon: (socketPath) => beforeBareModel(socketPath, seen) });
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const reply = await space.parent.tool('agent_restart', { target: NAME, via: 'example-router' });
+  assert.match(reply, /Restarted first-mate/, reply);
+  assert.doesNotMatch(reply, /ran without the recorded model/, reply);
+  assert.doesNotMatch(reply, /keeps example-model-a/, reply);
+  const ask = seen[0]?.['child'] as { change?: { via?: string }; bareModel?: string } | undefined;
+  assert.equal(ask?.change?.via, 'example-router', 'the request named the route');
+  assert.equal(ask?.bareModel, undefined, 'and never the recorded model');
+  assert.equal(child().route?.name, 'example-router', 'the record takes the route the restart named');
+  assert.equal(child().bareModel, undefined, 'and no longer holds the bare model');
+});

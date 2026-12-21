@@ -620,9 +620,13 @@ export class RelayLinks {
     // the record keeps the model, and the answer says the restart ran without it (issue #883).
     const sent: RelayRestartAsk = { ...ask, child: { ...ask.child } };
     let omittedModel: string | undefined;
+    // Only a restart that replays the recorded model needs the field: one that names another model, or moves the child
+    // onto a route, replaces it, and the parent's record takes what the restart named (issue #883).
+    const replaysModel = sent.child.bareModel !== undefined && sent.child.route === undefined && sent.child.change?.model === undefined && (sent.child.change?.via === undefined || sent.child.change.via.trim() === 'none');
     const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...sent, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs, feature, (farFeatures) => {
       if (sent.child.bareModel !== undefined && (farFeatures === undefined || !farFeatures.includes('relay-restart.bareModel'))) {
-        omittedModel = sent.child.bareModel;
+        // A field that daemon cannot read stays off the request; only a replay of the model is reported as left out.
+        if (replaysModel) omittedModel = sent.child.bareModel;
         delete sent.child.bareModel;
       }
     });

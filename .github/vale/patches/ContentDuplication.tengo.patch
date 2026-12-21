@@ -1,0 +1,56 @@
+This repository patches the vendored ContentDuplication.tengo script:
+the release rebuilds every paragraph and sentence word set for each pair
+it compares, so the rule ran past vale's 2 s script limit on long pages
+(issue #825). scripts/vendor-vale-styles.sh applies every patch here after
+it fetches the pinned release, and scripts/check-vale-styles.sh proves each
+one is still applied to .github/vale/styles.
+
+--- a/config/scripts/ContentDuplication.tengo
++++ b/config/scripts/ContentDuplication.tengo
+@@ -95,14 +95,23 @@
+     // Track which paragraphs we already flagged to avoid duplicate matches.
+     flagged := {}
+ 
++    // Build each paragraph's word set once, before the pair loops. Building
++    // them inside the pair loops rebuilt every set once per pair it took part
++    // in, which is quadratic in the number of paragraphs and made the script
++    // run past vale's 2 s limit on long pages (issue #825).
++    para_sets := []
++    for p in paragraphs {
++        para_sets = append(para_sets, make_word_set(p))
++    }
++
+     // Compare all pairs of paragraphs within this section.
+     i := 0
+     for i < len(paragraphs) {
+         j := i + 1
+         for j < len(paragraphs) {
+             if flagged[j] == undefined {
+-                set_a := make_word_set(paragraphs[i])
+-                set_b := make_word_set(paragraphs[j])
++                set_a := para_sets[i]
++                set_b := para_sets[j]
+                 sim := jaccard(set_a, set_b)
+                 if sim > 0.60 {
+                     // Flag the later paragraph (the duplicate).
+@@ -136,12 +145,18 @@
+             }
+         }
+ 
++        // Build each sentence's word set once, for the same reason.
++        sent_sets := []
++        for st in sent_texts {
++            sent_sets = append(sent_sets, make_word_set(st))
++        }
++
+         si := 0
+         for si < len(sent_texts) {
+             sj := si + 1
+             for sj < len(sent_texts) {
+-                set_a := make_word_set(sent_texts[si])
+-                set_b := make_word_set(sent_texts[sj])
++                set_a := sent_sets[si]
++                set_b := sent_sets[sj]
+                 sim := jaccard(set_a, set_b)
+                 if sim > 0.70 {
+                     pos := text.index(scope, sent_texts[sj])

@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { type Feature } from '../../src/daemon/features.ts';
 import { linkedPullRequests, NO_ENTRY_LABEL, unrecorded, type MergedPr } from '../../scripts/release-draft.ts';
-import { bumpFormula, compareVersions, installNotice, listedTag, publishNotice, RELEASE_WORKFLOW, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, STAGED_PACKAGES_URL, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
+import { releaseTagArgs, bumpFormula, compareVersions, installNotice, listedTag, publishNotice, RELEASE_WORKFLOW, protocolOf, release, ReleaseError, SITE_TIMEOUT_MS, STAGED_PACKAGES_URL, staleSiteMessage, type ReleaseDeps, type RunOptions, type RunResult } from '../../scripts/release.ts';
 import { bylineOpening, SITE_URL } from '../../scripts/site-version.ts';
 
 const TARBALL = 'https://registry.npmjs.org/@elecnix/bellwether/-/bellwether-0.1.4.tgz';
@@ -369,7 +369,7 @@ test('a fresh release runs the gates, merges the pull request, tags the merged c
   const h = await harness();
   const outcome = await release({ version: '0.1.4' }, h.deps);
   assert.deepEqual(outcome, FRESH);
-  const order = ['npm run typecheck', 'npm test', 'npm run doctor', 'npm version 0.1.4 --no-git-tag-version', 'git commit', 'git push', 'gh pr create -R elecnix/bellwether', 'gh monitor 40 -R elecnix/bellwether --once', 'gh monitor 40 -R elecnix/bellwether --until', 'gh pr merge 40', 'git checkout --quiet --detach c0ffee', 'npm pack', `git tag v0.1.4 ${relSha('0.1.4')}`, 'git push origin refs/tags/v0.1.4', `gh run list -R elecnix/bellwether --workflow release.yml --commit ${relSha('0.1.4')}`, 'npm view @elecnix/bellwether@0.1.4 version', 'gh pr create -R elecnix/homebrew-tap', 'gh pr create -R elecnix/claude-plugins'];
+  const order = ['npm run typecheck', 'npm test', 'npm run doctor', 'npm version 0.1.4 --no-git-tag-version', 'git commit', 'git push', 'gh pr create -R elecnix/bellwether', 'gh monitor 40 -R elecnix/bellwether --once', 'gh monitor 40 -R elecnix/bellwether --until', 'gh pr merge 40', 'git checkout --quiet --detach c0ffee', 'npm pack', `git tag --no-sign v0.1.4 ${relSha('0.1.4')}`, 'git push origin refs/tags/v0.1.4', `gh run list -R elecnix/bellwether --workflow release.yml --commit ${relSha('0.1.4')}`, 'npm view @elecnix/bellwether@0.1.4 version', 'gh pr create -R elecnix/homebrew-tap', 'gh pr create -R elecnix/claude-plugins'];
   let at = -1;
   for (const step of order) {
     const next = h.calls.findIndex((call, index) => index > at && call.startsWith(step));
@@ -753,7 +753,7 @@ test('a publish on npm pushes exactly one tag, at the release commit, before the
   assert.deepEqual(outcome, { state: 'published', formula: 'current', pin: 'merged', pinPr: 'https://github.com/elecnix/claude-plugins/pull/11', tag: 'v0.1.4', tagged: true, site: 'current' });
   const pushes = h.calls.filter((call) => call.startsWith('git push origin'));
   assert.deepEqual(pushes, ['git push origin refs/tags/v0.1.4'], 'one tag, and nothing else is pushed');
-  assert.ok(h.calls.includes(`git tag v0.1.4 ${relSha('0.1.4')}`), h.calls.join('\n'));
+  assert.ok(h.calls.includes(`git tag --no-sign v0.1.4 ${relSha('0.1.4')}`), h.calls.join('\n'));
   const push = h.calls.indexOf('git push origin refs/tags/v0.1.4');
   assert.equal(h.cwds[push], h.top, 'the push runs beside the checkout, so no HEAD or branch rides with it');
   assert.ok(push < h.calls.findIndex((call) => call.includes('contents/Formula/bellwether.rb')), 'the tag goes out before the formula moves');
@@ -811,6 +811,27 @@ test('a tag listing reads the commit an annotated tag peels to, and another tag 
   assert.equal(listedTag(`${commit}\trefs/tags/v0.1.3\n`, 'refs/tags/v0.1.3'), commit, 'a lightweight tag names its commit directly');
   assert.equal(listedTag(`${object}\trefs/tags/v0.1.3\n`, 'refs/tags/v0.1.3'), object, 'an unpeeled annotated tag is its tag object');
   assert.equal(listedTag(`other\trefs/tags/v0.1.4\n`, 'refs/tags/v0.1.3'), undefined);
+});
+
+// A machine whose git signs every tag, with tag.gpgSign, turns a plain
+// `git tag` into an annotated tag that needs a message, so git opens the editor,
+// and an agent's GIT_EDITOR=false fails the release at its tag step. Every
+// release tag is lightweight, and the tag step makes one whatever the config.
+test('the release tag is lightweight on a machine whose git signs every tag', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'release-sign-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_EDITOR: 'false', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  await writeFile(path.join(root, 'gitconfig'), '[user]\n\tname = T\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgSign = true\n');
+  const gitIn = (...args: string[]) => spawnSync('git', args, { cwd: root, env, encoding: 'utf8' });
+  gitIn('init', '-q', '-b', 'main');
+  await writeFile(path.join(root, 'a.txt'), 'a\n');
+  gitIn('add', 'a.txt');
+  gitIn('commit', '-q', '-m', 'a');
+  const commit = gitIn('rev-parse', 'HEAD').stdout.trim();
+  const tagged = gitIn(...releaseTagArgs('v0.1.4', commit));
+  assert.equal(tagged.status, 0, `the tag step needs no editor: ${tagged.stderr}`);
+  assert.equal(gitIn('cat-file', '-t', 'v0.1.4').stdout.trim(), 'commit', 'the tag is lightweight');
+  assert.equal(gitIn('rev-parse', 'v0.1.4').stdout.trim(), commit);
 });
 
 // Git writes an annotated tag's peeled `^{}` line only into the full tag

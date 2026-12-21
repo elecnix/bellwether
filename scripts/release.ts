@@ -41,6 +41,16 @@ import { NO_ENTRY_LABEL, releaseTag, requireDraftRelease, RELEASE_FIELDS, unreco
 import { findOnPath, ghRefusal, typescriptRefusal, VERSION } from './release-runtime.js';
 import { bylineVersion, SITE_URL } from './site-version.ts';
 
+/**
+ * The command that tags a release commit: a lightweight tag, as every release
+ * tag has been. `--no-sign` keeps it lightweight on a machine whose git sets
+ * tag.gpgSign, where a plain `git tag` makes an annotated tag, asks the
+ * editor for its message, and fails under GIT_EDITOR=false.
+ */
+export function releaseTagArgs(name: string, commit: string): string[] {
+  return ['tag', '--no-sign', name, commit];
+}
+
 export { NO_ENTRY_LABEL } from './release-draft.ts';
 export type { MergedPr } from './release-draft.ts';
 
@@ -906,7 +916,7 @@ class Release {
       return { tag: name, tagged: false, commit };
     }
     // A local tag on the release commit rides the push; otherwise create it here first.
-    if (!here) await this.must('git', ['tag', name, commit], { cwd: top });
+    if (!here) await this.must('git', releaseTagArgs(name, commit), { cwd: top });
     const pushed = await this.deps.run('git', ['push', 'origin', ref], { cwd: top });
     if (pushed.code !== 0) throw new ReleaseError(tagPushMessage(this.version, (pushed.stderr || pushed.stdout).trim()));
     this.deps.log(`tagged ${name} at ${commit}, and pushed it to origin`);

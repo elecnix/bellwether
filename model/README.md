@@ -33,6 +33,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ParentCrossing.tla` | A parent session crossing to another machine (issues #235, #383): the reach check and its refusal, the list the destination copies, the children's relay records, the old record's release, the take, the telling of each child machine, and a daemon that stops between any two |
 | `ChildList.tla` | The child list of a child that crosses machines (issue #817): the start at the destination, the source's release, the destination's take, a failed step that gives the list back, and a daemon that stops at any step |
 | `MovedParent.tla` | A parent's far child after the parent moved to another machine (issue #819): the release, a daemon that keeps collecting for the id it no longer serves, the owner statement in its subscribe and in each answer, a serving daemon connected for a child-list update only, a refusal and a take in either order, and a tombstone that answers nothing |
+| `FarSelfRestart.tla` | A child on another machine restarts itself through its parent's daemon (issue #880): the relay outbox entry and its lost acknowledgement, the request recorded with its receipt, a second delivery of the same receipt, the wait on the far pane, the parent's daemon stopping mid-wait or mid-act, and the one restart |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
@@ -86,6 +87,10 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ClaimHasOwner` | Every claim in `relay` names a live child of the parent it names | **Holds** in `ClaimsFree`, 164,459 states; breaks in 45 states with `KeepsClaim` on |
 | `RestartLeavesTrace` | A restart that closes a pane and fails leaves a record | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `Crash` |
 | `RecordNamesPane` | A record points at a pane that exists | Breaks: `OpenNew`, `LetGo`, `CloseOk`, `RelayLost`; **holds** for a restart on the parent's machine, and for a restart that keeps the pane it has |
+| `OneRestart` | A far child's self-restart request never runs two restarts, though its acknowledgement is lost and the entry arrives again | **Holds** in `FarSelfRestart`, 60 states; breaks on `Ask, Deliver, TurnEnds, Take, Run, AgainDelivered, Take, Run` with `Dedupe` off |
+| `RestartWaitsTurn` | A far child is not restarted before herdr reports its turn over | **Holds** in `FarSelfRestart`, 60 states; breaks on `Ask, Deliver, Take, Run` with `WaitForTurn` off |
+| `NeverLost` | A far child's restart request waits in the outbox or is on the parent's record | **Holds** in `FarSelfRestart`, 60 states |
+| `AnsweredRan` | The parent's record says answered only after the restart ran | **Holds** in `FarSelfRestart`, 60 states |
 | `DoubtSettles` | A restart in doubt ends once the relay returns | **Holds** when the far daemon serves `relay-restart-again`; breaks when it does not |
 | `LiveWorktreeKept` | The daemon never removes a worktree a live child works in | Breaks: `ReapLock`, `ReapBusy`, `ReapRemove`, `ResumeLock`, `ResumeClear`, with or without the lock's age takeover |
 | `LiveWorkspaceKept` | The daemon never removes a workspace holding a live session | Breaks: `OwnerCloses`, `RelList`, `SpawnInto`, `RelClose`; **holds** when every opener takes the workspace turn, and when herdr removes an empty workspace |
@@ -993,3 +998,18 @@ Issue [#858](https://github.com/elecnix/bellwether/issues/858) lets `agent_telep
 | `DeferredTeleport.tla` | `ToldOnce` | **Holds**, 15 distinct states | **One machine tells the parent.** The flag adds nothing to the record the parent reads once. |
 
 `Crossing.cfg` and each `Crossing-<Invariant>.cfg` run the five Crossing rows, and `DeferredTeleport.cfg` and each `DeferredTeleport-<Invariant>.cfg` run the five DeferredTeleport rows.
+
+### A child restarting itself from another machine
+
+Issue [#880](https://github.com/elecnix/bellwether/issues/880) lets a child on another machine restart itself through its parent's daemon. The daemon on the child's machine holds no registry, so it keeps the request in the relay outbox as a relay report that names `restart`, and the parent's daemon records it on the child's record. `FarSelfRestart.tla` models the entry and its acknowledgement, the request's receipt, a second delivery of the same receipt, the wait on the far pane, and the parent's daemon stopping during the wait or the act.
+
+The parent's record keeps the receipt it took, so a request delivered twice is answered from the record and records nothing. `Dedupe` turns that off: a second delivery after the restart ran records a new request and a second restart, and `OneRestart` breaks. `WaitForTurn` turns off the wait for herdr's report that the turn ended, and `RestartWaitsTurn` breaks. A daemon that stops during the wait leaves the request waiting for the next service, which arms it again; a daemon that stops during the act ends it as stalled, so nothing restarts twice. The outbox entry carries no report text the parent reads as data; it is a request field like `teleport`, and the model needs no change for the other specs.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `OneRestart` | Breaks in 70 states, on `Ask, Deliver, TurnEnds, Take, Run, AgainDelivered, Take, Run`, with `Dedupe` off | **Holds**, 60 distinct states | **The receipt ends the request once.** A duplicate delivery after the restart is answered from the record; without the receipt it records a second request and runs a second restart. |
+| `RestartWaitsTurn` | Breaks in 37 states, on `Ask, Deliver, Take, Run`, with `WaitForTurn` off | **Holds**, 60 distinct states | **The act reads the turn it waits on.** A bound that fires without the turn cuts it short. |
+| `NeverLost` | No calibration | **Holds**, 60 distinct states | **The outbox and the record cover every request.** The entry leaves the outbox only when the record takes it or the receipt is already there. |
+| `AnsweredRan` | No calibration | **Holds**, 60 distinct states | **The record answers what ran.** A record that says answered follows one restart (issue #880, commit to follow). |
+
+`FarSelfRestart.cfg` runs the four invariants together, and each `FarSelfRestart-<Invariant>.cfg` runs one alone. The calibrations are `FarSelfRestartNoDedupe-OneRestart.cfg` and `FarSelfRestartNoWait-RestartWaitsTurn.cfg`, each run through `model/check.sh`.

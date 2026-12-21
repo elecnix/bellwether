@@ -3,7 +3,7 @@
 // reach a client connection.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DAEMON_PROTOCOL, MIN_RELAY_PROTOCOL, parseRequest, ProtocolError } from '../../src/daemon/protocol.ts';
+import { DAEMON_PROTOCOL, MIN_RELAY_PROTOCOL, parseRelayReport, parseRequest, ProtocolError } from '../../src/daemon/protocol.ts';
 import type { HelloRequest } from '../../src/daemon/protocol.ts';
 
 const hello: HelloRequest = {
@@ -119,6 +119,15 @@ test('a relay message carries the parent, the child and the message, and one wit
   assert.deepEqual(parseRequest(JSON.stringify({ type: 'relay-message-again', id: 'r2', parentId: 'p', childId: 'c', message })), { type: 'relay-message-again', id: 'r2', parentId: 'p', childId: 'c', message });
   assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-message', id: 'r1', parentId: 'p', childId: 'c', message: { ...message, text: ' ' } })), (error: unknown) => error instanceof ProtocolError && error.code === 'invalid_message');
   assert.throws(() => parseRequest(JSON.stringify({ type: 'relay-message', id: 'r1', childId: 'c', message })), (error: unknown) => error instanceof ProtocolError && error.code === 'invalid_message');
+});
+
+test('a relay report carries a restart request from another machine with only the fields the tool takes (issue #880)', () => {
+  const report = { receipt: 'rp-1', childId: 'c', parentId: 'p', status: 'needs-input', text: 'asked to be restarted', at: '2026-12-21T00:00:00.000Z' };
+  const ask = { via: 'example-router', model: 'example-fast', keyFile: '/k', provider: 'example-provider', addChannels: ['server:example-inbox'], removeChannels: ['extension:example-old'], nudge: false };
+  assert.deepEqual(parseRelayReport({ ...report, restart: ask }), { ...report, restart: ask });
+  const parsed = parseRelayReport({ ...report, restart: { ...ask, nudge: 'Carry on.', extra: true, addChannels: 'none' } });
+  assert.deepEqual(parsed?.restart, { via: 'example-router', model: 'example-fast', keyFile: '/k', provider: 'example-provider', removeChannels: ['extension:example-old'], nudge: 'Carry on.' });
+  assert.equal(parseRelayReport(report)?.restart, undefined, 'a report with no restart field carries none');
 });
 
 test('relay-restart parses with the child it restarts, and refuses one without a session', () => {

@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { RELAY_SCHEMA, listForwards, saveForward, type RelayRecord } from '../../src/core/relay-records.ts';
+import { RELAY_SCHEMA, listForwards, readRelayRecord, saveForward, saveRelayRecord, type RelayRecord } from '../../src/core/relay-records.ts';
 import type { RelayReport } from '../../src/daemon/protocol.ts';
 import { RelayOutbox } from '../../src/daemon/relay.ts';
 
@@ -31,6 +31,10 @@ function withHome<T>(fn: () => T | Promise<T>): Promise<T> {
       else process.env['BELLWETHER_HOME'] = previous;
       fs.rmSync(home, { recursive: true, force: true });
     });
+}
+
+function inHomeRelay(childId: string): RelayRecord | undefined {
+  return readRelayRecord(childId);
 }
 
 function record(childId: string): RelayRecord {
@@ -173,4 +177,57 @@ test('a daemon that does not own the parent refuses no forward, which waits for 
     outbox.subscribe({ ...owner.subscriber, takes: new Set(['relay-report.depthForward']) });
     assert.equal(owner.sent.length, 1, 'the daemon that owns the parent takes the forward');
     assert.equal(owner.sent[0]?.depthRequest?.request, 'dq-forward1');
+  }));
+
+/** What a far child's restart request carries (issue #880). */
+const RESTART = { via: 'example-router', nudge: 'Carry on.' as string | false };
+
+test('a restart request from another machine goes only to a daemon that takes it, and an older one is refused by name', () =>
+  withHome(async () => {
+    saveRelayRecord(record('c1'));
+    const outbox = new RelayOutbox({ ackWaitMs: 30 });
+    const older = collector({ owns: [PARENT] });
+    outbox.subscribe(older.subscriber);
+    await assert.rejects(outbox.restart(record('c1'), RESTART), /predates relay-report\.restart, which came with bellwether 0\.1\.44/);
+    assert.equal(listForwards().length, 0, 'nothing waits for a daemon that cannot take it');
+    assert.equal(older.sent.length, 0, 'and it is never handed the request');
+    assert.equal(inHomeRelay('c1')?.restartRequest, undefined, 'nothing waits on the child machine');
+
+    const newer = collector({ owns: [PARENT] });
+    outbox.subscribe({ ...newer.subscriber, takes: new Set(['relay-report.restart']) });
+    const pending = outbox.restart(record('c1'), RESTART);
+    await delay(20);
+    const sent = newer.sent[0];
+    assert.ok(sent?.restart, 'the daemon that takes it is handed the request');
+    assert.deepEqual(sent?.restart, RESTART);
+    const receipt = sent.receipt;
+    assert.equal(inHomeRelay('c1')?.restartRequest?.receipt, receipt, 'the child machine keeps the request on its relay record');
+    outbox.ack(receipt, undefined, 'Restart requested for child-c1 (child c1).', true, newer.subscriber);
+    assert.match(await pending, /Restart requested for child-c1/);
+    assert.deepEqual(listForwards(), [], 'the request is gone once acknowledged');
+    assert.equal(inHomeRelay('c1')?.restartRequest, undefined, 'and its relay record says nothing waits');
+  }));
+
+test('a restart request kept while no daemon was connected is refused at the subscribe of a parent daemon that cannot take it', () =>
+  withHome(async () => {
+    saveRelayRecord(record('c1'));
+    saveRelayRecord(record('c2'));
+    // A short wait, because the call answers at once with the request kept.
+    const outbox = new RelayOutbox({ ackWaitMs: 30 });
+    const answer = await outbox.restart(record('c1'), RESTART);
+    assert.match(answer, /That daemon is not connected to this machine now/);
+    assert.equal(listForwards().length, 1, 'kept on disk');
+    const older = collector({ owns: [PARENT] });
+    outbox.subscribe(older.subscriber);
+    assert.equal(older.sent.length, 0, 'an older daemon never receives it');
+    assert.match(listForwards()[0]?.refused ?? '', /^the daemon of parent claude-code-moved-parent predates relay-report\.restart, which came with bellwether 0\.1\.44/);
+    assert.match(inHomeRelay('c1')?.restartRequest?.refused ?? '', /predates relay-report\.restart/);
+
+    // A daemon that serves another parent says nothing about this one, and the request waits for the owner.
+    const outbox2 = new RelayOutbox({ ackWaitMs: 30 });
+    await outbox2.restart(record('c2'), RESTART);
+    const stranger = collector({ owns: [] });
+    outbox2.subscribe(stranger.subscriber);
+    assert.equal(stranger.sent.length, 0);
+    assert.equal(listForwards().find((entry) => entry.childId === 'c2')?.refused, undefined, 'a non-owner does not refuse it');
   }));

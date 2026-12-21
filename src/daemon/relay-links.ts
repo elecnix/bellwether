@@ -14,7 +14,7 @@
 // transcript go over the same connection.
 import { parseHandles, type HandleAsk } from '../core/handle-ask.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
-import { RELAY_DEPTH_FORWARD, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import { RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
 import { toolPath } from '../core/tool-path.ts';
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -1165,7 +1165,7 @@ export class RelayLinks {
       const record = readParent(parentId);
       return record !== undefined && record.releasedAt === undefined;
     });
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS, RELAY_DEPTH_FORWARD] }));
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS, RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART] }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
     if (drain) link.drainedFor = [...link.parentIds];

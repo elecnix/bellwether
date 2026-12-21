@@ -75,6 +75,15 @@ export const RELAY_VERDICT_ENDS = 'relay-report.ends';
  */
 export const RELAY_DEPTH_FORWARD = 'relay-report.depthForward';
 
+/**
+ * What a parent's daemon lists in its subscribe when it takes a restart
+ * request from a child on another machine (issue #880). A far daemon refuses
+ * such a request, by name, to a parent's daemon that does not list it, because
+ * that daemon would take the entry as a report for its session and restart
+ * nothing.
+ */
+export const RELAY_SELF_RESTART = 'relay-report.restart';
+
 /** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
 export const CRON_ADD_TOOL = 'cron_add';
 export const CRON_LIST_TOOL = 'cron_list';

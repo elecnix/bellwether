@@ -469,6 +469,8 @@ ready = (async () => {
       // One id for this server's process, so the daemon can end what an
       // earlier process of the session held (issue #320).
       instance: newAdapterInstance(),
+      // Claude Code starts this server, so its pid is the harness's, which the daemon walks up from (issue #893).
+      ...(claudeSide ? { harnessPid: process.ppid } : {}),
     }, { log });
     secrets = new SecretAdapter({
       client: daemon,

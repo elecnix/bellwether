@@ -396,6 +396,8 @@ export default function bellwether(pi: PiApi): void {
         // along with the new tool list that brings parent_report (issue #168).
         accepts: ['message', 'tools', 'watch'],
         instance,
+        // The extension runs inside pi, so its pid is the harness's (issue #893).
+        harnessPid: process.pid,
       }, { log });
       daemon.onMessage(takeMessage);
       daemon.onWatchEvents(takeWatchEvents);

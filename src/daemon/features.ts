@@ -60,6 +60,8 @@ const PR_RELAY_PANE_GATE = 831;
 const PR_DEPTH_FORWARD = 845;
 /** The pull request that lets a child on another machine restart itself (issue #880). */
 const PR_FAR_SELF_RESTART = 884;
+/** The pull request that carries the bare model across a restart of a child on another machine (issue #883). */
+const PR_FAR_RESTART_BARE_MODEL = 887;
 /** The pull request that finds a resume target in a child record or its transcript (issue #861). Set when it opens. */
 const PR_RESUME_TRANSCRIPT = 865;
 /** The pull request that has a restart nudge the session it brought back. */
@@ -782,6 +784,11 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.44', {
     'relay-report.restart': "A child on another machine calls agent_restart for itself, and the request waits in that machine's relay outbox for the parent's daemon, which restarts the child once its turn ends, under the same child id.",
   }, [PR_FAR_SELF_RESTART]),
+  // A restart of a child on another machine replays the bare model its last launch named (issue #883). A far daemon
+  // that predates the field starts the child without it, and the reply says the restart ran without it.
+  ...brought('argument', 6, '0.1.44', {
+    'relay-restart.bareModel': "A restart of a child on another machine starts the child on the harness model its last bare launch named, as a local restart does, and the parent's record keeps that model.",
+  }, [PR_FAR_RESTART_BARE_MODEL]),
 ];
 
 /**

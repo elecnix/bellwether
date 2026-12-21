@@ -175,6 +175,10 @@ An `agent_restart` of a child on another machine travels over the relay connecti
 
 That daemon replies with the new pane, which the parent's record takes. Everything else in the record stays as it was, so the child's history, receipts and messages carry on.
 
+The parent's daemon sends the bare model of the child's last launch with the request. The restart then starts the child on it as a local restart does, and the parent's record keeps it. When a restart names another model, the child starts on the one named. A restart that moves the child onto a route starts on the route and drops the bare model.
+
+A daemon there that predates `relay-restart.bareModel` (Bellwether 0.1.44) restarts the child without the recorded model. The parent's record keeps the model for the next restart, and the reply says the restart ran without it.
+
 The parent's record keeps naming the old pane, marked as closing, for as long as it asks. The parent's watcher then reads the close on that machine as part of the restart, not as the child exiting. If the daemon there refuses, the mark goes, and nothing changes on either machine.
 
 A connection can end after the request went out and before the answer came back. By then the daemon on that machine may have restarted the child, so the parent doesn't claim an outcome. Bellwether replies that the outcome is unknown. `restartInDoubt` sits on the record, `restart.log` records `outcome: unknown`, and `bellwether doctor` prints a `warn` line. Bellwether turns away a second restart while the record is in doubt, since a second start could run the session twice on the far machine.

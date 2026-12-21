@@ -15,7 +15,7 @@ import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { canConnect, startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
-import type { CallerIdentity, OutboxEntry } from '../../src/core/types.ts';
+import type { CallerIdentity, ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import type { InboxMessage } from '../../src/daemon/protocol.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { parentId as registryId } from '../../src/core/paths.ts';
@@ -603,4 +603,35 @@ test('doctor says whether the running daemon is the copy this command runs', () 
   const other = '/home/linuxbrew/.linuxbrew/lib/node_modules/@elecnix/bellwether/dist/daemon/main.js';
   const line = describeVersions({ ...input, lock: { ...base, version: BELLWETHER_VERSION, entry: other, origin: 'package' } }, true, { ...daemon, build: '222222222222' }).line;
   assert.match(line, /^info {2}versions: .*from \/home\/linuxbrew\/.*main\.js \(an installed package\)\. They are not the same build\. A session started from this install keeps it, because only a newer version or protocol hands over; run bellwether drain/);
+});
+
+// Issue #881: doctor's session line said nothing about when a session
+// connected, so a hello from a restarted process read the same as the one it
+// replaced. Doctor reads the time from the daemon's sessions answer, and the
+// restart from the record on this machine that holds it.
+test('doctor prints when a session connected and when its record says it restarted', async () => {
+  const space = workspace();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fakeFactory().factory });
+  const restartedAt = new Date(Date.now() - 60_000).toISOString();
+  const child: ChildRecord = { id: 'c-restarted-1', name: 'kid', kind: 'pi', harness: 'pi', paneId: 'w1:p5', host: 'local', startedAt: restartedAt, lastStatus: 'idle', statusChangedAt: restartedAt, depth: 1, lastBusyAt: restartedAt, restartedAt };
+  saveParent(emptyParent('pi', 'restarted-one', '/tmp', { host: 'machine', restartedAt, children: [child] }));
+  const parentClient = await DaemonClient.connect(parent('restarted-one'), { home: space.home, spawn: false });
+  const childClient = await DaemonClient.connect({ ...parent('child-session'), childId: child.id }, { home: space.home, spawn: false });
+
+  const upgrade = await gatherUpgrade(space.home, space.socket);
+  const sessions = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [];
+  const parentConnected = sessions.find((entry) => entry.parentId === parentClient.parentId)?.connectedAt;
+  const childConnected = sessions.find((entry) => entry.childId === child.id)?.connectedAt;
+  assert.ok(parentConnected && childConnected, JSON.stringify(upgrade.sessions));
+  const lines = describeUpgrade(upgrade).lines;
+  const parentLine = lines.find((line) => line.includes(`session ${parentClient.parentId}:`)) ?? '';
+  const childLine = lines.find((line) => line.includes(`session ${childClient.parentId} (child ${child.id}):`)) ?? '';
+  assert.match(parentLine, new RegExp(`Connected since ${parentConnected}, restarted at ${restartedAt}\\.$`), parentLine);
+  assert.match(childLine, new RegExp(`Connected since ${childConnected}, restarted at ${restartedAt}\\.$`), childLine);
+
+  await parentClient.close();
+  await childClient.close();
+  await drainDaemon(space.socket);
+  await stopDaemonsUnder(space.home);
+  space.cleanup();
 });

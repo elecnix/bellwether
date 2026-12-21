@@ -79,6 +79,12 @@ goes by, and the report can arrive after the session said hello. That name goes 
 the session's record. When the harness named it nothing, the record has no such
 field, so a reader that never looks for it reads the record as it did before.
 
+A session that restarts ends its last connection and opens a new one, so its
+`session-left` and `session-connected` events tell the two processes apart. For
+one look instead of a stream, `bellwether doctor` says when the session
+connected, and adds its restart time when a record on that machine has one
+([How to read doctor's upgrade status](upgrading.md#how-to-read-doctors-upgrade-status)).
+
 A session that herdr no longer lists, with no connection open for it, carries
 `ended` with the pane it last ran in, and a later hello clears it. A session the
 daemon followed to another pane gains `paneFollowed`, with the pane it left, the pane

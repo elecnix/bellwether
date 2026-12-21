@@ -45,7 +45,8 @@ import { RELAY_DEPTH_FORWARD, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/
 import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
-import { learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer } from '../core/restart.ts';
+import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
+import { checkChannelChange } from '../core/channels.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
@@ -56,6 +57,7 @@ import { listRelayRecords, readRelayParentList, readRelayRecord, removeRelayPare
 import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } from '../core/pane-claims.ts';
 import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
 import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
+import { judgeClaim, needsPaneRead, reclaimStranded, recordOfChild, refusalNotice, type ClaimVerdict } from '../core/child-identity.ts';
 import { nextStart } from '../core/next-start.ts';
 import { clearDrain, readDrain, writeDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -827,6 +829,49 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     log(`child ${childId} offers parent_report again`);
   };
   /** The live child on this machine that runs in a pane, for a connection that names no child id. */
+  /**
+   * The hellos whose claim on a child id this daemon refused, by connection,
+   * and the adapter process whose claim on each child id it last accepted
+   * (issues #849 and #877). `src/core/child-identity.ts` gives the rule.
+   */
+  const refusedClaims = new Map<net.Socket, Extract<ClaimVerdict, { holds: false }>>();
+  const claimInstances = new Map<string, string>();
+
+  /** The harness session herdr reports in a pane: a session, null for none, undefined when herdr can't be read. */
+  const sessionInPane = async (hello: ParentHello, paneId: string): Promise<string | null | undefined> => {
+    try {
+      const client = options.herdr ? options.herdr() : new HerdrClient({ socketPath: ownPaneHerdr(hello) });
+      const result = await client.request('agent.get', { target: paneId });
+      const agent = typeof result === 'object' && result !== null && 'agent' in result ? (result as { agent: unknown }).agent : result;
+      return parsePane(agent)?.agentSessionId ?? null;
+    } catch (error) {
+      if (error instanceof HerdrApiError && (error.code === 'agent_not_found' || error.code === 'pane_not_found')) return null;
+      log(`could not read the session herdr reports in pane ${paneId}, to judge a hello that claims a child: ${(error as Error).message}`);
+      return undefined;
+    }
+  };
+
+  /** The refusal of a hello's claim on a child id, or undefined when the claim holds. */
+  const refusedClaim = async (socket: net.Socket, hello: ParentHello): Promise<Extract<ClaimVerdict, { holds: false }> | undefined> => {
+    const childId = hello.childId;
+    if (!childId) return undefined;
+    const recorded = localParentOf(childId)?.child.session?.value ?? readRelayRecord(childId)?.session;
+    const holders = [...attached.entries()]
+      .filter(([other, entry]) => other !== socket && !refusedClaims.has(other) && entry.parent.childId === childId)
+      .map(([, entry]) => ({ session: entry.parent.session, ...(entry.parent.instance ? { instance: entry.parent.instance } : {}) }));
+    const lastInstance = claimInstances.get(childId);
+    const facts = { childId, session: hello.session, ...(hello.paneId ? { paneId: hello.paneId } : {}), ...(hello.instance ? { instance: hello.instance } : {}), ...(recorded ? { recorded } : {}), ...(lastInstance ? { lastInstance } : {}), holders };
+    const inPane = needsPaneRead(facts) && hello.paneId ? await sessionInPane(hello, hello.paneId) : undefined;
+    const verdict = judgeClaim({ ...facts, inPane });
+    return verdict.holds ? undefined : verdict;
+  };
+
+  /** A refused session's identity: its own session, with neither the child id nor the pane its environment inherited. */
+  const withoutClaim = (hello: ParentHello): ParentHello => {
+    const { childId: _childId, paneId: _paneId, workspaceId: _workspaceId, reportsTo: _reportsTo, ...rest } = hello;
+    return rest;
+  };
+
   const childAtPane = (paneId: string | undefined, session: string | undefined): string | undefined => {
     if (!paneId) return undefined;
     for (const record of listParents()) {
@@ -1373,6 +1418,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     // A closing socket is no longer writable, so the leaving connection's own tool list says whether it offered the tool.
     const offered = leaving !== undefined && leavingChild !== undefined && sessionTools(leaving.parent).some((tool) => tool.name === 'parent_report');
     const wasAttached = attached.delete(socket);
+    refusedClaims.delete(socket);
     if (leavingChild && offered && !offersReport(leavingChild)) {
       refusedHellos.set(leavingChild, `its last connection to this machine's daemon that offered parent_report closed at ${new Date(now()).toISOString()}, and none came back within ${Math.round(muteGraceMs / 1000)} s`);
       judgeMuteLater(leavingChild);
@@ -2092,6 +2138,41 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * agent_restart with no target, from a child whose record belongs to a
+   * parent on another machine (issue #880). This daemon holds only the relay
+   * record, so the request waits in the relay outbox for the daemon that holds
+   * the record, which answers it. A child this daemon holds a parent record
+   * for, or a call that names a target, restarts through its own session's tool.
+   */
+  const relayRestart = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
+    if (restartNamed(args).target) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.retiredAt) return undefined;
+    // The same checks the tool makes, so a bad argument is refused before anything is kept.
+    const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
+    const chosen = args['nudge'] !== undefined || args['nudge_text'] !== undefined;
+    const nudge = checkNudge(args['nudge'], args['nudge_text']);
+    if (args['reads'] !== undefined) throw new RestartRefused('reads changes what a child reads, which a child on another machine cannot ask for itself: ask its parent to run agent_restart with reads. Nothing was restarted.');
+    const field = (name: string): string | undefined => (typeof args[name] === 'string' && (args[name] as string).trim() ? (args[name] as string).trim() : undefined);
+    const via = field('via');
+    const model = field('model');
+    const keyFile = field('key_file');
+    const provider = field('provider');
+    const ask: SelfRestartAsk = {
+      ...(via ? { via } : {}),
+      ...(model ? { model } : {}),
+      ...(keyFile ? { keyFile } : {}),
+      ...(provider ? { provider } : {}),
+      ...(channels?.add ? { addChannels: channels.add } : {}),
+      ...(channels?.remove ? { removeChannels: channels.remove } : {}),
+      ...(chosen ? { nudge } : {}),
+    };
+    return outbox.restart(record, ask);
+  };
+
+  /**
    * peer_send from a freed child on this machine to a former parent on
    * another (issue #262). This machine never dials that one, so the message
    * waits in the relay outbox under the parent's registry id, as a report
@@ -2145,7 +2226,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     const record = readRelayRecord(childId);
     if (!record || record.adopted || record.retiredAt) return undefined;
-    const session = listParents().find((entry) => entry.childId === childId);
+    const session = recordOfChild(childId);
     const levels = typeof args['levels'] === 'number' ? args['levels'] : Number.NaN;
     const asked = farDepthRequest(session, levels, typeof args['reason'] === 'string' ? args['reason'] : '');
     if ('answer' in asked) return asked.answer;
@@ -2273,6 +2354,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * A restart request that crossed from the machine a child runs on (issue
+   * #880). It goes on the child's record here, and the parent's connected
+   * service waits for the child's turn to end on that machine and restarts it
+   * there. With no service of that parent connected, the next one that starts
+   * arms it. A refusal writes nothing and goes back as the answer.
+   */
+  const acceptRestart = async (host: string, parentId: string, childId: string, request: SelfRestartAsk, receipt: string): Promise<{ answer: string }> => {
+    try {
+      const answer = await acceptRestartFromAfar(parentId, childId, request, receipt, { log });
+      log(`restart of child ${childId} requested from machine ${host} for parent ${parentId}`);
+      services.get(parentId)?.restart?.(childId);
+      return { answer };
+    } catch (error) {
+      log(`restart of child ${childId} from machine ${host} refused: ${(error as Error).message}`);
+      return { answer: (error as Error).message };
+    }
+  };
+
+  /**
    * A retirement request that crossed from the machine a child runs on. The
    * request settles on the child's record here, and a child that has already
    * exited is cleaned up at once by its parent's service, or by the next
@@ -2383,6 +2483,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (report.retire) return acceptRetire(place, route.parent.id, route.child.id, report.retire.reason, report.retire.worktree, report.retire.children);
     // Not a report: the child asks from that machine to be teleported.
     if (report.teleport) return acceptTeleport(place, route.parent.id, route.child.id, report.teleport);
+    // Not a report: the child asks from that machine to be restarted.
+    if (report.restart) return acceptRestart(place, route.parent.id, route.child.id, report.restart, report.receipt);
     if (report.retireAnswer) {
       // Not a report: the answer of a far retirement this daemon asked for there, kept after a lost connection (issue #242).
       log(learnRelayRetire(route.parent.id, route.child.id, place, report.retireAnswer.requestId, report.retireAnswer.answer, log));
@@ -3381,6 +3483,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           socket.end();
           return;
         }
+        // A process a child started from its own shell inherits the child's id and pane, and says hello as that child (issues #849 and #877).
+        const refusal = await refusedClaim(socket, request.parent);
+        if (refusal) {
+          refusedClaims.set(socket, refusal);
+          request.parent = withoutClaim(request.parent);
+          log(`hello: refused a claim on a child id: ${refusal.reason}`);
+        } else if (request.parent.childId && request.parent.instance) claimInstances.set(request.parent.childId, request.parent.instance);
         session = serviceFor(request.parent);
         // The pane a session says hello from is where it runs now, even after a resume by hand (issue #187).
         // A session herdr moved keeps the old pane in its environment, so a hello that names the pane the
@@ -3395,7 +3504,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           Object.assign(parentRecord, ownPaneFields(hello));
           delete parentRecord.paneEnd;
           delete parentRecord.disconnectedAt;
+          // A record an older daemon wrote for a refused session may claim the child and its pane.
+          if (refusal) {
+            delete parentRecord.childId;
+            delete parentRecord.paneId;
+            delete parentRecord.workspaceId;
+          }
         });
+        // The session that holds a child id takes the peer messages a stale claimant's spool kept unread, and the stale claimant loses the id (issue #877).
+        if (hello.childId) {
+          const reclaimed = reclaimStranded(hello.childId, session.parentId);
+          if (reclaimed.from.length) log(`hello: child ${hello.childId} is session ${session.parentId}: took child id ${hello.childId} off ${reclaimed.from.join(', ')}, and moved ${reclaimed.moved} unread peer message(s) from their spools`);
+        }
         // Every channel the session's command line loaded, which its own
         // restarts rebuild, so no channel is lost (issue #517).
         if (hello.channels) {
@@ -3443,6 +3563,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // sits on its own record all the same, so that hello tells it too: without
         // it, the failure line doctor prints for the session never clears.
         if (request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
+        // A refused session hears once why it is not the child its environment names.
+        if (refusal && request.parent.accepts?.includes('message') && socket.writable) {
+          socket.write(formatReply({ type: 'message', message: { id: `ci_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text: refusalNotice(refusal), at: new Date().toISOString() } }));
+        }
         // A hello from another herdr session while this session's children live elsewhere here: said once, at this hello (issue #504).
         const split = request.parent.accepts?.includes('message') ? splitNotice(readParent(session.parentId) ?? { children: [] }, ownPaneHerdr(hello)) : undefined;
         if (split && socket.writable) {
@@ -3526,7 +3650,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
           const hello = attached.get(socket)?.parent;
-          const caller = effectiveCaller(request.caller ?? {}, hello);
+          // A refused claim's calls carry the inherited child id and pane too, and the daemon drops both (issue #877).
+          const claimed = request.caller ?? {};
+          const own = refusedClaims.has(socket) ? (({ childId: _childId, paneId: _paneId, ...rest }) => rest)(claimed) : claimed;
+          const caller = effectiveCaller(own, hello);
           // An adapter older than agent_patch still calls the three names it
           // replaced, and keeps their old meaning for as long as this daemon
           // serves that adapter (issue #593). A newer adapter's call to one is refused by name.
@@ -3537,7 +3664,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             reply({ type: 'result', id: request.id, text });
             return;
           }
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

@@ -14,7 +14,7 @@
 // transcript go over the same connection.
 import { parseHandles, type HandleAsk } from '../core/handle-ask.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
-import { RELAY_DEPTH_FORWARD, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import { RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
 import { toolPath } from '../core/tool-path.ts';
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -616,9 +616,22 @@ export class RelayLinks {
     // field, so this refuses it by name. A restart that asks for none goes on,
     // as it always did, and that machine carries what it can (issue #561).
     const feature = channelAsk(ask.child) ? 'relay-restart.channel-change' : undefined;
-    const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...ask, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs, feature);
+    // A daemon there that predates the bare model would start the child without it: the field stays off the request,
+    // the record keeps the model, and the answer says the restart ran without it (issue #883).
+    const sent: RelayRestartAsk = { ...ask, child: { ...ask.child } };
+    let omittedModel: string | undefined;
+    // Only a restart that replays the recorded model needs the field: one that names another model, or moves the child
+    // onto a route, replaces it, and the parent's record takes what the restart named (issue #883).
+    const replaysModel = sent.child.bareModel !== undefined && sent.child.route === undefined && sent.child.change?.model === undefined && (sent.child.change?.via === undefined || sent.child.change.via.trim() === 'none');
+    const text = await this.ask(host, 'relay-restart', (id) => ({ type: 'relay-restart', id, ...sent, ...(herdrSession ? { herdrSession } : {}) }), timeoutMs, feature, (farFeatures) => {
+      if (sent.child.bareModel !== undefined && (farFeatures === undefined || !farFeatures.includes('relay-restart.bareModel'))) {
+        // A field that daemon cannot read stays off the request; only a replay of the model is reported as left out.
+        if (replaysModel) omittedModel = sent.child.bareModel;
+        delete sent.child.bareModel;
+      }
+    });
     const answer = JSON.parse(text) as Partial<RelayRestartAnswer>;
-    if (answer.restarted === true && typeof answer.record?.paneId === 'string' && answer.record.paneId && answer.outcome) return answer as RelayRestartAnswer;
+    if (answer.restarted === true && typeof answer.record?.paneId === 'string' && answer.record.paneId && answer.outcome) return { ...answer, ...(omittedModel ? { omittedModel } : {}) } as RelayRestartAnswer;
     if (answer.restarted === false && typeof answer.reason === 'string' && answer.reason) return answer as RelayRestartAnswer;
     throw new Error(`machine ${host} answered the restart without a new pane or a reason`);
   }
@@ -829,7 +842,7 @@ export class RelayLinks {
   }
 
   /** Send one request over a machine's connection, opening it for the call when no child holds it open, and wait for its result. */
-  private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string): Promise<string> {
+  private async ask(host: string, type: PendingRead['type'], build: (id: string) => DaemonRequest, timeoutMs = this.readTimeoutMs, feature?: string, beforeBuild?: (farFeatures: string[] | undefined) => void): Promise<string> {
     // The machine is named before its connection is asked for, so a record's spelling and herdr's own reach the same link (issue #396).
     const key = await this.learn(host);
     const known = this.links.get(key);
@@ -843,6 +856,7 @@ export class RelayLinks {
       // A field this build sends that the daemon there does not serve: refused
       // here, by name, before the request goes out (issue #561).
       if (feature && link.state.farFeatures && !link.state.farFeatures.includes(feature)) throw new FarPredates(predates(link.state, feature));
+      beforeBuild?.(link.state.farFeatures);
       const id = `r${++this.sequence}`;
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -1165,7 +1179,7 @@ export class RelayLinks {
       const record = readParent(parentId);
       return record !== undefined && record.releasedAt === undefined;
     });
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS, RELAY_DEPTH_FORWARD] }));
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS, RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART] }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
     if (drain) link.drainedFor = [...link.parentIds];

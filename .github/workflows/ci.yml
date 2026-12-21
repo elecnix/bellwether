@@ -93,3 +93,10 @@ jobs:
       # added later cannot fall outside the lint.
       - name: check that vale read every page
         run: npm run check:prose-coverage
+      # The unit tier runs in the test job, which has no Vale, so this file
+      # skips there. Run it here where Vale is installed, and make a missing
+      # Vale fail the step rather than skip every case (issue #825).
+      - name: duplicate-content rule tests
+        env:
+          BELLWETHER_REQUIRE_VALE: 1
+        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=2 --import ./test/fixtures/isolation.ts --disable-warning=ExperimentalWarning test/unit/content-duplication.test.ts

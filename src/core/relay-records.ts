@@ -8,7 +8,7 @@
 import crypto from 'node:crypto';
 import { relayOutboxPath } from './paths.ts';
 import { store } from './store/index.ts';
-import type { RelayRestartAnswer } from './restart.ts';
+import type { RelayRestartAnswer, SelfRestartAsk } from './restart.ts';
 import type { RelayRetireAnswer } from './retire.ts';
 import type { SecretDelivery } from './secrets.ts';
 import type { FarDepthRequest, RelayVerdict, ReportStatus, ReportVia } from './types.ts';
@@ -75,6 +75,12 @@ export interface RelayRecord {
    * daemon takes the request, and `bellwether doctor` here shows it until then.
    */
   readonly teleportRequest?: { at: string; receipt: string; machine?: string; refused?: string };
+  /**
+   * A restart the child asked for here, which waits in the relay outbox for
+   * the parent's daemon that holds its record (issue #880). It goes once that
+   * daemon takes the request, and `bellwether doctor` here shows it until then.
+   */
+  readonly restartRequest?: { at: string; receipt: string; refused?: string };
   /**
    * Each depth grant the parent's daemon sent for this child (issue #610), by
    * its request id, so a grant that arrives twice is written once. The
@@ -191,6 +197,8 @@ export interface ForwardEntry {
   retire?: { reason?: string; worktree?: string; children?: { kind: 'freed' | 'adopted'; to?: string; toName?: string; ids: readonly string[] } };
   /** Set on an entry that asks the parent's daemon to teleport the child once its turn ends (issue #226). */
   teleport?: { machine?: string; cwd?: string; reason?: string };
+  /** Set on an entry that asks the parent's daemon to restart the child once its turn ends, under the same child id (issue #880). */
+  restart?: SelfRestartAsk;
   /**
    * Set on an entry that asks the parent's daemon to free the child, at the
    * child's own request. It carries no report. A daemon that serves protocol 4
@@ -382,6 +390,22 @@ export function teleportWaitLines(records: RelayRecord[] = listRelayRecords()): 
     const whereTo = wait.machine ? ` to machine ${wait.machine}` : '';
     if (wait.refused) lines.push(`fail  teleport: ${who} asked at ${wait.at} to be teleported${whereTo}, and the daemon of parent ${record.parentId}, which holds its record, refused the request: ${wait.refused}. It stays in ${relayOutboxPath(wait.receipt)} and does not go again.`);
     else lines.push(`warn  teleport: ${who} asked at ${wait.at} to be teleported${whereTo}. This machine does not hold its record: the daemon of parent ${record.parentId} on another machine does, and has not taken the request yet. It waits in ${relayOutboxPath(wait.receipt)} until that daemon connects here.`);
+  }
+  return lines;
+}
+
+/**
+ * The `bellwether doctor` lines for each restart a child on this machine asked
+ * its parent's daemon for, which it has not taken or has refused (issue #880).
+ */
+export function restartSelfWaitLines(records: RelayRecord[] = listRelayRecords()): string[] {
+  const lines: string[] = [];
+  for (const record of records) {
+    const wait = record.restartRequest;
+    if (!wait) continue;
+    const who = `${record.name} (child ${record.childId})`;
+    if (wait.refused) lines.push(`fail  restart: ${who} asked at ${wait.at} to be restarted, and the daemon of parent ${record.parentId}, which holds its record, refused the request: ${wait.refused}. It stays in ${relayOutboxPath(wait.receipt)} and does not go again.`);
+    else lines.push(`warn  restart: ${who} asked at ${wait.at} to be restarted. This machine does not hold its record: the daemon of parent ${record.parentId} on another machine does, and has not taken the request yet. It waits in ${relayOutboxPath(wait.receipt)} until that daemon connects here.`);
   }
   return lines;
 }

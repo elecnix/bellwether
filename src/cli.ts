@@ -40,7 +40,7 @@ import { goneSessionLines, herdrView } from './core/pane-fate.ts';
 import { PROMPT_NOTICE, isReportStatus } from './core/report.ts';
 import { HOOK_COMMAND, dialogFromHook } from './core/claude-hooks.ts';
 import { farChildFiles, hostName } from './core/spawn.ts';
-import { freeWaitLines, listForwards, retireWaitLines, teleportWaitLines } from './core/relay-records.ts';
+import { freeWaitLines, listForwards, restartSelfWaitLines, retireWaitLines, teleportWaitLines } from './core/relay-records.ts';
 import { relayChildPath, relayOutboxDir } from './core/paths.ts';
 import { writeBrief, writeBriefIn } from './core/brief.ts';
 import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
@@ -1901,10 +1901,13 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
   // Each freeing a child here asked for, at its own request, which that daemon has not taken or has refused (issue #262).
   const freeings = freeWaitLines();
   for (const line of freeings) console.log(`  ${line}`);
+  // Each restart a child here asked for, which that daemon has not taken or has refused (issue #880).
+  const restarts = restartSelfWaitLines();
+  for (const line of restarts) console.log(`  ${line}`);
   // Each relay record that holds a report this machine never handed over, with its age (issue #428).
   const withheld = relayForwardLines();
   for (const line of withheld) console.log(`  ${line}`);
-  return failures + [...retirements, ...teleports, ...freeings, ...withheld].filter((line) => line.startsWith('fail')).length;
+  return failures + [...retirements, ...teleports, ...freeings, ...restarts, ...withheld].filter((line) => line.startsWith('fail')).length;
 }
 
 /**

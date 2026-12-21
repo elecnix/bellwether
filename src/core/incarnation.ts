@@ -154,6 +154,8 @@ export const LIFETIMES = {
   restartFailed: 'end',
   restartWait: 'child',
   restartStalled: 'child',
+  // The receipt a far child's restart request keeps, so a second delivery is taken once (issue #880).
+  restartReceipt: 'child',
   moving: 'child',
   crossingFailed: 'end',
   teleportRequest: 'child',

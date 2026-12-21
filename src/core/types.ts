@@ -846,6 +846,13 @@ export interface ChildRecord {
   /** Why the last self-restart gave up without acting, until the next request (issue #188). */
   readonly restartStalled?: RestartStall;
   /**
+   * The receipt of the last restart a child on another machine asked its
+   * parent's daemon for (issue #880), kept after the request ends so a second
+   * delivery of the same request is taken once. Written only by
+   * `src/core/requests.ts`.
+   */
+  readonly restartReceipt?: string;
+  /**
    * Set while agent_move carries the child to another machine. The watcher
    * ignores the close of the child's old pane while it is set, so the parent
    * hears no exit for a child that is only changing machines. A time rather
@@ -1419,6 +1426,13 @@ export interface ParentRecord {
   readonly restartWait?: RestartWait;
   /** Why the last self-restart gave up without acting, until the next request (issue #188). */
   readonly restartStalled?: RestartStall;
+  /**
+   * The receipt of the last restart a child on another machine asked its
+   * parent's daemon for (issue #880), kept after the request ends so a second
+   * delivery of the same request is taken once. Written only by
+   * `src/core/requests.ts`.
+   */
+  readonly restartReceipt?: string;
   /**
    * How a restart of this session changes how it starts: a route, `none` for a
    * bare start, or a model. A self-restart records it before its turn ends, so

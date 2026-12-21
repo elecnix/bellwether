@@ -9,7 +9,7 @@ import type { CallerIdentity, ChildRoute, CrossList, FarDepthRequest, Harness, O
 import type { AncestryAnswer } from '../core/ancestry.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { SessionReach } from '../core/adopted-session.ts';
-import type { RelayRestartAnswer, RelayRestartChild } from '../core/restart.ts';
+import type { RelayRestartAnswer, RelayRestartChild, SelfRestartAsk } from '../core/restart.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import type { Topology, TopologyEvent } from '../core/topology.ts';
@@ -61,6 +61,12 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 //    names `teleport` (issue #226). The parent's daemon writes the request on
 //    the child's record and answers it in the relay-ack; one that predates the
 //    field takes it as a needs-input report.
+//    Later still, without a bump: a child on another machine asks to restart
+//    itself, and its request travels the same way as a relay report that names
+//    `restart` (issue #880). The request goes only to a parent's daemon whose
+//    relay-subscribe lists `relay-report.restart`: one that predates the field
+//    takes it as a needs-input report, so the child's machine refuses by name
+//    instead of sending it.
 //    Later still, without a bump: a parent's daemon asks the daemon on a
 //    child's far machine to retire a worktree there (relay-retire, issue
 //    #242), and that daemon keeps its answer in the relay outbox as a relay
@@ -885,7 +891,12 @@ export interface RelayKnowledgeResumeRequest {
  * says herdr failed after the gate, so the text may have reached the pane.
  */
 export type RelayMessageAnswer =
-  | { delivered: true; via: string; unanswered?: string; typed?: true; reason?: string }
+  /**
+   * `waits` says why a message the daemon spooled reaches no running session
+   * yet, such as a session that left (issue #877). Added without a protocol
+   * bump: a daemon that predates it leaves it out, and its sender says Sent.
+   */
+  | { delivered: true; via: string; unanswered?: string; typed?: true; reason?: string; waits?: string }
   | { delivered: false; reason: string; unheld?: true; held?: true; paneRefused?: true; typedInDoubt?: true };
 
 /** The text of a relay-adopt result: the child id the claim stands under, and whether this parent already held it. */
@@ -1769,6 +1780,13 @@ export interface RelayReport {
    */
   teleport?: { machine?: string; cwd?: string; reason?: string };
   /**
+   * Set on an entry that asks the parent's daemon to restart the child, which
+   * runs on the machine the entry comes from, once its turn ends (issue #880).
+   * Its status and text read as a request for input, for a parent's daemon
+   * that predates the field.
+   */
+  restart?: SelfRestartAsk;
+  /**
    * Set on an entry that carries no report but the answer of a relay-retire,
    * kept until the parent's daemon takes it (issue #242).
    */
@@ -1829,7 +1847,7 @@ export interface RelayReport {
  * receipt and the two ids is optional, because an older entry may carry only
  * the fields of its release.
  */
-function parseRelayReport(value: unknown): RelayReport | undefined {
+export function parseRelayReport(value: unknown): RelayReport | undefined {
   if (!isRecord(value)) return undefined;
   const receipt = text(value['receipt']);
   const childId = text(value['childId']);
@@ -1852,10 +1870,33 @@ function parseRelayReport(value: unknown): RelayReport | undefined {
     ...(isRecord(value['restartAnswer']) ? { restartAnswer: value['restartAnswer'] as RelayReport['restartAnswer'] } : {}),
     ...(isRecord(value['retire']) ? { retire: value['retire'] as RelayReport['retire'] } : {}),
     ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
+    ...(selfRestartOf(value['restart']) ? { restart: selfRestartOf(value['restart']) as SelfRestartAsk } : {}),
     ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
     ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
     ...(isRecord(value['verdict']) ? { verdict: value['verdict'] as unknown as RelayReport['verdict'] } : {}),
     ...(depthRequestOf(value['depthRequest']) ? { depthRequest: depthRequestOf(value['depthRequest']) } : {}),
+  };
+}
+
+/** A far child's restart request inside a relay report, with only the fields the tool takes (issue #880). */
+function selfRestartOf(value: unknown): SelfRestartAsk | undefined {
+  if (!isRecord(value)) return undefined;
+  const list = (raw: unknown): string[] | undefined => (Array.isArray(raw) && raw.length > 0 && raw.every((entry) => typeof entry === 'string' && entry.trim().length > 0) ? (raw as string[]) : undefined);
+  const via = text(value['via']);
+  const model = text(value['model']);
+  const keyFile = text(value['keyFile']);
+  const provider = text(value['provider']);
+  const addChannels = list(value['addChannels']);
+  const removeChannels = list(value['removeChannels']);
+  const nudge = typeof value['nudge'] === 'string' && value['nudge'].trim() ? value['nudge'] : value['nudge'] === false ? false : undefined;
+  return {
+    ...(via ? { via } : {}),
+    ...(model ? { model } : {}),
+    ...(keyFile ? { keyFile } : {}),
+    ...(provider ? { provider } : {}),
+    ...(addChannels ? { addChannels } : {}),
+    ...(removeChannels ? { removeChannels } : {}),
+    ...(nudge !== undefined ? { nudge } : {}),
   };
 }
 
@@ -2275,7 +2316,8 @@ export function parseRequest(line: string): DaemonRequest {
       const channelChange = parseChannelChange(child['channelChange']);
       const reported = stringList(child['reported']);
       const childMachine = text(child['machine']);
-      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...(channelChange ? { channelChange } : {}), ...(reported ? { reported } : {}), ...(childMachine ? { machine: childMachine } : {}), ...channelsAsked };
+      const bareModel = text(child['bareModel']);
+      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(bareModel ? { bareModel } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...(channelChange ? { channelChange } : {}), ...(reported ? { reported } : {}), ...(childMachine ? { machine: childMachine } : {}), ...channelsAsked };
       const herdrSession = text(value['herdrSession']);
       const waitTimeoutMs = typeof value['waitTimeoutMs'] === 'number' && value['waitTimeoutMs'] > 0 ? { waitTimeoutMs: value['waitTimeoutMs'] } : {};
       const requestId = text(value['requestId']);

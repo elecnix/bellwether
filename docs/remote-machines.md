@@ -175,6 +175,10 @@ An `agent_restart` of a child on another machine travels over the relay connecti
 
 That daemon replies with the new pane, which the parent's record takes. Everything else in the record stays as it was, so the child's history, receipts and messages carry on.
 
+The parent's daemon sends the bare model of the child's last launch with the request. The restart then starts the child on it as a local restart does, and the parent's record keeps it. When a restart names another model, the child starts on the one named. A restart that moves the child onto a route starts on the route and drops the bare model.
+
+A daemon there that predates `relay-restart.bareModel` (Bellwether 0.1.44) restarts the child without the recorded model. The parent's record keeps the model for the next restart, and the reply says the restart ran without it.
+
 The parent's record keeps naming the old pane, marked as closing, for as long as it asks. The parent's watcher then reads the close on that machine as part of the restart, not as the child exiting. If the daemon there refuses, the mark goes, and nothing changes on either machine.
 
 A connection can end after the request went out and before the answer came back. By then the daemon on that machine may have restarted the child, so the parent doesn't claim an outcome. Bellwether replies that the outcome is unknown. `restartInDoubt` sits on the record, `restart.log` records `outcome: unknown`, and `bellwether doctor` prints a `warn` line. Bellwether turns away a second restart while the record is in doubt, since a second start could run the session twice on the far machine.
@@ -196,6 +200,20 @@ Each case below refuses a restart, and the refusal gives the reason that applied
 - the machine is unreachable; the refusal reports the state of the connection
 
 A failure can come late, after the old pane there has closed and before the session starts again. Bellwether marks the child as gone on the parent's record in that case, as it does when a restart fails on the parent's own machine.
+
+## Restarting itself from there
+
+A child on another machine that calls `agent_restart` with no target sends the call to the daemon on its own machine, which keeps only its relay record. As with a retirement, the request waits in that machine's relay outbox, under the `restart` field of a relay report ([#880](https://github.com/elecnix/bellwether/issues/880)). Over its open connection, the parent's daemon collects the entry and writes the request on the child's record. The parent's service then starts the wait. That request contains what a self-restart on the parent's machine contains: `nudge` or `nudge_text`, `via`, `model`, `key_file`, `add_channels` and `remove_channels`.
+
+Before anything closes, the child hears back. Its answer starts with `Not this machine's child` and the parent's id, then gives one of three outcomes:
+
+- Taken: the answer adds the reply from the parent's daemon, which states the request and says that the child keeps its pane when its harness can leave it cleanly. Once herdr on the child's machine reports the turn over, the parent's daemon sends the `relay-restart` that a parent's own `agent_restart` sends. The child comes back under the same child id, in the same pane when its harness can leave it cleanly, and reads its nudge once.
+- Waiting, when no connection from the parent's daemon is open: the child keeps running where it is. On disk, the request stays under `restartRequest` on the child's relay record, and `bellwether doctor` on that machine prints a `warn` line until the parent's daemon collects it.
+- An older Bellwether on the parent's machine predates the request. When that daemon is the one that serves the parent, the child's machine never sends it: the call itself fails by name, with Bellwether 0.1.44 given as the release to install. Should such a daemon subscribe while a request waits, the child's machine sets the entry aside as refused, and doctor prints the refusal.
+
+When the request cannot run, the parent's daemon sends the child's session a message, never typed into its pane. That covers a wait that runs out, a route or channel change that the child's machine refuses when the act runs, and a relay that dropped before the act. With the cause, the record keeps `restartStalled`. A second call gets the wait text while one waits.
+
+A second delivery of the same request leaves the record as it is. Because the parent's record keeps the receipt it took, a lost acknowledgement and a relay outbox that sent the entry again restart nothing. When the parent's daemon stops during the wait, the next service of the parent's session arms the request again. A wait that never saw the turn end gives up without closing anything.
 
 ## Retiring a child there
 

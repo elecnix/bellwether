@@ -398,7 +398,7 @@ Issue #244 fixed three defects in the code, and the model reflects each fix:
 
 Issue #256 changed how a parent keeps a resumed adopted child. A record's `adopted` field now stands for `heldByAdoption` in `src/core/acquisition.ts`, and a new `byAdoption` field keeps the record's `origin`.
 
-`ResumeStart` clears `adopted`, so `WatcherLearn` takes a `/clear` under the same id. relay-register writes the child's relay record whole, so the far parent's adopted claim under that id gives way to the started child's record. `Earlier` reads `byAdoption`, as `resumableAdoption` reads `origin`, and an adoption that takes the session up again sets `adopted`. The replays are in `test/integration/spawn-resume.test.ts` and `test/integration/retire.test.ts`.
+`ResumeStart` clears `adopted`, so `WatcherLearn` takes a `/clear` under the same id. relay-register writes the child's relay record whole, so the far parent's adopted claim under that id gives way to the started child's record. `Earlier` read `byAdoption` then, and a later section below widens it to any child of the parent on that session. An adoption that takes the session up again sets `adopted`. The replays are in `test/integration/spawn-resume.test.ts` and `test/integration/retire.test.ts`.
 
 A resumed adopted child can now take new sessions, so the ghosts take far more values. The settled configurations of the invariants that don't read a ghost declare `VIEW NoGhosts`, which leaves the ghosts out of a state's identity. The ghosts never steer the system, so the view checks the same behaviours. Without it, `ClaimsSettled-RouteToWatcher.cfg` passed a 10G ceiling.
 

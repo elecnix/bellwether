@@ -55,7 +55,7 @@
 // or done, with a bounded timeout, and refuses when the wait runs out.
 import { holderOf, NotASession, requireSession, sessionOf as holderSessionOf, type SessionHolder } from './holder.ts';
 import { reachedModel } from './delivery.ts';
-import { acquired, heldByAdoption, refusal, requireAuthority } from './authority.ts';
+import { AuthorityConflict, acquired, heldByAdoption, refusal, requireAuthority } from './authority.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -71,8 +71,10 @@ import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } f
 import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
+import { claimantOf, decideClaim } from './pane-claims.ts';
+import { joinDuplicate } from './duplicates.ts';
 import { sameSession } from './pane-fate.ts';
-import { readRelayRecord } from './relay-records.ts';
+import { readRelayRecord, removeRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
 import { emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
 import { holdsSession, resumeArgs, sessionOf, type HarnessSession } from './resume.ts';
@@ -724,7 +726,20 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     if (live && live.paneId !== child.paneId) {
       const from = child.paneId;
       const id = child.id;
-      updateChild(parentId, id, (entry) => paneOpened(entry, { paneId: live.paneId, tabId: live.tabId }, false));
+      const duplicate = duplicateAt(parentId, child, live.paneId, session);
+      const follow = (): void => void updateChild(parentId, id, (entry) => paneOpened(entry, { paneId: live.paneId, tabId: live.tabId }, false));
+      if (!duplicate) follow();
+      else {
+        const kept = child;
+        // The other record's lock comes before the move, so a busy one leaves both records as they were.
+        await withChildLock(duplicate.id, `${duplicate.name} (child ${duplicate.id})`, `restart of ${kept.name}, which runs the same session`, async () => {
+          follow();
+          const refused = joinDuplicate(parentId, id, duplicate.id, hooks.log);
+          if (!refused) return void hooks.reset?.(duplicate.id);
+          updateChild(parentId, id, (entry) => paneOpened(entry, { paneId: from, tabId: kept.tabId }));
+          throw new RestartRefused(`${kept.name} (child ${id}) and child ${duplicate.id} are two records of this parent for one session in pane ${live.paneId}, and Bellwether cannot join them yet: ${refused}. Nothing was closed.`);
+        }, undefined, undefined, { action: 'changed' });
+      }
       child = readParent(parentId)?.children.find((entry) => entry.id === id) ?? child;
       hooks.log?.(`restart: ${child.name} runs in pane ${live.paneId}, and its record named pane ${from}, so the restart reads the pane herdr reports`);
     }
@@ -785,6 +800,32 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     startFiles: (entry, model) => childStartFiles(parent, entry, undefined, undefined, hooks.piExtension, model, routeSettings(launch.config, launch.route, entry.kind)),
   };
   return restartInPlace(client, store, child, session, launch, hooks, decided);
+}
+
+/**
+ * This parent's other record for the session in the pane a restart is about to
+ * take up, which the restart joins into the child it restarts. Any other holder
+ * of that pane refuses the restart, before the record names a pane that would
+ * then have two holders.
+ */
+function duplicateAt(parentId: string, child: ChildRecord, paneId: string, session: HarnessSession): ChildRecord | undefined {
+  const refuse = (why: string): RestartRefused => new RestartRefused(`${child.name} (child ${child.id}) was not restarted, and nothing was closed: herdr runs its session in pane ${paneId}, and ${why.replace(/\.$/, '')}.`);
+  let holder: ReturnType<typeof claimantOf>;
+  try {
+    holder = claimantOf(paneId);
+  } catch (error) {
+    if (error instanceof AuthorityConflict) throw refuse(error.message);
+    throw error;
+  }
+  const decision = decideClaim({ parentId, paneId, session: session.value }, holder);
+  if (decision.kind === 'refuse') throw refuse(decision.reason);
+  // A claim whose session left the pane goes, as an adoption removes one, so a session that returns there answers to one parent.
+  if (decision.kind === 'take' && holder?.where === 'away') removeRelayRecord(holder.record.childId);
+  if (decision.kind === 'take' || decision.childId === child.id) return undefined;
+  const other = readParent(parentId)?.children.find((entry) => entry.id === decision.childId);
+  if (!other) return undefined;
+  if (!sameSession(other.session?.value, session.value)) throw refuse(`this parent's record of ${other.name} (child ${other.id}) names that pane for session ${other.session?.value ?? 'none'}`);
+  return other;
 }
 
 /**

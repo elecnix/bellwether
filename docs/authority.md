@@ -113,6 +113,16 @@ A pane on one machine can have holders from these places. Parents on that machin
 - A claim yields to a started child whose adapter now holds a live connection from the pane ([#244](https://github.com/elecnix/bellwether/issues/244)).
 - Any other pair of holders is a conflict. `agent_adopt` refuses, a remote adoption refuses, and a session that says hello from that pane doesn't get a parent. Each refusal lists both holders.
 
+One parent can't hold a session in a pane twice. An adoption of a session this parent already has as a child brings that child back under its id, whether Bellwether spawned, resumed or adopted it. A restart that follows a session to another pane first asks who holds that pane. When another parent holds it, or this parent holds it for another session, the restart refuses and closes nothing.
+
+Before 0.1.46, both paths could leave a parent with two records for one session in one pane, and doctor failed the pair. The daemon joins such a pair when it starts:
+
+- The record whose id the last launch gave the harness stays. With no launch on either, the older record stays.
+- It takes the other record's messages, briefs, unread events and unread reports, and the schedules and watches that name the other child.
+- The daemon's log gets one line with both child ids.
+
+A pair waits for the next daemon start while either child crosses to another machine. Bellwether also leaves the pair alone when the other record has a pending request, such as a retirement, and when a secret grant to it is live. The log says which. Bellwether never joins the records of two parents, so doctor still fails that pane.
+
 ## A process that inherits a child's identity
 
 Each spawn puts the child id in `BELLWETHER_CHILD` and the pane in `HERDR_PANE_ID`. When the child runs a headless `claude -p` probe from its shell, the probe inherits both, and so do a `pi -p` run and a desktop app with its own Bellwether plugin. Each loads an adapter, which then says hello as the child, with a harness session of its own ([#849](https://github.com/elecnix/bellwether/issues/849), [#877](https://github.com/elecnix/bellwether/issues/877)).

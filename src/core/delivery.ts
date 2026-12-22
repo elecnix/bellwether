@@ -423,6 +423,25 @@ export function briefState(child: Pick<ChildRecord, 'messages'>, brief: Pick<Chi
   return child.messages?.some((message) => ids.includes(message.id) && message.readAt) ? 'read' : state;
 }
 
+/**
+ * Another record of the same child joins this one (src/core/duplicates.ts).
+ * Its briefs come numbered after this record's, and its messages name them by
+ * those numbers. Every message a session or a relay may still take stays,
+ * whatever the bound on how many a record keeps.
+ */
+export function deliveryJoined(child: ChildRecord, other: Pick<ChildRecord, 'messages'>, briefs: readonly ChildBrief[], numbers: ReadonlyMap<number, number>): void {
+  const known = new Set((child.messages ?? []).map((message) => message.id));
+  const joined = (other.messages ?? []).filter((message) => !known.has(message.id)).map((message) => ({ ...message, ...(message.brief === undefined ? {} : { brief: numbers.get(message.brief) ?? message.brief }) }));
+  const all = [...(child.messages ?? []), ...joined].sort((a, b) => a.at.localeCompare(b.at));
+  const open = new Set([...toReplay({ messages: all }), ...inRelayDoubt({ messages: all })]);
+  const newest = new Set(all.slice(-KEPT_MESSAGES));
+  if (all.length) writable(child).messages = all.filter((message) => open.has(message) || newest.has(message));
+  if (briefs.length) {
+    const renumbered = briefs.map((brief) => ({ ...brief, ...(brief.carries ? { carries: brief.carries.map((n) => numbers.get(n) ?? n) } : {}) }));
+    writable(child).briefs = [...(child.briefs ?? []), ...renumbered].sort((a, b) => a.at.localeCompare(b.at));
+  }
+}
+
 /** The delivery a message's outcome records, before the model's sign. */
 export function briefPushed(outcome: Pick<MessageOutcome, 'message' | 'unanswered' | 'held'>, at: string): BriefDelivery {
   const message = outcome.message;

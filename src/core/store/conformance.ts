@@ -494,6 +494,25 @@ export const CONFORMANCE: StoreCase[] = [
     },
   },
   {
+    name: 'one child\'s outbox entries move to another, and a turn both told stays told once',
+    promise: 'groups',
+    run(harness) {
+      const store = harness.fresh();
+      const at = '2026-01-01T00:00:00.000Z';
+      const idle = (childId: string, seq: number) => ({ ...event(childId, at), event: 'idle' as const, turn: { paneId: 'w1:p1', seq } });
+      const own = store.offerOutbox('p1', idle('c1', 4)).entry;
+      const report = store.offerOutbox('p1', { ...event('c2', at), event: 'report' }).entry;
+      const same = store.offerOutbox('p1', idle('c2', 4)).entry;
+      store.readdressOutbox('p1', 'c2', { id: 'c1', name: 'kept' });
+      const entries = store.outbox('p1');
+      assert.deepEqual([...new Set(entries.map((entry) => entry.childId))], ['c1']);
+      assert.equal(entries.find((entry) => entry.receipt === report.receipt)?.name, 'kept');
+      assert.deepEqual(entries.filter((entry) => !entry.read).map((entry) => entry.receipt).sort(), [own.receipt, report.receipt].sort());
+      assert.equal(entries.find((entry) => entry.receipt === same.receipt)?.supersededBy, own.receipt);
+      assert.equal(store.offerOutbox('p1', idle('c1', 4)).duplicate, true);
+    },
+  },
+  {
     name: 'the outbox and the spool the prune reads are the files a person finds',
     promise: 'groups',
     run(harness) {

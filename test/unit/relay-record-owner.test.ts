@@ -33,6 +33,7 @@ const DAEMON_WRITERS: Record<string, string> = {
   'src/core/knowledge-resume.ts': 'the relay-knowledge-resume request',
   'src/core/adopt.ts': 'agent_adopt, a tool call the daemon runs, and the adopt request from a shell',
   'src/core/give.ts': 'the relay-give request',
+  'src/core/restart.ts': 'agent_restart, a tool call the daemon runs, and the restart request from a shell',
   'src/core/watcher.ts': "the daemon's watcher, on a pane another parent takes",
   'src/daemon/relay-judge.ts': "the daemon's far judge, which writes what a verdict told before the outbox takes it",
   'src/core/depth.ts': 'the relay-depth request, which writes a grant from the parent on another machine',

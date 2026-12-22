@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { backgroundJobs, elapsedSeconds, isShell, leftBehindLines, linkedWorktreeOf, sessionPaths, carriesChildOf, type ProcessEntry } from '../../src/core/move-leftovers.ts';
+import { harnessNamed } from '../../src/core/harnesses/index.ts';
+import { backgroundJobs, elapsedSeconds, isShell, leftBehindLines, linkedWorktreeOf, sessionPaths, carriesChildOf, processTable, type ProcessEntry } from '../../src/core/move-leftovers.ts';
 
 const SHELL = 100;
 const HARNESS = 200;
@@ -55,6 +56,72 @@ test('on an adopted pane the left-behind refusal keeps its text and says the clo
   assert.match(unknown[0] ?? '', /Pass accept_loss to move it anyway\. Closing pane w9:p3, which Bellwether did not open, ends what runs beside the harness with it too\. A teleport closes pane w9:p3, which Bellwether did not open, and not the tab its adoption recorded: the other 1 pane of that tab stays open\./);
   assert.match(leftBehindLines('worker', 'machine box', undefined, '0.1.9', { paneId: 'w9:p3', stayed: 1 })[0] ?? '', /predates the check .* Closing pane w9:p3, which Bellwether did not open, ends what runs beside the harness with it too\./);
   assert.deepEqual(leftBehindLines('worker', 'this machine', { jobs: [], worktrees: [] }, undefined, { paneId: 'w1:p3', stayed: 0 }), [], 'nothing left behind means nothing to say');
+});
+
+const TASKS = harnessNamed('claude-code')?.tasks;
+const PANE = { shellPid: SHELL, foregroundGroup: HARNESS };
+const LATE = 9_000;
+
+/** A shell under the harness, long after its start, with what the process table read about it. */
+function shell(pid: number, command: string, facts: Partial<ProcessEntry>): ProcessEntry {
+  return { ...proc(pid, HARNESS, command, true, LATE), ...facts };
+}
+
+test("Claude Code's status line, hooks, reconnected servers and helpers are its own, however late they start", () => {
+  const table: ProcessEntry[] = [
+    ...IDLE,
+    shell(230, '/bin/sh -c your-footer --agent x', { taskOutput: false, runsFor: 'harness' }),
+    proc(231, 230, 'node your-footer --agent x', true, LATE),
+    // macOS hides the shell's environment, and an older Claude Code sets no variable: the output alone answers.
+    shell(240, 'bash /home/me/.claude/hooks/check.sh', { taskOutput: false }),
+    // The environment under a hidden shell answers for it, even when the output could not be read.
+    shell(250, '/bin/sh -c your-hook', {}),
+    { ...proc(251, 250, 'node your-hook', true, LATE), runsFor: 'harness' },
+    { ...proc(260, HARNESS, 'node some-mcp', true, LATE), runsFor: 'harness' },
+    proc(270, HARNESS, 'caffeinate -i -t 300', false, LATE),
+    // A hook's process that outlived its shell.
+    { ...proc(280, 1, 'node refresh-cache.js', true, LATE), runsFor: 'harness' },
+  ];
+  assert.deepEqual(backgroundJobs(table, PANE, TASKS), []);
+});
+
+test('each kind of evidence that the model started a process is enough on its own, and a failed read counts as a job', () => {
+  const job = (entry: ProcessEntry): unknown => backgroundJobs([...IDLE, entry], PANE, TASKS);
+  assert.deepEqual(job(shell(230, 'npm-shell', { runsFor: 'model' })), [{ pid: 230, command: 'npm-shell' }]);
+  assert.deepEqual(job(shell(230, '/bin/zsh -c npm test', { taskOutput: true })), [{ pid: 230, command: '/bin/zsh -c npm test' }]);
+  const monitor = "/bin/zsh -c source /home/me/.claude/shell-snapshots/snapshot-zsh-abc.sh && eval 'gh monitor 42'";
+  assert.deepEqual(job(shell(230, monitor, { taskOutput: false })), [{ pid: 230, command: monitor }], 'a Monitor task writes to a pipe, and its shell sources the snapshot');
+  assert.deepEqual(job(shell(230, '/bin/sh -c npm test', {})), [{ pid: 230, command: '/bin/sh -c npm test' }], 'its output could not be read');
+  assert.deepEqual(job({ ...proc(400, 1, 'gh monitor 42'), runsFor: 'model' }), [{ pid: 400, command: 'gh monitor 42' }], 'an orphan of a finished shell');
+});
+
+test('a variable the harness itself inherited tells nothing about its children', () => {
+  const under = (inherited: 'model' | 'harness', entry: ProcessEntry): unknown =>
+    backgroundJobs([...IDLE.map((each) => (each.pid === HARNESS ? { ...each, runsFor: inherited } : each)), entry], PANE, TASKS);
+  assert.deepEqual(under('model', shell(230, '/bin/sh -c your-footer', { runsFor: 'model', taskOutput: false })), []);
+  assert.deepEqual(under('harness', shell(230, '/bin/sh -c npm test', { runsFor: 'harness', taskOutput: true })), [{ pid: 230, command: '/bin/sh -c npm test' }]);
+});
+
+test("the process table reads whom a process runs for and where a shell's output goes from Linux's /proc", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-proc-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const add = (pid: number | 'self', command: string[], environment: string[], output: string): void => {
+    fs.mkdirSync(path.join(root, String(pid), 'fd'), { recursive: true });
+    fs.writeFileSync(path.join(root, String(pid), 'stat'), `${pid} (x) S 200 ${'0 '.repeat(17)}500 0`);
+    fs.writeFileSync(path.join(root, String(pid), 'cmdline'), `${command.join('\0')}\0`);
+    fs.writeFileSync(path.join(root, String(pid), 'environ'), environment.join('\0'));
+    fs.symlinkSync(output, path.join(root, String(pid), 'fd', '1'));
+  };
+  add('self', ['node'], [], '/dev/null');
+  add(10, ['/bin/sh', '-c', 'your-footer'], ['BELLWETHER_CHILD=c1', 'CLAUDE_CODE_EXECPATH=/x', 'CLAUDE_PROJECT_DIR=/w'], 'pipe:[1]');
+  add(11, ['/bin/bash', '-c', 'npm test'], ['BELLWETHER_CHILD=c1', 'CLAUDE_CODE_EXECPATH=/x'], '/tmp/claude-1000/w/s1/tasks/b1.output');
+  add(12, ['node', 'some-mcp'], ['BELLWETHER_CHILD=c1'], 'pipe:[2]');
+  const read = (await processTable('c1', TASKS, root))?.map(({ pid, runsFor, taskOutput, startedAt }) => ({ pid, runsFor, taskOutput, startedAt }));
+  assert.deepEqual(read, [
+    { pid: 10, runsFor: 'harness', taskOutput: false, startedAt: 5 },
+    { pid: 11, runsFor: 'model', taskOutput: true, startedAt: 5 },
+    { pid: 12, runsFor: undefined, taskOutput: undefined, startedAt: 5 },
+  ]);
 });
 
 test("ps's elapsed time reads in seconds", () => {

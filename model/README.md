@@ -456,6 +456,19 @@ The step is a single write, as the code's is: `src/core/dead-holder.ts` reads th
 
 `Claims.cfg` still stops at its first known breach, `FarClaimCurrent` after `FarAdopt` and `SessionChange`, so the new step changes no row of the table above it. The other configurations reproduce the verdicts the tables above state, and no breach passes through `TakeOver`. `RouteToWatcher`, `RouteUnambiguous`, `SessionOnePane` and `ClaimsFree-ClaimHasOwner` hold. `FarClaimCurrent`, `NoPaneTwoParents` and `PaneOneLiveChild` break in the settled configurations on the same `FarAdopt` and `SessionChange` steps as before. With `KeepsClaim` on, `ClaimHasOwner` breaks in 45 states.
 
+### One record per session a parent holds, at 4e6d32b9
+
+One parent held two live records for one session in one pane, so `claimantOf` refused every act on the pane although no two parents disagreed. Two steps made the pair. An adoption passed over a child that Bellwether had started, and made a second record. A restart of the first child then followed the session to its pane (issue [#643](https://github.com/elecnix/bellwether/issues/643)) without reading who held that pane.
+
+`Claims.tla` gains the step `RestartFollow` and three constants. `ReusesRecord` lets `Earlier` return any child of the parent on that session, and `FALSE` restores the old rule. `Follows` turns the step on. `FollowChecks` makes the step read the pane's holder first, join this parent's other record for the session, and drop a far claim whose session left. `ParentOneRecord` states the rule.
+
+| Invariant | The old rule | This change | Verdict |
+| --- | --- | --- | --- |
+| `ParentOneRecord` | Breaks in 18,602 states, ending on `LocalAdopt` and `RestartFollow` (`ClaimsFollowOldAdopt`) | **Holds**, 132,967 states | **Code wrong before, right now.** The replays are in `test/integration/claims.test.ts` and `test/integration/restart.test.ts`. |
+| `RouteUnambiguous` | Breaks in 1,102 states without `FollowChecks` (`ClaimsFollowNoCheck`) | **Holds**, 132,967 states | **Code wrong before, right now.** A first version of this change kept the stale far claim, and the model found that breach. The replay is in `test/integration/restart.test.ts`. |
+
+The model has no step for the join at the daemon's start. `startDaemon` runs it under the daemon lock, before any service or connection exists, so no other transition can interleave with it. A crash before its last write leaves both records, and the next start finds the pair again.
+
 ### Invariants whose wording changed
 
 These invariants now count only adopted claims, since `relay` also records the started children's connections. A connection has no session, and `adoptedParentOf` routes only through adopted claims. A reviewer of the model should read these first, because the change narrows what they say:

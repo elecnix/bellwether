@@ -17,7 +17,10 @@ CONSTANTS FarParents, LocalParents, Panes, Sessions, MaxIds, NoSession,
   Frees,        \* TRUE: a session may free a child it holds, or a child may free itself (free.ts)
   KeepsClaim,   \* TRUE: the freeing leaves the claim the freed session made on a pane (#397, the code before it)
   TakesDead,    \* TRUE: an adoption may take a pane from a parent session that no longer runs
-  DeadGuard     \* TRUE: such an adoption checks that the holder is dead first; FALSE is the code before it
+  DeadGuard,    \* TRUE: such an adoption checks that the holder is dead first; FALSE is the code before it
+  ReusesRecord, \* TRUE: an adoption reuses this parent's record of the session however the child came; FALSE is the code before it
+  Follows,      \* TRUE: a restart may follow a child's session into the pane that runs it now (issue #643)
+  FollowChecks  \* TRUE: that restart reads the pane's holder first; FALSE is the code before it
 
 Parents == FarParents \cup LocalParents
 Keys3 == Parents \X Panes \X Sessions
@@ -96,10 +99,11 @@ Decide(p, x, s) ==
   ELSE "refuse"
 
 \* resumableAdoption: same parent and session, not replaced, exited or recorded live in
-\* another pane, which herdr has just contradicted (#230). The pane need not match. It reads
-\* the origin, so a child a resume brought back still counts (#256). Taking the session up
-\* again by adoption makes the parent hold the child by adoption (backInPane).
-Earlier(p, x, s) == {c \in children : c.parent = p /\ c.byAdoption /\ ~c.replaced /\ c.session = s /\ (~c.live \/ c.pane /= x)}
+\* another pane, which herdr has just contradicted (#230). The pane need not match. How the
+\* child came and how the parent holds it now play no part. With ReusesRecord FALSE, it reads
+\* the hold, as heldByAdoption did, and passes over a child Bellwether started. Taking the
+\* session up by adoption makes the parent hold the child by adoption (backInPane, takenUp).
+Earlier(p, x, s) == {c \in children : c.parent = p /\ (ReusesRecord \/ c.adopted) /\ ~c.replaced /\ c.session = s /\ (~c.live \/ c.pane /= x)}
 
 \* adoptPane on the pane machine. No await between the guards and the write, so this is
 \* one step. A stale far claim it takes over goes (#222).
@@ -112,7 +116,7 @@ LocalAdopt(p, x) ==
   /\ OwnerSeen(p, x) = {}
   /\ Decide(p, x, s) /= "refuse"
   /\ IF Earlier(p, x, s) /= {}
-     THEN /\ children' = (children \ {e}) \cup {[e EXCEPT !.live = TRUE, !.pane = x, !.adopted = TRUE]}
+     THEN /\ children' = (children \ {e}) \cup {[e EXCEPT !.live = TRUE, !.pane = x, !.adopted = TRUE, !.byAdoption = TRUE]}
           /\ nextId' = nextId
           /\ HoldBegins(p, x, s, e.id)
      ELSE /\ nextId <= MaxIds
@@ -146,7 +150,7 @@ FarAdopt(p, x, replyLost) ==
   /\ LET got == IF replyLost THEN proposed ELSE answer IN
      /\ children' =
           IF Earlier(p, x, s) /= {} /\ e.id = got
-          THEN (children \ {e}) \cup {[e EXCEPT !.live = TRUE, !.pane = x, !.adopted = TRUE, !.doubt = replyLost]}
+          THEN (children \ {e}) \cup {[e EXCEPT !.live = TRUE, !.pane = x, !.adopted = TRUE, !.byAdoption = TRUE, !.doubt = replyLost]}
           ELSE (IF Earlier(p, x, s) /= {}
                 THEN (children \ {e}) \cup {[e EXCEPT !.replaced = TRUE]}
                 ELSE children)
@@ -371,11 +375,32 @@ ResumeStart(r, y) ==
               ELSE {q \in relay : q.id /= id} \cup {[id |-> id, parent |-> r.parent, pane |-> y, session |-> NoSession, adopted |-> FALSE]}
   /\ UNCHANGED <<alive, takeGuard>>
 
+\* restartChildLocked, restart.ts: a record's pane can lag the pane that runs its session, so
+\* a restart moves the record there first (#643). The harness then runs the same session in
+\* that pane, so paneSession stays. With FollowChecks, the restart asks who holds the pane:
+\* another parent refuses it, and so does this parent's record of another session there. This
+\* parent's second record for the same session joins the restarted one (duplicates.ts).
+RestartFollow(c, y) ==
+  LET others == {d \in children : d /= c /\ d.parent = c.parent /\ d.live /\ d.pane = y} IN
+  /\ Follows
+  /\ c \in children
+  /\ c.live /\ ~c.replaced /\ ~c.doubt
+  /\ c.parent \in LocalParents
+  /\ y /= c.pane
+  /\ paneSession[y] = c.session
+  /\ FollowChecks => (Decide(c.parent, y, c.session) /= "refuse" /\ \A d \in others : d.session = c.session)
+  /\ children' = (children \ ({c} \cup (IF FollowChecks THEN others ELSE {}))) \cup {[c EXCEPT !.pane = y]}
+  /\ IF c.adopted THEN HoldBegins(c.parent, y, c.session, c.id) ELSE UNCHANGED <<idsByPane, idsBySess, sessOfId>>
+  \* A stale far claim on the pane goes, as LocalAdopt removes one.
+  /\ relay' = IF FollowChecks /\ Decide(c.parent, y, c.session) = "take" THEN relay \ Claim(y) ELSE relay
+  /\ UNCHANGED <<paneSession, pending, nextId, alive, takeGuard>>
+
 Next ==
   \/ \E p \in Parents, x \in Panes : LocalAdopt(p, x)
   \/ \E p \in Parents, x \in Panes, b \in (IF AnswersLost THEN BOOLEAN ELSE {FALSE}) : FarAdopt(p, x, b)
   \/ \E x \in Panes, s \in Sessions \cup {NoSession} : SessionChange(x, s)
   \/ \E c \in children : WatcherLearn(c) \/ WatcherLeave(c) \/ WatcherExit(c) \/ ComeBack(c) \/ Settle(c) \/ Reconfirm(c) \/ Free(c)
+  \/ \E c \in children, y \in Panes : RestartFollow(c, y)
   \/ \E r \in relay : CleanupRemote(r)
   \/ \E p \in Parents, x \in Panes : TakeOver(p, x)
   \/ \E p \in LocalParents : ParentEnds(p) \/ ParentReturns(p)
@@ -418,6 +443,11 @@ PaneOneLiveChild == \A x \in Panes : Cardinality(LiveOn(x)) <= 1
 
 \* 2b, as the code can keep it, by the reasoning of NoPaneTwoParentsCurrent.
 PaneOneLiveChildCurrent == \A x \in Panes : Cardinality(Current(x)) <= 1
+
+\* 2c. One parent holds one session in one pane under one record. Two such records are two
+\* holders of the pane, which claimantOf refuses though no two parents disagree.
+ParentOneRecord == \A c, d \in children :
+  (c.live /\ d.live /\ c.parent = d.parent /\ c.pane = d.pane /\ c.session = d.session) => c = d
 
 \* 6a. A far claim names the pane that holds its session. A claim is an adopted record:
 \* a started child's record keeps no session (#244).

@@ -287,6 +287,19 @@ export function groupCurrent(jobs: readonly JobRecord[]): JobCurrent | null {
   return jobs.reduce<JobCurrent | null>((best, job) => (job.current && (!best || Date.parse(job.current.spawnedAt) > Date.parse(best.spawnedAt)) ? job.current : best), null);
 }
 
+/** Every job that names a child follows it to the record that stands for it now (src/core/duplicates.ts). */
+export function jobsFollow(store: Store, from: string, to: string): void {
+  const ids = store.jobs().filter((job) => job.current?.childId === from || job.pending?.childId === from || job.target === from || job.stopChild === from).map((job) => job.id);
+  if (!ids.length) return;
+  store.updateJobs(ids, (kept) => ({
+    ...kept,
+    ...(kept.current?.childId === from ? { current: { ...kept.current, childId: to } } : {}),
+    ...(kept.pending?.childId === from ? { pending: { ...kept.pending, childId: to } } : {}),
+    ...(kept.target === from ? { target: to } : {}),
+    ...(kept.stopChild === from ? { stopChild: to } : {}),
+  }));
+}
+
 /** Give a job the agent its group holds, before its tick reads that agent. */
 export function followGroup(store: Store, id: string): JobRecord | undefined {
   const job = store.job(id);

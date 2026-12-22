@@ -13,7 +13,7 @@ import { socketOfClient } from './herdr-link.ts';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { LOCAL_HOST, farSessionOf, machineNames } from './machine.ts';
 import { newChildId } from './outbox.ts';
-import { acquired, adoptionInDoubt, adoptionSettled, farRecordHeld, farRecordLost, replaced as markReplaced, resumesAdoption } from './authority.ts';
+import { acquired, adoptionInDoubt, adoptionSettled, farRecordHeld, farRecordLost, replaced as markReplaced, standsForSession, takenUp } from './authority.ts';
 import { nextStart, shellAdoptLine, shellReportLine, type NextStart } from './next-start.ts';
 import { freedBookOfSession } from './peers.ts';
 import { ClaimRefused, claimantOf, decideClaim, registryHolderOf, type PaneClaim } from './pane-claims.ts';
@@ -21,9 +21,11 @@ import { RelayAnswerLost } from './relay-answer.ts';
 import { removeRelayRecord } from './relay-records.ts';
 import { listParents, readParent, updateChild, upsertChild } from './registry.ts';
 import { learnChild } from './knowledge-lineage.ts';
+import { withChildLock } from './child-lock.ts';
+import { isMoving } from './move-plan.ts';
 import { clearRetirement } from './retire.ts';
 import { herdrLink } from './spawn.ts';
-import { harnessFor } from './harnesses/index.ts';
+import { harnessFor, type HarnessEntry } from './harnesses/index.ts';
 import { takeFromDeadHolder, type HolderCheck, type TakenFrom } from './dead-holder.ts';
 import type { ChildRecord, FreedChild, ParentRecord } from './types.ts';
 import { sameSession } from './pane-fate.ts';
@@ -125,7 +127,7 @@ export interface AdoptResult {
   messages?: boolean;
   /** For a pane on another machine in a session with no adapter: how that machine says the session's next start gives it one (issue #149). */
   nextStart?: NextStart;
-  /** True when the pane's harness resumed the session of a child this parent adopted before, which comes back under its own id (issue #191). */
+  /** True when the pane's harness resumed the session of a child this parent already had, which comes back under its own id (issue #191). */
   revived?: boolean;
   /** The pane that ran the revived child's session before, when it is another pane. */
   from?: string;
@@ -151,21 +153,21 @@ export function adoptionClaim(parentId: string, child: Pick<ChildRecord, 'id' | 
 }
 
 /**
- * The child this parent adopted before on the session a pane now runs: the
- * same child, which comes back under its id rather than a new one (issue
- * #191). A pane id alone is not enough, because herdr reuses it for another
- * agent, so the session has to match. The pane need not: a session resumed by
- * hand in another pane is still that child (issue #211, item 7). A record in
- * that pane wins, then an exited one, then one that still shows the session
- * live in another pane, which herdr has just contradicted. It reads how the
- * child first came to this parent, not how the parent holds it now: a child a
- * resume brought back is still the child this parent adopted on that session
- * (issue #256).
+ * The child this parent already has for the session a pane now runs: the same
+ * child, which comes back under its id rather than a new one (issue #191). A
+ * pane id alone is not enough, because herdr reuses it for another agent, so
+ * the session has to match. The pane need not: a session resumed by hand in
+ * another pane is still that child (issue #211, item 7). A record in that pane
+ * wins, then an exited one, then one that still shows the session live in
+ * another pane, which herdr has just contradicted. How the child first came,
+ * and whether Bellwether launched it since, do not matter: a record passed over
+ * for either reason stayed beside the new one, and a later restart moved both
+ * onto one pane.
  */
 export function resumableAdoption(parent: Pick<ParentRecord, 'children'>, host: string, paneId: string, session: string | undefined): ChildRecord | undefined {
   if (!session) return undefined;
   // A record may name the machine by herdr id and the caller by its label, and both are that one machine (issue #396).
-  const same = parent.children.filter((child) => resumesAdoption(child) && machineNames.same(child.host ?? LOCAL_HOST, host) && child.session?.value === session);
+  const same = parent.children.filter((child) => standsForSession(child) && machineNames.same(child.host ?? LOCAL_HOST, host) && sameSession(session, child.session?.value ?? ''));
   return same.filter((child) => child.paneId === paneId && child.exitedAt).at(-1) ?? same.filter((child) => child.exitedAt).at(-1) ?? same.filter((child) => child.paneId !== paneId).at(-1);
 }
 
@@ -372,8 +374,25 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     if (owner) throw held(owner);
   }
 
-  // The pane's harness may have resumed the session of a child this parent adopted before.
-  const earlier = resumableAdoption(parent, host, pane.paneId, pane.agentSessionId);
+  // The pane's harness may run the session of a child this parent already has.
+  const found = resumableAdoption(parent, host, pane.paneId, pane.agentSessionId);
+  if (!found) return takePane(client, parent, options, { host, pane, entry });
+  // A restart, a resume or a crossing of that child may be what put its session in this pane, and it writes the record itself.
+  return withChildLock(found.id, `${found.name} (child ${found.id})`, `adoption of pane ${pane.paneId}`, async () => {
+    const now = registryHolderOf(host, pane.paneId);
+    if (now && now.parent.id === parent.id) return confirmHeld(parent.id, now.child, host, options.claim);
+    if (now) throw held(now);
+    const earlier = resumableAdoption(readParent(parent.id) ?? parent, host, pane.paneId, pane.agentSessionId);
+    if (earlier && isMoving(earlier)) throw new Error(`Pane ${pane.paneId} on ${place(host)} runs the session of ${earlier.name} (child ${earlier.id}), which is crossing to another machine since ${earlier.moving?.since}. Adopt it once the crossing ends. Nothing was adopted.`);
+    return takePane(client, parent, options, { host, pane, entry, ...(earlier ? { earlier } : {}) });
+  }, undefined, undefined, { action: 'changed' });
+}
+
+/** Record the pane as this parent's: on the child it already has for the session, or on a new one. */
+async function takePane(client: HerdrClient, parent: ParentRecord, options: AdoptOptions, at: { host: string; pane: HerdrPane; entry: HarnessEntry; earlier?: ChildRecord }): Promise<AdoptResult> {
+  const { host, pane, entry, earlier } = at;
+  // agentList lists only panes that run an agent, and adoptPane checked it.
+  const agent = pane.agent as string;
   // A session another parent freed keeps the address its adapter already names, so a report it sends under that id
   // reaches this parent from the instant of the adoption, without the session learning a new one (issue #600).
   const freedAddress = earlier ? undefined : freedAddressFor(pane.agentSessionId);
@@ -398,7 +417,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     if (!options.claim) throw new Error(`This session holds no relay connection to machine ${host}, so it cannot ask that machine who watches pane ${pane.paneId}.`);
     let answer: { childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: NextStart; takenFrom?: TakenFrom; gateway?: GatewayReport } | undefined;
     try {
-      answer = await options.claim(host, { parentId: parent.id, childId: id, name, kind: pane.agent, paneId: pane.paneId, ...(pane.agentSessionId ? { session: pane.agentSessionId } : {}) });
+      answer = await options.claim(host, { parentId: parent.id, childId: id, name, kind: agent, paneId: pane.paneId, ...(pane.agentSessionId ? { session: pane.agentSessionId } : {}) });
     } catch (error) {
       // The request went out and its answer did not come back, so that machine
       // may have saved the claim. A record here keeps that claim from routing
@@ -429,7 +448,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
   const next: NextStart | undefined =
     reach === 'none'
       ? host === LOCAL_HOST
-        ? nextStart(pane.agent, runSession, pane.paneId)
+        ? nextStart(agent, runSession, pane.paneId)
         : (farNext ?? { gap: `Bellwether on machine ${host} predates the start line, so it names none` })
       : undefined;
   if (earlier && id === earlier.id) {
@@ -437,6 +456,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
     updateChild(parent.id, earlier.id, (entry) => {
       // The session runs in this pane now, wherever it ran before.
       backInPane(entry, pane, now, host === LOCAL_HOST ? options.sessionGateway?.(pane.paneId) : farGateway);
+      takenUp(entry);
       entry.name = name;
       if (doubt) adoptionInDoubt(entry, doubt);
       if (reach === 'none' && next) entry.noAdapter = noAdapterEntry(host, now, next);
@@ -454,7 +474,7 @@ export async function adoptPane(client: HerdrClient, parent: ParentRecord, optio
       stopAwaiting(entry);
     });
   }
-  const kind = pane.agent;
+  const kind = agent;
   const harness = entry.harness;
   // A remote child's transcript sits on its own machine's disk.
   const found = host === LOCAL_HOST ? entry.conversation.locate(pane.agentSessionId, pane.cwd) : undefined;

@@ -97,7 +97,7 @@ export interface QuitOptions {
   /** The pane's shell and foreground group, already read, so the process tree can be walked. */
   processInfo?: ProcessInfo;
   /** How to read the process table, for a test; `processTable` otherwise. */
-  processTableFor?: (childId: string) => Promise<ProcessEntry[] | undefined>;
+  processTableFor?: (childId: string, tasks?: HarnessEntry['tasks']) => Promise<ProcessEntry[] | undefined>;
 }
 
 function paneNotThere(error: unknown): boolean {
@@ -175,8 +175,8 @@ function reportedBackground(entry: HarnessEntry, options: QuitOptions): Promise<
   if (!work) return Promise.resolve(undefined);
   if (!work.shellBackground.length || !options.childId || !options.processInfo) return Promise.resolve(work.background.length);
   const tableFor = options.processTableFor ?? processTable;
-  return tableFor(options.childId).then(
-    (table) => (table ? liveBackground(work, backgroundJobs(table, options.processInfo)) : work.background.length),
+  return tableFor(options.childId, entry.tasks).then(
+    (table) => (table ? liveBackground(work, backgroundJobs(table, options.processInfo, entry.tasks)) : work.background.length),
     () => work.background.length,
   );
 }

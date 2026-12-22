@@ -12,6 +12,7 @@ import { translateCall } from '../core/agent-patch.ts';
 import { ActivityBook } from '../core/turn-clock.ts';
 import { MemoryWatch } from './process-keeper.ts';
 import { tightenHome } from '../core/private-modes.ts';
+import { joinDuplicates } from '../core/duplicates.ts';
 import { inRelayDoubt, messagePushed, messageRead as recordRead, messageRefused, relayAnswered } from '../core/delivery.ts';
 import { heldByAdoption } from '../core/authority.ts';
 import { locateHerdr } from '../core/herdr-bin.ts';
@@ -372,6 +373,14 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (narrowed.length) log(`private modes: narrowed ${narrowed.length} path${narrowed.length === 1 ? '' : 's'} under ${home} to 0600 or 0700 (issue #487)`);
   } catch (error) {
     log(`private modes: could not narrow ${home}: ${(error as Error).message}`);
+  }
+
+  // One parent's two records for one session in one pane, which an adoption or
+  // a restart before 0.1.46 left, become one before any service reads them.
+  try {
+    joinDuplicates(log);
+  } catch (error) {
+    log(`duplicates: could not join the records of one session: ${(error as Error).message}`);
   }
 
   // The machine's channel list moved from a text file to the JSON config with

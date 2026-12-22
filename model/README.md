@@ -398,7 +398,7 @@ Issue #244 fixed three defects in the code, and the model reflects each fix:
 
 Issue #256 changed how a parent keeps a resumed adopted child. A record's `adopted` field now stands for `heldByAdoption` in `src/core/acquisition.ts`, and a new `byAdoption` field keeps the record's `origin`.
 
-`ResumeStart` clears `adopted`, so `WatcherLearn` takes a `/clear` under the same id. relay-register writes the child's relay record whole, so the far parent's adopted claim under that id gives way to the started child's record. `Earlier` reads `byAdoption`, as `resumableAdoption` reads `origin`, and an adoption that takes the session up again sets `adopted`. The replays are in `test/integration/spawn-resume.test.ts` and `test/integration/retire.test.ts`.
+`ResumeStart` clears `adopted`, so `WatcherLearn` takes a `/clear` under the same id. relay-register writes the child's relay record whole, so the far parent's adopted claim under that id gives way to the started child's record. `Earlier` read `byAdoption` then, and a later section below widens it to any child of the parent on that session. An adoption that takes the session up again sets `adopted`. The replays are in `test/integration/spawn-resume.test.ts` and `test/integration/retire.test.ts`.
 
 A resumed adopted child can now take new sessions, so the ghosts take far more values. The settled configurations of the invariants that don't read a ghost declare `VIEW NoGhosts`, which leaves the ghosts out of a state's identity. The ghosts never steer the system, so the view checks the same behaviours. Without it, `ClaimsSettled-RouteToWatcher.cfg` passed a 10G ceiling.
 
@@ -455,6 +455,19 @@ The step is a single write, as the code's is: `src/core/dead-holder.ts` reads th
 | `ClaimsDeadGuardOff-TakeoverFromDead.cfg` | Not applicable | Breaks `TakeoverFromDead` in 12 states |
 
 `Claims.cfg` still stops at its first known breach, `FarClaimCurrent` after `FarAdopt` and `SessionChange`, so the new step changes no row of the table above it. The other configurations reproduce the verdicts the tables above state, and no breach passes through `TakeOver`. `RouteToWatcher`, `RouteUnambiguous`, `SessionOnePane` and `ClaimsFree-ClaimHasOwner` hold. `FarClaimCurrent`, `NoPaneTwoParents` and `PaneOneLiveChild` break in the settled configurations on the same `FarAdopt` and `SessionChange` steps as before. With `KeepsClaim` on, `ClaimHasOwner` breaks in 45 states.
+
+### One record per session a parent holds, at 4e6d32b9
+
+One parent held two live records for one session in one pane, so `claimantOf` refused every act on the pane although no two parents disagreed. Two steps made the pair. An adoption passed over a child that Bellwether had started, and made a second record. A restart of the first child then followed the session to its pane (issue [#643](https://github.com/elecnix/bellwether/issues/643)) without reading who held that pane.
+
+`Claims.tla` gains the step `RestartFollow` and three constants. `ReusesRecord` lets `Earlier` return any child of the parent on that session, and `FALSE` restores the old rule. `Follows` turns the step on. `FollowChecks` makes the step read the pane's holder first, join this parent's other record for the session, and drop a far claim whose session left. `ParentOneRecord` states the rule.
+
+| Invariant | The old rule | This change | Verdict |
+| --- | --- | --- | --- |
+| `ParentOneRecord` | Breaks in 18,602 states, ending on `LocalAdopt` and `RestartFollow` (`ClaimsFollowOldAdopt`) | **Holds**, 132,967 states | **Code wrong before, right now.** The replays are in `test/integration/claims.test.ts` and `test/integration/restart.test.ts`. |
+| `RouteUnambiguous` | Breaks in 1,102 states without `FollowChecks` (`ClaimsFollowNoCheck`) | **Holds**, 132,967 states | **Code wrong before, right now.** A first version of this change kept the stale far claim, and the model found that breach. The replay is in `test/integration/restart.test.ts`. |
+
+The model has no step for the join at the daemon's start. `startDaemon` runs it under the daemon lock, before any service or connection exists, so no other transition can interleave with it. A crash before its last write leaves both records, and the next start finds the pair again.
 
 ### Invariants whose wording changed
 

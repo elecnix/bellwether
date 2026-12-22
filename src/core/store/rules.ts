@@ -164,6 +164,26 @@ export function turnTaken(entries: readonly OutboxEntry[], next: Pick<OutboxEntr
   return entries.find((entry) => entry.childId === next.childId && entry.turn?.paneId === turn.paneId && entry.turn.seq === turn.seq);
 }
 
+/** Move one child's entries to another child, settling an unread idle one whose turn the other's entries already tell. Answers whether any moved. */
+export function readdressInto(entries: OutboxEntry[], childId: string, to: { id: string; name: string }): boolean {
+  const moving = entries.filter((entry) => entry.childId === childId);
+  for (const entry of moving) {
+    const told = turnTaken(entries, { childId: to.id, event: entry.event, ...(entry.turn ? { turn: entry.turn } : {}) });
+    if (told && told.read !== entry.read) {
+      // The parent hears of a turn once: the copy it read settles the other.
+      const [unread, by] = entry.read ? [told, entry] : [entry, told];
+      unread.read = true;
+      unread.supersededBy = by.receipt;
+    } else if (told && !entry.read) {
+      entry.read = true;
+      entry.supersededBy = told.receipt;
+    }
+    entry.childId = to.id;
+    entry.name = to.name;
+  }
+  return moving.length > 0;
+}
+
 /** The unread entries, oldest event first, whatever order they reached the file in. */
 export function pendingOf(entries: readonly OutboxEntry[]): OutboxEntry[] {
   return byEventTime(entries.filter((entry) => !entry.read));

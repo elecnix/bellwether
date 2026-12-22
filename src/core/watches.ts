@@ -89,6 +89,13 @@ export function watchesOf(store: Store, owner: { ownerId?: string; childId?: str
   return store.watches().filter((record) => (owner.ownerId !== undefined && record.ownerId === owner.ownerId) || (owner.childId !== undefined && (record.ownerChildId === owner.childId || record.ownerId === `child:${owner.childId}`)));
 }
 
+/** Every watch of a child follows it to the record that stands for it now (src/core/duplicates.ts). */
+export function watchesFollow(store: Store, from: string, to: string): void {
+  for (const watch of watchesOf(store, { childId: from })) {
+    store.updateWatch(watch.id, (kept) => ({ ...kept, ...(kept.ownerChildId === from ? { ownerChildId: to } : {}), ...(kept.ownerId === `child:${from}` ? { ownerId: `child:${to}` } : {}) }));
+  }
+}
+
 /** The inbox that holds one attached plugin's messages to one session, made at its first message. */
 export function messageInbox(store: Store, plugin: string, owner: { ownerId: string; ownerChildId?: string }, now = Date.now()): WatchRecord {
   const found = store.watches().find((record) => record.messagesFrom === plugin && record.ownerId === owner.ownerId);

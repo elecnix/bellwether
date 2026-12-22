@@ -17,6 +17,7 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome, parentId as registryId } from '../../src/core/paths.ts';
 import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.ts';
+import { withChildLock } from '../../src/core/child-lock.ts';
 import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { learnChild } from '../../src/core/knowledge-lineage.ts';
 import { addPeer } from '../../src/core/peers.ts';
@@ -27,8 +28,11 @@ import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import { restartFailureLines, restartNoticeFor, restartNoticeTold, type RestartHooks } from '../../src/core/restart.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
+import { claimPane } from '../../src/core/pane-claims.ts';
+import { listRelayRecords } from '../../src/core/relay-records.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
+import { claudeTree } from '../fixtures/claude-process-tree.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStart, harnessStarts, type HarnessStartRequest } from '../fixtures/fake-herdr.ts';
 import { CLAUDE_DRAFT, CLAUDE_EMPTY, PERMISSION_DIMMED, TYPED } from '../fixtures/ghost-screens.ts';
 import { SHELL_PROMPT } from '../fixtures/fake-world.ts';
@@ -305,6 +309,71 @@ test('a restart judges the pane herdr reports for the session, not a stale pane 
   assert.equal(rig.world.panes.get('w1:p3')?.agent, 'claude', 'the pane that runs the session got the new harness');
   assert.equal(children(id)[0]?.paneId, 'w1:p3', 'and the record now names it');
   assert.equal(children(id)[0]?.tabId, 'w1:t3');
+});
+
+test('a restart that follows its session into the pane of this parent\'s second record for it leaves one record', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-duplicate');
+  // The two records of 2026-12-21: the first names a pane that closed, and an adoption made the second.
+  upsertChild(id, worker({ paneId: 'w1:p9', tabId: 'w1:t9' }));
+  upsertChild(id, worker({ id: 'child-second', origin: 'adopt', startedAt: new Date().toISOString(), messages: [{ id: 'm-held', at: new Date().toISOString(), path: 'session', preview: 'go on', text: 'go on', from: 'parent', held: 'no session yet' }] }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  const text = await context(id, rig).tool('agent_restart', { target: 'child-worker' });
+
+  assert.match(text, /Restarted worker .*kept pane w1:p3/);
+  assert.deepEqual(children(id).map((entry) => [entry.id, entry.paneId]), [['child-worker', 'w1:p3']]);
+  assert.deepEqual(children(id)[0]?.messages?.map((message) => message.id), ['m-held'], 'the unread message of the second record came along');
+});
+
+test('a restart that cannot join this parent\'s second record yet leaves both records as they were', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-duplicate-busy');
+  upsertChild(id, worker({ paneId: 'w1:p9', tabId: 'w1:t9' }));
+  upsertChild(id, worker({ id: 'child-second', origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  const before = children(id);
+
+  await withChildLock('child-second', 'worker (child child-second)', 'resume', async () => {
+    await assert.rejects(context(id, rig).tool('agent_restart', { target: 'child-worker' }), /child-second/);
+  });
+  assert.deepEqual(children(id), before, 'a record moved onto the pane first would leave the two holders the join exists to prevent');
+
+  upsertChild(id, worker({ id: 'child-second', origin: 'adopt', retireRequestedAt: new Date().toISOString() }));
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'child-worker' }), /cannot join them yet: .*waits on its retirement.*Nothing was closed/);
+  assert.equal(children(id).find((entry) => entry.id === 'child-worker')?.paneId, 'w1:p9');
+  assert.equal(harnessStarts(rig.fake).length, 0);
+});
+
+test('a restart refuses to follow its session into a pane another parent holds, and changes nothing', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-other-holder');
+  const other = parent('other-holder');
+  upsertChild(id, worker({ paneId: 'w1:p9', tabId: 'w1:t9' }));
+  upsertChild(other, worker({ id: 'child-theirs', origin: 'adopt' }));
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'child-worker' }), new RegExp(`nothing was closed: herdr runs its session in pane w1:p3, and pane w1:p3 is already a child of ${other}`));
+  assert.equal(children(id)[0]?.paneId, 'w1:p9');
+  assert.equal(children(other)[0]?.paneId, 'w1:p3');
+  assert.equal(harnessStarts(rig.fake).length, 0);
+});
+
+test('a restart that follows its session drops a far claim whose session left that pane', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stale-claim');
+  upsertChild(id, worker({ paneId: 'w1:p9', tabId: 'w1:t9' }));
+  claimPane({ parentId: 'pi-far', childId: 'child-far', name: 'far', kind: 'claude', paneId: 'w1:p3', session: 'sess-gone' });
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+
+  await context(id, rig).tool('agent_restart', { target: 'child-worker' });
+
+  assert.equal(children(id)[0]?.paneId, 'w1:p3');
+  assert.deepEqual(listRelayRecords(), [], 'the session that comes back to the pane answers to one parent');
 });
 
 test('an adopted child restarts with the files it names and every channel its session loaded', async (t) => {
@@ -1691,6 +1760,34 @@ test('a shell task whose process is gone no longer refuses the restart it left b
   assert.match(text, /Restarted worker/, text);
   assert.ok(calls(rig.fake, 'agent.send_keys').length > 0, 'the quit keys went out');
   assert.equal(rig.world.panes.get('w1:p3')?.agent_session?.value, 'sess-1', 'the session came back in its pane');
+});
+
+test("a status line running at the restart doesn't keep a dead shell task alive, and a live task still refuses", async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-status-line');
+  const record = worker({ origin: 'adopt', transcript: transcriptWith(['bash_x1']) });
+  upsertChild(id, record);
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  let pane: { shell_pid: number; foreground_process_group_id: number } | undefined;
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => (request.method === 'pane.process_info' && pane ? { type: 'pane_process_info', process_info: pane } : answer(request));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-tree-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  pane = (await claudeTree(t, root, record.id, [{ name: 'job', as: 'background-task', command: 'sleep 300' }])).pane;
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker has 1 background task still running/);
+  process.kill(-pane.shell_pid, 'SIGKILL');
+
+  const footer = await claudeTree(t, fs.mkdtempSync(path.join(root, 'second-')), record.id, [{ name: 'footer', as: 'status-line', command: 'sleep 302' }]);
+  pane = footer.pane;
+  // The quit keys end the harness, so its shell has the foreground from then on.
+  const keys = rig.world.answer;
+  rig.world.answer = (request) => {
+    if (request.method === 'agent.send_keys') pane = undefined;
+    return keys(request);
+  };
+  assert.match(await context(id, rig).tool('agent_restart', { target: 'worker' }), /Restarted worker/);
 });
 
 test('a background-work question that arrives anyway is answered Stay, and the restart refuses with the count (issue #573)', async (t) => {

@@ -10,7 +10,7 @@
 // the source when the target cannot start it.
 import { acquired } from '../../src/core/authority.ts';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,6 +33,7 @@ import { claudeProjectDir } from '../../src/core/transcript.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
+import { claudeTree } from '../fixtures/claude-process-tree.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
@@ -641,15 +642,6 @@ test('a move of a child that left an unpushed commit in a second worktree it wor
   assert.deepEqual(startArgs(w.box), []);
 });
 
-/** The pids of a process's direct children, from ps. */
-function childPids(pid: number): { pid: number; command: string }[] {
-  return execFileSync('ps', ['-A', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' })
-    .split('\n')
-    .map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
-    .filter((match): match is RegExpExecArray => Boolean(match) && Number(match?.[2]) === pid)
-    .map((match) => ({ pid: Number(match[1]), command: match[3] ?? '' }));
-}
-
 test('a move of a child whose session runs a background job is refused by name, and its own servers do not count', async (t) => {
   let pane: { shell_pid: number; foreground_process_group_id: number } | undefined;
   const w = await world(t, { here: (_world, request) => (request.method === 'pane.process_info' && pane ? { result: { type: 'process_info', process_info: pane } } : undefined) });
@@ -659,25 +651,9 @@ test('a move of a child whose session runs a background job is refused by name, 
 
   // The pane's shell runs the harness, which runs a server of its own and a
   // shell for a background job, all carrying the child's id as a real tab does.
-  const script = path.join(w.root, 'harness.cjs');
-  fs.writeFileSync(script, "const { spawn } = require('node:child_process');\nspawn('sleep', ['301'], { stdio: 'ignore' });\nspawn('/bin/sh', ['-c', 'sleep 300; :'], { stdio: 'ignore' });\nsetInterval(() => {}, 1000);\n");
-  const shell = spawn('/bin/sh', ['-c', `"${process.execPath}" "${script}"; :`], { env: { ...process.env, BELLWETHER_CHILD: 'child-worker' }, detached: true, stdio: 'ignore' });
-  t.after(() => {
-    try {
-      process.kill(-(shell.pid as number), 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  });
-  let harnessPid = 0;
-  let job = 0;
-  for (let tries = 0; tries < 100 && !job; tries += 1) {
-    await delay(50);
-    harnessPid = childPids(shell.pid as number)[0]?.pid ?? 0;
-    job = harnessPid ? (childPids(harnessPid).find((entry) => entry.command.startsWith('/bin/sh'))?.pid ?? 0) : 0;
-  }
-  assert.ok(job, 'the background job started');
-  pane = { shell_pid: shell.pid as number, foreground_process_group_id: harnessPid };
+  const tree = await claudeTree(t, w.root, 'child-worker', [{ name: 'job', as: 'background-task', command: 'sleep 300' }]);
+  pane = tree.pane;
+  const job = tree.pids['job'];
 
   const refused = await moveChild(w.deps, w.parentId, { child: 'worker', cwd: dir(w.box.user, 'repo') }).catch((error: unknown) => error);
   assert.ok(refused instanceof MoveRefusedError, String(refused));

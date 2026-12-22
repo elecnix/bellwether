@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { adoptPane } from '../../src/core/adopt.ts';
+import { heldByAdoption } from '../../src/core/authority.ts';
 import { adoptedParentOf } from '../../src/core/adopted-session.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { emptyParent, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
@@ -146,6 +147,33 @@ test('a session resumed by hand in another pane, adopted again while its first r
   assert.equal(second.from, X, 'the reply says which pane ran the session before');
   assert.deepEqual(readParent(r.parentId)!.children.map((entry) => [entry.id, entry.paneId, entry.session?.value, entry.exitedAt ? 'exited' : 'live']), [[first, Y, S1, 'live']]);
 });
+
+// ParentOneRecord. The child first came by a spawn, or Bellwether relaunched an
+// adopted one, so the parent holds it as started. An adoption of its session in
+// another pane is still that child, and a second record would leave two holders.
+for (const [how, came] of [
+  ['a child this parent spawned', { origin: 'spawn' }],
+  ['a child this parent resumed', { origin: 'resume', launchedAt: '2026-12-17T10:00:00.000Z' }],
+  ['an adopted child Bellwether relaunched', { origin: 'adopt', launchedAt: '2026-12-17T10:00:00.000Z' }],
+] as const) {
+  for (const exited of [false, true]) {
+    test(`${how}, ${exited ? 'exited' : 'still recorded live in its old pane'}, whose session now runs in another pane, is adopted there as the same child`, async (t) => {
+      const r = await rig(t);
+      const at = '2026-12-13T10:00:00.000Z';
+      const first: ChildRecord = { id: 'c-first', name: 'triage', kind: 'claude', harness: 'claude-code', paneId: Y, host: 'local', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1, session: { kind: 'id', value: S1 }, ...came, ...(exited ? { exitedAt: at } : {}) };
+      saveParent({ ...readParent(r.parentId)!, children: [first] });
+      const adopted = await adoptPane(r.client, readParent(r.parentId)!, { target: X });
+      const children = readParent(r.parentId)!.children;
+      assert.deepEqual(children.map((entry) => entry.id), ['c-first'], 'one record for the session');
+      assert.equal(adopted.child.id, 'c-first');
+      assert.equal(adopted.revived, true);
+      assert.equal(children[0]!.paneId, X);
+      assert.equal(children[0]!.exitedAt, undefined);
+      assert.equal(children[0]!.startedAt, at, 'the record keeps its history');
+      assert.equal(heldByAdoption(children[0]!), true, 'Bellwether did not open this pane, so the parent holds the child by adoption');
+    });
+  }
+}
 
 test('a session resumed by hand in another pane after its exit was recorded is adopted again under its first id', async (t) => {
   const { r, first, watcher } = await adoptAndWatch(t);

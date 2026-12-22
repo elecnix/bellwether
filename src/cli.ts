@@ -53,12 +53,14 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { attemptClause, machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCron, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCron, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postKnowledgePuts, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
 import { readMemory, runsOn } from './daemon/relay-links.ts';
 import { describeClosedLink, endingOf } from './core/link-ending.ts';
+import { KNOWLEDGE_PUT_BATCH_MAX } from './daemon/protocol.ts';
+import type { KnowledgePutOutcome } from './core/knowledge-put.ts';
 import type { RelayHostState } from './daemon/protocol.ts';
 import { describePiTools, guardlessPiCopies } from './core/pi-extension.ts';
 import { describeClaudeTools, describeToolSource, findAmbientServers } from './core/tool-source.ts';
@@ -947,7 +949,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'observe', text: '  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it' },
   { verb: 'report', text: '  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]' },
   { verb: 'adopt', text: '  adopt PANE --child ID [--name NAME] [--machine M]  adopt a pane as a child of the session that runs this shell, whose child id is what proves it' },
-  { verb: 'knowledge', text: '  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions' },
+  { verb: 'knowledge', text: '  knowledge <write|put|check|search|consult>    the paragraph an agent leaves, the entries another tool pushes in, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions' },
   { verb: 'claude-hook', text: '  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout' },
   { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--channels JSON] [--stuck-ms MS] [--inactive-ms MS] [--brief-stdin yes]' },
   { verb: 'relay-cleanup', text: '  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote' },
@@ -1288,7 +1290,7 @@ function knowledgeResultLines(entry: KnowledgeEntry): string[] {
   const facts = [
     entry.knownAsOf ? `last working turn ${entry.knownAsOf}` : 'no working turn recorded',
     ...(entry.handle ? [`handle ${entry.handle}`] : []),
-    ...(entry.description ? [`description written ${entry.description.writtenAt} by ${entry.description.writtenBy === 'parent' ? 'its parent' : 'the agent'}`] : []),
+    ...(entry.description ? [`description written ${entry.description.writtenAt} by ${entry.description.writtenBy === 'parent' ? 'its parent' : entry.description.writtenBy === 'pushed' ? `a push from ${entry.description.pushedBy ?? 'outside'}` : 'the agent'}`] : []),
     ...(entry.contextTokens === undefined ? [] : [`a resume loads about ${Math.round(entry.contextTokens / 1000)}k tokens`]),
   ];
   lines.push(`  ${facts.join('; ')}`);
@@ -1403,8 +1405,40 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     console.log(await postKnowledge({ childId, workedOn: parts.workedOn, canAnswer: parts.canAnswer, wouldReread: parts.wouldReread, doNotResume: parts.doNotResume }));
     return 0;
   }
-  console.log('Usage: bellwether knowledge <write|check|search|consult>');
+  if (verb === 'put') {
+    // A pusher writes entries from outside: one JSON line per session on standard input, one outcome per line on standard output.
+    const values = exactFlags(rest, ['if-absent']);
+    const ifAbsentFlag = values['if-absent'] ?? 'no';
+    if (ifAbsentFlag !== 'yes' && ifAbsentFlag !== 'no') throw new Error('--if-absent takes yes or no. With yes, every paragraph an entry already holds stands; with no, a push may replace a paragraph an earlier push wrote, and never one the agent or its parent wrote.');
+    const ifAbsent = ifAbsentFlag === 'yes';
+    const lines = fs.readFileSync(0, 'utf8').split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+    let refused = 0;
+    for (let first = 0; first < lines.length; first += KNOWLEDGE_PUT_BATCH_MAX) {
+      const chunk = lines.slice(first, first + KNOWLEDGE_PUT_BATCH_MAX);
+      const unreadable = new Set<number>();
+      const entries = chunk.map((line, index) => {
+        try {
+          const value: unknown = JSON.parse(line);
+          if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>;
+        } catch {
+          // Reported below as a refused line, so one bad line does not stop the rest.
+        }
+        unreadable.add(index);
+        return {};
+      });
+      const outcomes = JSON.parse(await postKnowledgePuts(entries, ifAbsent)) as KnowledgePutOutcome[];
+      let next = 0;
+      chunk.forEach((_line, index) => {
+        const outcome: KnowledgePutOutcome = unreadable.has(index) ? { result: 'refused', findings: ['A line must be a JSON object.'] } : (outcomes[next++] as KnowledgePutOutcome);
+        if (outcome.result === 'refused') refused += 1;
+        console.log(JSON.stringify(outcome));
+      });
+    }
+    return refused > 0 ? 1 : 0;
+  }
+  console.log('Usage: bellwether knowledge <write|put|check|search|consult>');
   console.log('  write --child ID --worked-on TEXT --can-answer TEXT --would-reread TEXT --do-not-resume TEXT');
+  console.log('  put [--if-absent yes|no]                  store the entries one JSON line per session on stdin, and print one JSON outcome per line: written, kept, noted or refused');
   console.log('  check                                    run the rule set over every stored description');
   console.log('  search [TERM...] [--json] [--limit N]    the entries that match every term, a described one above one that says nothing');
   console.log('  consult ENTRY [--from ADDRESS] [--label L]  bring a retired agent back to answer questions, from the entry that outlives every record about it');

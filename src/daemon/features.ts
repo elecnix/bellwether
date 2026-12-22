@@ -85,6 +85,9 @@ const PR_KNOWLEDGE_WRITE = 525;
 /** The pull request that brought channels a person adds once and a restart changes (issue #561). */
 const PR_CHANNELS = 567;
 
+/** The pull request that let another tool push knowledge entries through the daemon (issue #501). Set when it opens. */
+const PR_KNOWLEDGE_PUT = 0;
+
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;
 
@@ -554,6 +557,12 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.24', {
     knowledge: 'A session writes its knowledge entry from its shell, naming the child id its record goes by, so a session whose Bellwether adapter never loaded leaves a paragraph before its session ends.',
   }, [PR_KNOWLEDGE_WRITE]),
+  // Another tool pushes entries from outside, one JSON line per session, and
+  // Bellwether stores only what a line gives it (issue #501). A daemon that
+  // predates the request answers unknown_type, which the command names.
+  ...brought('request', 6, '0.1.47', {
+    'knowledge-put': 'A tool outside Bellwether pushes knowledge entries through the daemon, one JSON line per session, and a pushed paragraph never replaces one the agent or its parent wrote.',
+  }, [PR_KNOWLEDGE_PUT]),
   // A retired agent comes back to answer questions from the entry that
   // outlives every record about it, and the entry records the stage. A daemon
   // that predates the request answers unknown_type, which the command names.

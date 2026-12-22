@@ -52,6 +52,27 @@ That command takes the child id the record goes by, and this machine's registry 
 
 The command checks that child id and checks no caller, so any process of the same user can rewrite an entry it can name. An entry is a file of mode 0600 on the machine that wrote it.
 
+## A push from outside
+
+Another tool that learned something about a session, such as a keyword index, pushes that session's entry into Bellwether. Bellwether stores what the push gives it and nothing else: the push supplies every field, and Bellwether's code stays unaware of the tool that sends it. `bellwether knowledge put` reads one JSON object per line on standard input and prints one JSON outcome per line. The command sends lines to the daemon, the only writer of entries, 200 at a time.
+
+```sh
+bellwether knowledge put --if-absent yes <<'LINES'
+{"pushedBy":"example-index","kind":"pi","session":"0190a3f2-0e63-7c40-bd3e-000000000000","cwd":"/work/repo","repo":"example/repo","branch":"main","handle":"cc-example-heron-09","knownAsOf":"2026-12-01T12:00:00.000Z","workedOn":"the relay between two machines","canAnswer":"why a link waits for a drain","wouldReread":"the transcript","doNotResume":"for a change to the CLI"}
+LINES
+```
+
+A line gives the harness `kind` and its `session`, the folder `cwd`, and when known the repository, the branch, the route, the signing `handle`, the end of the last working turn as `knownAsOf`, and the transcript path. `pushedBy` labels the pusher, in at most 60 characters. The paragraph comes as `workedOn`, `canAnswer`, `wouldReread` and `doNotResume`. A line without those four records the session's facts and leaves its paragraph as it was. Bellwether stamps each entry with its own machine's host name and machine id.
+
+Every line prints one outcome with the entry's key:
+
+- `written`: the entry now contains the paragraph from the line. A push never replaces a paragraph that the agent or its parent wrote. It can replace a paragraph that an earlier push wrote, so better keywords make a better paragraph. With `--if-absent yes`, every existing paragraph stands, whoever wrote it. The flag defaults to `no`.
+- `kept`: an existing paragraph stood, and `by` names its writer, `agent`, `parent` or `pushed`. The line still fills in a field missing from the entry, such as the signing handle, and never replaces a value already present.
+- `noted`: the line gave no paragraph, so the entry gained only the facts from the line.
+- `refused`: the line failed the rule set, and the outcome lists every finding. A refused line leaves the store untouched, its facts included, and a line that isn't a JSON object also gets `refused`. When any line gets `refused`, the command exits with status 1.
+
+In a pushed paragraph, `writtenBy: pushed` and `pushedBy` names the pusher's label. Because a search result shows the label, a reader can weigh that paragraph below one an agent wrote about its own work. As with `knowledge write`, the command checks no caller, so any process of the same user can push entries.
+
 ## The rule set
 
 `src/core/knowledge-shape.ts` holds the rules, and they run before the store writes anything:

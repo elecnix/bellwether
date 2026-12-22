@@ -1753,6 +1753,36 @@ export async function daemonConsult(request: { target: string; from?: string; pa
  * the session in its registry or its relay records. Resolves with the daemon's
  * answer, which names the entry and what a reader sees beside it.
  */
+/**
+ * Push lines to the daemon: `bellwether knowledge put`. Each of at most
+ * `KNOWLEDGE_PUT_BATCH_MAX` entries is one JSON line, and the daemon answers
+ * one outcome per line, in order, as JSON text.
+ */
+export async function postKnowledgePuts(entries: Record<string, unknown>[], ifAbsent: boolean, options: ConnectOptions = {}): Promise<string> {
+  const home = options.home ?? bellwetherHome();
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  await ensureDaemon(home, socketPath, options.entry, options.log);
+  const line = formatRequest({ type: 'knowledge-put', id: 'kp1', ifAbsent, entries });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reply = await askOnce(socketPath, line, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (reply.type === 'result' && reply.retry) {
+      await waitWhileMarkerHeld(startingMarker(home), Date.now() + HANDOVER_TIMEOUT_MS);
+      continue;
+    }
+    if (reply.type === 'result') {
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.text ?? '';
+    }
+    if (reply.type === 'error' && reply.code === 'unknown_type') {
+      const lock = readLock(home);
+      throw new Error(missingFeatureMessage('knowledge-put', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+    }
+    if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
+    throw new Error(`the daemon answered ${reply.type} to a knowledge push`);
+  }
+  throw new Error(`the daemon on ${socketPath} did not take the knowledge push`);
+}
+
 export async function postKnowledge(knowledge: KnowledgeRequest['knowledge'], options: ConnectOptions = {}): Promise<string> {
   const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);

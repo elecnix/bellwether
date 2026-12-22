@@ -169,6 +169,9 @@ export const PROTOCOL_HISTORY: readonly { protocol: number; breaks: boolean; cha
  * every protocol back to the last breaking bump, and a bump marked
  * `breaks: false` leaves the floor where it is.
  */
+/** The most lines one `knowledge-put` request carries, so one push stays one short read and write. */
+export const KNOWLEDGE_PUT_BATCH_MAX = 200;
+
 export const MIN_CLIENT_PROTOCOL = Math.max(1, ...PROTOCOL_HISTORY.filter((entry) => entry.breaks).map((entry) => entry.protocol));
 
 /**
@@ -374,6 +377,22 @@ export interface KnowledgeRequest {
     wouldReread: string;
     doNotResume: string;
   };
+}
+
+/**
+ * `bellwether knowledge put`: push one or more sessions' entries from outside
+ * (issue #501). Each entry is one JSON line as the command read it, and the
+ * daemon stores what a line gives it: it opens no transcript and knows no
+ * tool. Needs no hello. A daemon that predates it answers unknown_type, and
+ * the command names the release that brought it.
+ */
+export interface KnowledgePutRequest {
+  type: 'knowledge-put';
+  id: string;
+  /** Leave every paragraph an entry already holds, whoever pushed it. */
+  ifAbsent: boolean;
+  /** The lines as read from standard input, each checked by the daemon. */
+  entries: Record<string, unknown>[];
 }
 
 /**
@@ -1399,7 +1418,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgePutRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1418,6 +1437,7 @@ export const REQUEST_TYPES = [
   'watch',
   'report',
   'knowledge',
+  'knowledge-put',
   'knowledge-consult',
   'adopt',
   'relay-subscribe',
@@ -2104,6 +2124,18 @@ export function parseRequest(line: string): DaemonRequest {
       if (!childId) throw new ProtocolError('invalid_knowledge', 'a knowledge write needs a child id');
       const part = (name: string): string => (typeof knowledge[name] === 'string' ? (knowledge[name] as string) : '');
       return { type: 'knowledge', id, knowledge: { childId, workedOn: part('workedOn'), canAnswer: part('canAnswer'), wouldReread: part('wouldReread'), doNotResume: part('doNotResume') } };
+    }
+    case 'knowledge-put': {
+      const id = text(value['id']);
+      if (!id) throw new ProtocolError('invalid_knowledge', 'a knowledge push needs an id');
+      const ifAbsent = value['ifAbsent'];
+      if (typeof ifAbsent !== 'boolean') throw new ProtocolError('invalid_knowledge', 'a knowledge push needs ifAbsent, true or false');
+      const entries = value['entries'];
+      if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== 'object' || entry === null || Array.isArray(entry))) {
+        throw new ProtocolError('invalid_knowledge', 'a knowledge push needs entries, an array of JSON objects');
+      }
+      if (entries.length > KNOWLEDGE_PUT_BATCH_MAX) throw new ProtocolError('invalid_knowledge', `a knowledge push takes at most ${KNOWLEDGE_PUT_BATCH_MAX} entries; send the rest in another request`);
+      return { type: 'knowledge-put', id, ifAbsent, entries: entries as Record<string, unknown>[] };
     }
     case 'knowledge-consult': {
       const id = text(value['id']);

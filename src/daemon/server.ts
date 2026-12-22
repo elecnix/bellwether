@@ -80,6 +80,7 @@ import { updateChild } from '../core/registry.ts';
 import { MUTE_GRACE_MS, judgedForMute, muteText, refusedHelloRemedy } from '../core/mute.ts';
 import { muteEnded, muteFound } from '../core/incarnation.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
+import { applyKnowledgePut, parseKnowledgePut } from '../core/knowledge-put.ts';
 import { adoptFromShell } from '../core/adopt-shell.ts';
 import { consultKnowledge } from '../core/knowledge-consult.ts';
 import { backfillKnowledgeHandles, endStaleConsultations } from '../core/knowledge-lineage.ts';
@@ -2963,6 +2964,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         try {
           const { childId, workedOn, canAnswer, wouldReread, doNotResume } = request.knowledge;
           reply({ type: 'result', id: request.id, text: writeKnowledgeByChildId(childId, { workedOn, canAnswer, wouldReread, doNotResume }) });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        } finally {
+          inFlight -= 1;
+        }
+        return;
+      }
+      if (request.type === 'knowledge-put') {
+        // A pusher writes entries from outside. Bellwether stores only what a line gives it.
+        if (drainingSince !== undefined) {
+          reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; push the knowledge entries again in a moment', retry: true });
+          return;
+        }
+        inFlight += 1;
+        try {
+          const outcomes = request.entries.map((entry) => {
+            const parsed = parseKnowledgePut(entry);
+            if (!parsed.ok) return [{ result: 'refused' as const, ...(parsed.key ? { key: parsed.key } : {}), findings: parsed.findings }];
+            return applyKnowledgePut(parsed.put, request.ifAbsent);
+          });
+          reply({ type: 'result', id: request.id, text: JSON.stringify(outcomes.flat()) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
         } finally {

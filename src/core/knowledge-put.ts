@@ -108,17 +108,28 @@ export function parseKnowledgePut(value: unknown): KnowledgePutParsed {
   return { ok: true, put: { pushedBy: pushedBy as string, card, ...(handle ? { handle } : {}), ...(knownAsOf ? { knownAsOf } : {}), ...(transcriptPath ? { transcriptPath } : {}), parts } };
 }
 
-/** Keep the paragraph that stands, and fill only what the entry lacks. */
-function fill(kept: KnowledgeEntry, put: KnowledgePut): void {
-  const card = kept.card as KnowledgeCard;
-  if (!card.cwd && put.card.cwd) card.cwd = put.card.cwd;
-  if (!card.repo && put.card.repo) card.repo = put.card.repo;
-  if (!card.branch && put.card.branch) card.branch = put.card.branch;
-  if (!card.route && put.card.route) card.route = put.card.route;
-  if (!card.routeTier && put.card.routeTier) card.routeTier = put.card.routeTier;
-  if (!kept.handle && put.handle) kept.handle = put.handle;
-  if (!kept.knownAsOf && put.knownAsOf) kept.knownAsOf = put.knownAsOf;
-  if (put.transcriptPath && !kept.transcript?.path) kept.transcript = { ...kept.transcript, path: put.transcriptPath };
+/**
+ * The entry with only the fields it lacks filled in, as a new object: the
+ * fields a child record owns, such as `cwd`, `handle` and `knownAsOf`, go
+ * through their owners on a child, and an entry filled here is no child.
+ */
+function filled(kept: KnowledgeEntry, put: KnowledgePut): KnowledgeEntry {
+  const card = kept.card;
+  const nextCard: KnowledgeCard = {
+    ...card,
+    ...(!card.cwd && put.card.cwd ? { cwd: put.card.cwd } : {}),
+    ...(!card.repo && put.card.repo ? { repo: put.card.repo } : {}),
+    ...(!card.branch && put.card.branch ? { branch: put.card.branch } : {}),
+    ...(!card.route && put.card.route ? { route: put.card.route } : {}),
+    ...(!card.routeTier && put.card.routeTier ? { routeTier: put.card.routeTier } : {}),
+  };
+  return {
+    ...kept,
+    card: nextCard,
+    ...(!kept.handle && put.handle ? { handle: put.handle } : {}),
+    ...(!kept.knownAsOf && put.knownAsOf ? { knownAsOf: put.knownAsOf } : {}),
+    ...(put.transcriptPath && !kept.transcript?.path ? { transcript: { ...kept.transcript, path: put.transcriptPath } } : {}),
+  };
 }
 
 /**
@@ -140,23 +151,21 @@ export function applyKnowledgePut(put: KnowledgePut, ifAbsent: boolean, at = new
   const current = existing?.description;
   if (put.parts && current) {
     if (current.writtenBy !== 'pushed' || ifAbsent) {
-      if (existing) store().updateKnowledge(key, (kept) => fill(kept, put));
+      if (existing) store().updateKnowledge(key, (kept) => Object.assign(kept, filled(kept, put)));
       return [{ result: 'kept', key, by: current.writtenBy }];
     }
   }
   if (!existing) {
     const card: KnowledgeCard = { ...put.card, ...here() };
-    const entry = newKnowledgeEntry(card);
-    if (put.handle) entry.handle = put.handle;
-    if (put.knownAsOf) entry.knownAsOf = put.knownAsOf;
-    if (put.transcriptPath) entry.transcript = { path: put.transcriptPath };
-    if (description) entry.description = description;
-    store().putKnowledge(entry);
+    store().putKnowledge({
+      ...newKnowledgeEntry(card),
+      ...(put.handle ? { handle: put.handle } : {}),
+      ...(put.knownAsOf ? { knownAsOf: put.knownAsOf } : {}),
+      ...(put.transcriptPath ? { transcript: { path: put.transcriptPath } } : {}),
+      ...(description ? { description } : {}),
+    });
     return [{ result: description ? 'written' : 'noted', key }];
   }
-  store().updateKnowledge(key, (kept) => {
-    fill(kept, put);
-    if (description) kept.description = description;
-  });
+  store().updateKnowledge(key, (kept) => Object.assign(kept, filled(kept, put), description ? { description } : {}));
   return [{ result: description ? 'written' : 'noted', key }];
 }

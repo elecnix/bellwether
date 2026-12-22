@@ -85,8 +85,8 @@ const PR_KNOWLEDGE_WRITE = 525;
 /** The pull request that brought channels a person adds once and a restart changes (issue #561). */
 const PR_CHANNELS = 567;
 
-/** The pull request that let another tool push knowledge entries through the daemon (issue #501). Set when it opens. */
-const PR_KNOWLEDGE_PUT = 0;
+/** The pull request that let another tool push knowledge entries through the daemon (issue #501). */
+const PR_KNOWLEDGE_PUT = 901;
 
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;

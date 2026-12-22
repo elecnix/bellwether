@@ -304,5 +304,16 @@ export const claude: HarnessEntry = {
   // arriving as a second flag Claude Code would drop.
   launchSettings: true,
   classify: { status: 'herdr', dialogs: { from: 'hook' }, activity: 'transcript' },
+  // Read from the processes of Claude Code 2.1.354. Its Bash and Monitor tools
+  // run each command in a shell that first sources the session's shell
+  // snapshot, and Bash sends the output to the task's own file. A status line,
+  // a hook and an MCP server get neither, and Claude Code gives each of them
+  // CLAUDE_PROJECT_DIR, which no command of the model's has.
+  tasks: {
+    shell: /\/shell-snapshots\/snapshot-/,
+    output: /\/tasks\/[A-Za-z0-9_-]+\.output$/,
+    taskVariable: 'CLAUDE_CODE_EXECPATH',
+    ownVariable: 'CLAUDE_PROJECT_DIR',
+  },
   movable: true,
 };

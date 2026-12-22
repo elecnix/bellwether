@@ -29,6 +29,7 @@ import { restartFailureLines, restartNoticeFor, restartNoticeTold, type RestartH
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
+import { claudeTree } from '../fixtures/claude-process-tree.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStart, harnessStarts, type HarnessStartRequest } from '../fixtures/fake-herdr.ts';
 import { CLAUDE_DRAFT, CLAUDE_EMPTY, PERMISSION_DIMMED, TYPED } from '../fixtures/ghost-screens.ts';
 import { SHELL_PROMPT } from '../fixtures/fake-world.ts';
@@ -1691,6 +1692,34 @@ test('a shell task whose process is gone no longer refuses the restart it left b
   assert.match(text, /Restarted worker/, text);
   assert.ok(calls(rig.fake, 'agent.send_keys').length > 0, 'the quit keys went out');
   assert.equal(rig.world.panes.get('w1:p3')?.agent_session?.value, 'sess-1', 'the session came back in its pane');
+});
+
+test("a status line running at the restart doesn't keep a dead shell task alive, and a live task still refuses", async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-status-line');
+  const record = worker({ origin: 'adopt', transcript: transcriptWith(['bash_x1']) });
+  upsertChild(id, record);
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  let pane: { shell_pid: number; foreground_process_group_id: number } | undefined;
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => (request.method === 'pane.process_info' && pane ? { type: 'pane_process_info', process_info: pane } : answer(request));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-tree-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  pane = (await claudeTree(t, root, record.id, [{ name: 'job', as: 'background-task', command: 'sleep 300' }])).pane;
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker has 1 background task still running/);
+  process.kill(-pane.shell_pid, 'SIGKILL');
+
+  const footer = await claudeTree(t, fs.mkdtempSync(path.join(root, 'second-')), record.id, [{ name: 'footer', as: 'status-line', command: 'sleep 302' }]);
+  pane = footer.pane;
+  // The quit keys end the harness, so its shell has the foreground from then on.
+  const keys = rig.world.answer;
+  rig.world.answer = (request) => {
+    if (request.method === 'agent.send_keys') pane = undefined;
+    return keys(request);
+  };
+  assert.match(await context(id, rig).tool('agent_restart', { target: 'worker' }), /Restarted worker/);
 });
 
 test('a background-work question that arrives anyway is answered Stay, and the restart refuses with the count (issue #573)', async (t) => {

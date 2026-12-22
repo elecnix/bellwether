@@ -45,7 +45,7 @@ A move takes no `model_map`: to run a pi child on another pair at the destinatio
 
 A session crosses to the other machine, but its processes and worktrees remain on the source. The source machine checks two things before the move changes anything. Each item it finds appears in the refusal.
 
-- **A background job.** A process belongs to the child when its environment has the child's id, or when it descends from the pane's shell. That covers the pane's shell, the harness and its servers, all of which belong to the child. The second rule matters on macOS, whose `ps -E` hides a system binary's environment, while a job usually runs under `/bin/sh` or `/bin/bash`. A move happens only between turns, so any shell the harness started that still runs is a background job, such as a gate suite or a `gh monitor` watch. So does a program the harness started more than a minute after its own start, such as the `gh monitor` that a pi extension runs, because the harness starts its servers as the session opens. A watch never finishes on its own, so a move always cuts it. A process outside the harness's tree counts when its environment has the id, which is how an orphan of a finished shell still counts. Closing the tab ends every job, and the session on the target would then wait for a result that never arrives. The refusal gives each job's process id and command line.
+- **A background job.** A process belongs to the child when its environment has the child's id, or when it descends from the pane's shell. That covers the pane's shell, the harness and its servers, all of which belong to the child. The second rule matters on macOS, whose `ps -E` hides a system binary's environment, while a job usually runs under `/bin/sh` or `/bin/bash`. A move happens only between turns, so a command the model started that still runs is a background job, such as a gate suite or a `gh monitor` watch. [Which processes are the harness's own](#which-processes-are-the-harnesss-own) says how Bellwether tells one from a status line. A watch never finishes on its own, so a move always cuts it. A process outside the harness's tree counts when its environment has the id, which is how an orphan of a finished shell still counts. Closing the tab ends every job, and the session on the target would then wait for a result that never arrives. The refusal gives each job's process id and command line.
 - **A worktree with work that exists only there.** Checked directories are the child's working directory and each directory that the transcript shows the session working in. Claude Code records a working directory on each transcript entry, and each tool call's input holds paths. Bellwether skips output that a tool printed back. It checks each linked worktree among them, but not a main worktree or one where another live child stands. Retirement's checks judge each worktree. Such a worktree passes when it has no uncommitted path and no stash on its branch, and when a merge, a push or a merged pull request covers that branch. A branch without a commit of its own passes too, because a move doesn't leave any work of that branch on the source, though retirement keeps such a worktree. A detached HEAD counts as unproven, as it does for retirement.
 
 Bellwether refuses too when it cannot tell, which happens if herdr does not report the pane's shell and foreground process, or if Bellwether on the source predates this check.
@@ -53,6 +53,22 @@ Bellwether refuses too when it cannot tell, which happens if herdr does not repo
 After the move, a `request_retirement` from the child reaches the parent's daemon. That daemon retires each worktree the child left on the parent's machine, including one from an earlier move. For a worktree on another machine, it asks the daemon there to take the proofs and retire it. The record keeps every place the child left under `departures`, and the newest as `movedFrom` ([Retiring a child there](remote-machines.md#retiring-a-child-there)).
 
 To move anyway, pass `accept_loss`, or `--accept-loss` to `bellwether move`. With that flag, the reply lists what the move left behind, and the `moved` line in `move.log` keeps the same list under `leftBehind`. Bellwether never changes a worktree or stops a job during a move.
+
+### Which processes are the harness's own
+
+Claude Code runs commands for its own use: the status line, hooks, MCP servers and small helpers such as `caffeinate`. A move ends all of these without a refusal, because no turn waits for what they print.
+
+The name of the command plays no part. A process under Claude Code counts as a background job when one of these facts shows that the model started it:
+
+- Claude Code started it in a shell that sources a `shell-snapshots/` file, which happens for each command that the model gives to Bash or to Monitor.
+- Standard output goes to the task's own `tasks/<id>.output` file.
+- The environment has `CLAUDE_CODE_EXECPATH` and lacks `CLAUDE_PROJECT_DIR`. Claude Code gives the second variable to its own children alone.
+
+`CLAUDE_PROJECT_DIR` also marks a process that a hook left running, so that one doesn't count either. A shell whose output Bellwether cannot read still counts, because a refusal costs less than a lost job.
+
+For pi, there are no such facts to read, so each shell that pi started counts, and so does a program it started more than a minute after its own start, such as the `gh monitor` that an extension runs. Pi starts its servers as the session opens.
+
+A restart uses the same rule when it checks whether [a session's background work](recovery.md) still runs.
 
 ## Order of operations
 

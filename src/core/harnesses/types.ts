@@ -319,6 +319,22 @@ export interface Conversation {
 }
 
 /**
+ * What a harness itself sets up for a process its model started, and for one
+ * it runs for its own use. Each is a fact about how the harness starts a
+ * process, never the name of the command it runs.
+ */
+export interface TaskEvidence {
+  /** Matches the command line of the shell the harness runs a model's command in. */
+  shell: RegExp;
+  /** Matches the file the harness sends a task's output to. */
+  output: RegExp;
+  /** A variable in the environment of the model's commands alone. */
+  taskVariable: string;
+  /** A variable in the environment of the harness's own children alone. It outranks `taskVariable`. */
+  ownVariable: string;
+}
+
+/**
  * Which of a child's states Bellwether reads from an API, and which from its
  * screen. herdr's status covers working, idle, blocked and done for every
  * kind herdr detects. A dialog that herdr reports as idle is named by the
@@ -627,6 +643,12 @@ export interface HarnessEntry extends HarnessDescriptor {
    * and a verb that needs a pane, such as a restart or a move, refuses it.
    */
   runs?: ServerRuns;
+  /**
+   * How a task the model started differs from the harness's own children, such
+   * as a status line, a hook or an MCP server. A harness that leaves this out
+   * has each shell under it counted as the model's.
+   */
+  tasks?: TaskEvidence;
   /** Whether agent_move can copy and resume this harness's session on another machine. */
   movable: boolean;
   /**

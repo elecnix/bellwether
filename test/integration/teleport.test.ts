@@ -26,6 +26,7 @@ import type { ChildRecord } from '../../src/core/types.ts';
 import { harnessStart, harnessStarts } from '../fixtures/fake-herdr.ts';
 import { brokenPi, childRecord, claudeHere, dir, harness, TRANSCRIPT, twoMachines, type Machine, type TwoMachines } from '../fixtures/two-machines.ts';
 import { CLAUDE_DRAFT, CLAUDE_EMPTY, TYPED } from '../fixtures/ghost-screens.ts';
+import { claudeTree } from '../fixtures/claude-process-tree.ts';
 import { piSessionDirName } from '../../src/core/move-plan.ts';
 
 interface Push {
@@ -495,6 +496,34 @@ test('a loose process in an adopted pane refuses with the pane open, and accept_
   assert.equal(w.here.world.panes.has('w1:p3'), false);
   assert.ok(w.here.world.panes.has('w1:p5'), 'the other pane of its tab stays open');
   assert.match(teleportReply(result).join('\n'), /Pane w1:p3, which Bellwether did not open, was closed on the machine worker left as accept_loss asked, which ended process 230 \(`npm test`\) in the pane's tree, and 1 other pane of its tab stayed open\./);
+});
+
+test("a teleport goes ahead beside the harness's own status line, and still refuses a background task the session started", async (t) => {
+  let pane: { shell_pid: number; foreground_process_group_id: number } | undefined;
+  const w = await twoMachines(t, { here: (_world, request) => (request.method === 'pane.process_info' && pane ? { result: { type: 'process_info', process_info: pane } } : undefined) });
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  claudeHere(w, dir(w.here.user, 'src', 'repo'));
+  const boxCwd = dir(w.box.user, 'repo');
+  const session = fakeSession(w, true);
+
+  const busy = await claudeTree(t, w.root, 'child-worker', [
+    { name: 'footer', as: 'status-line', command: 'sleep 302' },
+    { name: 'job', as: 'background-task', command: 'sleep 300' },
+  ]);
+  pane = busy.pane;
+  const refused = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd }).catch((error: unknown) => error);
+  assert.ok(refused instanceof TeleportRefusedError, String(refused));
+  assert.ok(refused.message.includes(`worker runs a background job on this machine: process ${busy.pids['job']} (\`sleep 300\`).`), refused.message);
+  assert.doesNotMatch(refused.message, /sleep 302/, 'the status line is the harness\'s own');
+  untouched(w);
+
+  // The task ended, and the status line alone still runs.
+  process.kill(-busy.pane.shell_pid, 'SIGKILL');
+  pane = (await claudeTree(t, dir(w.root, 'second'), 'child-worker', [{ name: 'footer', as: 'status-line', command: 'sleep 302' }])).pane;
+  const result = await teleportChild(deps(w, session.inbox), w.parentId, { child: 'worker', machine: 'box', cwd: boxCwd });
+  assert.equal(result.child.host, 'box');
+  assert.deepEqual(result.leftBehind, []);
 });
 
 test('unsent text in an adopted pane refuses, and close_adopted: true closes the pane and quotes the draft it discarded (issue #858)', async (t) => {

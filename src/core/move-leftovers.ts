@@ -12,7 +12,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { adoptedCloseNote } from './adopted-pane.ts';
-import { locateTranscript } from './harnesses/index.ts';
+import { harnessNamed, locateTranscript } from './harnesses/index.ts';
+import type { TaskEvidence } from './harnesses/types.ts';
 import { bellwetherHome } from './paths.ts';
 import { realRetireOps, workChecks, type RetireOps } from './retire.ts';
 import type { MovableHarness } from './move-plan.ts';
@@ -27,6 +28,14 @@ export interface ProcessEntry {
   carriesChild: boolean;
   /** When it started, in seconds on any clock the whole table shares. Undefined when the table cannot say. */
   startedAt?: number;
+  /**
+   * Whom its environment says it runs for: the model, or the harness itself.
+   * Undefined when the environment names neither or cannot be read, as macOS
+   * hides a system binary's.
+   */
+  runsFor?: 'model' | 'harness';
+  /** Whether a shell's output goes to a file the harness keeps for a task. Undefined when that could not be read. */
+  taskOutput?: boolean;
 }
 
 /** A background job: the topmost process of one, with its command line. */
@@ -79,6 +88,31 @@ export function isShell(command: string): boolean {
   return SHELLS.has(path.basename(program).replace(/^-/, ''));
 }
 
+/**
+ * Whom a process runs for, from the first environment under it that says.
+ * macOS hides the environment of the system shell at the top of a tree, and
+ * shows that of the `node` or `jq` the shell runs. `inherited` is what the
+ * harness's own environment says: a session started from another session's
+ * shell hands that variable to everything it runs, so it tells nothing here.
+ */
+function runsFor(entry: ProcessEntry, children: Map<number, ProcessEntry[]>, inherited: ProcessEntry['runsFor']): ProcessEntry['runsFor'] {
+  const queue = [entry];
+  for (const at of queue) {
+    if (at.runsFor && at.runsFor !== inherited) return at.runsFor;
+    queue.push(...(children.get(at.pid) ?? []));
+  }
+  return undefined;
+}
+
+/** Whether the model started this child of the harness, by the evidence its harness entry declares. */
+function startedByModel(entry: ProcessEntry, children: Map<number, ProcessEntry[]>, tasks: TaskEvidence, inherited: ProcessEntry['runsFor']): boolean {
+  if (isShell(entry.command) && tasks.shell.test(entry.command)) return true;
+  if (entry.taskOutput) return true;
+  const by = runsFor(entry, children, inherited);
+  if (by) return by === 'model';
+  return isShell(entry.command) && entry.taskOutput === undefined;
+}
+
 /** A command line short enough for a refusal. */
 function shortCommand(command: string): string {
   const flat = command.replace(/\s+/g, ' ').trim();
@@ -98,8 +132,15 @@ function shortCommand(command: string): string {
  * init, is one too. Each job is reported once, by its topmost process, and
  * shown by the first command under its shells, because a harness's shell
  * line is mostly its own setup.
+ *
+ * A harness also runs shells for its own use, such as Claude Code's status
+ * line and hooks, whose results never reach the conversation. When its entry
+ * declares `tasks`, a process under the harness counts only on evidence that
+ * the model started it, and a process the environment gives to the harness
+ * never counts, wherever it sits. A shell whose output could not be read
+ * still counts, so a failed read never lets a move cut a job off.
  */
-export function backgroundJobs(table: ProcessEntry[], pane: ProcessInfo | undefined): BackgroundJob[] | { unknown: string } {
+export function backgroundJobs(table: ProcessEntry[], pane: ProcessInfo | undefined, tasks?: TaskEvidence): BackgroundJob[] | { unknown: string } {
   const carriers = table.filter((entry) => entry.carriesChild);
   if (!pane) return carriers.length ? { unknown: "herdr did not report the pane's shell and foreground process, so Bellwether cannot tell the harness from a job" } : [];
   // A process belongs to the child when its environment carries the id, or when it descends from
@@ -118,15 +159,15 @@ export function backgroundJobs(table: ProcessEntry[], pane: ProcessInfo | undefi
   if (!members.length) return [];
   const byPid = new Map(members.map((entry) => [entry.pid, entry]));
   const owned = new Set<number>([pane.shellPid]);
+  const walk = (pid: number): void => {
+    owned.add(pid);
+    for (const entry of children.get(pid) ?? []) walk(entry.pid);
+  };
   const harness = pane.foregroundGroup !== pane.shellPid ? byPid.get(pane.foregroundGroup) : undefined;
   if (harness) {
     owned.add(harness.pid);
-    const walk = (pid: number): void => {
-      owned.add(pid);
-      for (const entry of children.get(pid) ?? []) walk(entry.pid);
-    };
     const server = (entry: ProcessEntry): boolean => !isShell(entry.command) && (entry.startedAt === undefined || harness.startedAt === undefined || entry.startedAt - harness.startedAt <= HARNESS_STARTUP_S);
-    for (const entry of children.get(harness.pid) ?? []) if (server(entry)) walk(entry.pid);
+    for (const entry of children.get(harness.pid) ?? []) if (server(entry) || (tasks && !startedByModel(entry, children, tasks, harness.runsFor))) walk(entry.pid);
   }
   const loose = members.filter((entry) => !owned.has(entry.pid));
   const looseIds = new Set(loose.map((entry) => entry.pid));
@@ -139,7 +180,8 @@ export function backgroundJobs(table: ProcessEntry[], pane: ProcessInfo | undefi
     }
     return at.command;
   };
-  return loose.filter((entry) => !looseIds.has(entry.ppid)).map((entry) => ({ pid: entry.pid, command: shortCommand(shown(entry)) }));
+  const outlived = (entry: ProcessEntry): boolean => tasks !== undefined && !entry.taskOutput && !tasks.shell.test(entry.command) && runsFor(entry, children, harness?.runsFor) === 'harness';
+  return loose.filter((entry) => !looseIds.has(entry.ppid) && !outlived(entry)).map((entry) => ({ pid: entry.pid, command: shortCommand(shown(entry)) }));
 }
 
 const ABSOLUTE_PATH = /(?:^|[\s"'=:(`])(\/[^\s"'`;|&<>()]+)/g;
@@ -289,9 +331,10 @@ function realHome(dir: string): string {
  * This machine's processes, each marked by whether its environment carries
  * the child's id under this machine's Bellwether home. Linux answers from
  * /proc, and macOS from `ps`, whose `-E` adds each process's environment
- * after its command line. Undefined when neither can be read.
+ * after its command line. Undefined when neither can be read. `tasks` also
+ * fills in what tells the model's tasks from the harness's own children.
  */
-export async function processTable(childId: string, proc = '/proc', home = bellwetherHome()): Promise<ProcessEntry[] | undefined> {
+export async function processTable(childId: string, tasks?: TaskEvidence, proc = '/proc', home = bellwetherHome()): Promise<ProcessEntry[] | undefined> {
   const marker = `BELLWETHER_CHILD=${childId}`;
   if (fs.existsSync(path.join(proc, 'self', 'stat'))) {
     const table: ProcessEntry[] = [];
@@ -305,12 +348,16 @@ export async function processTable(childId: string, proc = '/proc', home = bellw
         const startedAt = Number(fields[19]) / 100;
         const command = fs.readFileSync(path.join(proc, name, 'cmdline'), 'utf8').split('\0').filter(Boolean).join(' ');
         let carriesChild = false;
+        let by: ProcessEntry['runsFor'];
         try {
-          carriesChild = carriesChildOf(fs.readFileSync(path.join(proc, name, 'environ'), 'utf8').split('\0'), childId, home);
+          const environment = fs.readFileSync(path.join(proc, name, 'environ'), 'utf8').split('\0');
+          carriesChild = carriesChildOf(environment, childId, home);
+          if (tasks) by = runsForIn(environment, tasks);
         } catch {
           // Another user's process, which a child of this user does not start.
         }
-        table.push({ pid: Number(name), ppid, command, carriesChild, ...(Number.isFinite(startedAt) ? { startedAt } : {}) });
+        const taskOutput = tasks && isShell(command) ? [1, 2].some((fd) => tasks.output.test(linkOf(path.join(proc, name, 'fd', String(fd))))) : undefined;
+        table.push({ pid: Number(name), ppid, command, carriesChild, ...(Number.isFinite(startedAt) ? { startedAt } : {}), ...(by ? { runsFor: by } : {}), ...(taskOutput === undefined ? {} : { taskOutput }) });
       } catch {
         // A process that exited while the table was read.
       }
@@ -321,18 +368,59 @@ export async function processTable(childId: string, proc = '/proc', home = bellw
   const withEnv = await run('ps', ['-A', '-ww', '-E', '-o', 'pid=,command=']);
   if (plain.code !== 0 || withEnv.code !== 0) return undefined;
   const carrying = new Set<number>();
+  const by = new Map<number, ProcessEntry['runsFor']>();
   for (const line of withEnv.stdout.split('\n')) {
     const match = /^\s*(\d+)\s+(.*)$/.exec(line);
     // ps joins the environment to the command line with spaces, so a word that reads NAME=value is one entry.
     if (match && ` ${match[2]} `.includes(` ${marker} `) && carriesChildOf((match[2] ?? '').split(' '), childId, home)) carrying.add(Number(match[1]));
+    if (match && tasks) by.set(Number(match[1]), runsForIn((match[2] ?? '').split(' '), tasks));
   }
   const now = Date.now() / 1000;
-  return plain.stdout.split('\n').flatMap((line) => {
+  const table = plain.stdout.split('\n').flatMap((line): ProcessEntry[] => {
     const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
     if (!match) return [];
     const elapsed = elapsedSeconds(match[3] ?? '');
-    return [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[4] ?? '', carriesChild: carrying.has(Number(match[1])), ...(elapsed === undefined ? {} : { startedAt: now - elapsed }) }];
+    const runs = by.get(Number(match[1]));
+    return [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[4] ?? '', carriesChild: carrying.has(Number(match[1])), ...(elapsed === undefined ? {} : { startedAt: now - elapsed }), ...(runs ? { runsFor: runs } : {}) }];
   });
+  if (tasks) await readTaskOutputs(table, tasks);
+  return table;
+}
+
+/** Whom an environment says its process runs for. */
+function runsForIn(environment: readonly string[], tasks: TaskEvidence): ProcessEntry['runsFor'] {
+  const has = (name: string): boolean => environment.some((entry) => entry.startsWith(`${name}=`));
+  return has(tasks.ownVariable) ? 'harness' : has(tasks.taskVariable) ? 'model' : undefined;
+}
+
+/** Where a link points, or nothing once its process has exited. */
+function linkOf(file: string): string {
+  try {
+    return fs.readlinkSync(file);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Mark each shell in macOS's table by whether its output goes to a task file.
+ * `lsof` exits 1 when any process it was asked about has ended, so its lines
+ * decide and never its exit status: a shell it leaves out has ended, and no
+ * line at all is a read that failed, which leaves every shell unmarked.
+ */
+async function readTaskOutputs(table: ProcessEntry[], tasks: TaskEvidence): Promise<void> {
+  const shells = table.filter((entry) => isShell(entry.command));
+  if (!shells.length) return;
+  // By its full path, because a service's PATH can leave /usr/sbin out.
+  const { stdout } = await run('/usr/sbin/lsof', ['-a', '-w', '-n', '-P', '-p', shells.map((entry) => entry.pid).join(','), '-d', '1,2', '-F', 'pn']);
+  if (!stdout.trim()) return;
+  const writing = new Set<number>();
+  let pid = 0;
+  for (const line of stdout.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && tasks.output.test(line.slice(1))) writing.add(pid);
+  }
+  for (const entry of shells) entry.taskOutput = writing.has(entry.pid);
 }
 
 /** `ps`'s elapsed time, `[[dd-]hh:]mm:ss`, in seconds. */
@@ -344,8 +432,9 @@ export function elapsedSeconds(value: string): number | undefined {
 
 /** What a move of this child would leave behind on this machine. */
 export async function findLeftBehind(request: LeftBehindRequest, ops: RetireOps = realRetireOps()): Promise<LeftBehind> {
-  const table = await processTable(request.childId);
-  const jobs = table ? backgroundJobs(table, request.pane) : { unknown: 'this machine offers neither /proc nor ps' };
+  const tasks = harnessNamed(request.harness)?.tasks;
+  const table = await processTable(request.childId, tasks);
+  const jobs = table ? backgroundJobs(table, request.pane, tasks) : { unknown: 'this machine offers neither /proc nor ps' };
   const dirs = request.cwd ? [request.cwd] : [];
   const found = locateTranscript(request.harness, request.session, request.cwd);
   if (found.path) {

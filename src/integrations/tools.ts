@@ -1390,7 +1390,7 @@ function knowledgeLine(entry: KnowledgeEntry | undefined, missing?: string): str
   if (missing) return `knowledge: ${missing}`;
   const description = entry?.description;
   if (!description) return 'knowledge: none written';
-  return `knowledge: written by ${description.writtenBy === 'parent' ? 'its parent' : 'the agent itself'} at ${description.writtenAt}, four parts, ${description.text.length} characters`;
+  return `knowledge: written by ${description.writtenBy === 'parent' ? 'its parent' : description.writtenBy === 'pushed' ? `a push from ${description.pushedBy ?? 'outside'}` : 'the agent itself'} at ${description.writtenAt}, four parts, ${description.text.length} characters`;
 }
 
 function depthLine(ceiling: number, depth: number, grants: ChildRecord['depthGrants']): string {

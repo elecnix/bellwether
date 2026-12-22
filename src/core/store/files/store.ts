@@ -73,7 +73,7 @@ import type { ToolSpec } from '../../plugin-tools.ts';
 import type { KnowledgeDraft, KnowledgeEntry } from '../../knowledge.ts';
 import { newReceipt } from '../ids.ts';
 import { onStoreChanged, storeChanged } from '../listeners.ts';
-import { applyWatchLine, archivedExpired, compactWatchFold, emptyWatchFold, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, settleStale, turnTaken, watchMarkChanges, watchUnread, type WatchFold, type WatchLine } from '../rules.ts';
+import { applyWatchLine, archivedExpired, compactWatchFold, emptyWatchFold, entryFor, indexOrder, matchArchived, markInto, offerInto, pruneEntries, readdressInto, settleStale, turnTaken, watchMarkChanges, watchUnread, type WatchFold, type WatchLine } from '../rules.ts';
 import { systemIo, type FileIo } from './io.ts';
 
 /** The mode of a file only its owner reads, in a directory only its owner lists (issue #487). */
@@ -601,6 +601,11 @@ export class FilesStore implements Store {
     if (kept.length === entries.length) return false;
     this.saveEntries(parentId, kept);
     return true;
+  }
+
+  readdressOutbox(parentId: string, childId: string, to: { id: string; name: string }): void {
+    const entries = this.outbox(parentId);
+    if (readdressInto(entries, childId, to)) this.saveEntries(parentId, entries);
   }
 
   pruneOutbox(parentId: string, now = Date.now()): void {

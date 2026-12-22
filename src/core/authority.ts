@@ -178,6 +178,11 @@ export function heldByAdoption(child: Pick<ChildRecord, 'origin' | 'launchedAt'>
   return child.origin === 'adopt' && !child.launchedAt;
 }
 
+/** When Bellwether last started a harness that carries this child's id, or undefined for an adopted child it never started. */
+export function lastCarriedId(child: Pick<ChildRecord, 'origin' | 'startedAt' | 'launchedAt' | 'restartedAt'>): string | undefined {
+  return [child.launchedAt, child.restartedAt, child.origin === 'adopt' ? undefined : child.startedAt].filter((at): at is string => Boolean(at)).sort().at(-1);
+}
+
 /** How the child first came under this parent, for a sentence that says so. An older record means spawn. */
 export function acquiredBy(child: Pick<ChildRecord, 'origin'>): NonNullable<ChildRecord['origin']> {
   return child.origin ?? 'spawn';
@@ -271,9 +276,15 @@ export function answersByPane(child: Pick<ChildRecord, 'origin' | 'launchedAt'>)
   return heldByAdoption(child);
 }
 
-/** Whether an exited record may come back when its adopted session runs again, rather than a new child (issue #191). */
-export function resumesAdoption(child: Pick<ChildRecord, 'origin' | 'replacedBy'>): boolean {
-  return heldByAdoption(child) && !child.replacedBy;
+/**
+ * Whether an adoption of the child's session brings this record back, rather
+ * than make a new child (issue #191). How the child came and how the parent
+ * holds it now play no part: a child Bellwether spawned, resumed or relaunched
+ * is still the child of that session, and a second record for it would give
+ * the pane two holders under one parent.
+ */
+export function standsForSession(child: Pick<ChildRecord, 'replacedBy'>): boolean {
+  return !child.replacedBy;
 }
 
 // The transitions, the only writes to the authority fields.
@@ -286,6 +297,15 @@ function writable(record: ChildRecord): Writable {
 /** The authority fields of a new record. */
 export function acquired(origin: NonNullable<ChildRecord['origin']>, doubt?: ChildRecord['adoptInDoubt']): Pick<ChildRecord, 'origin' | 'adoptInDoubt'> {
   return { origin, ...(doubt ? { adoptInDoubt: doubt } : {}) };
+}
+
+/**
+ * An adoption took up the session of a child this parent already had. The
+ * process in the pane is not one Bellwether is known to have started there, so
+ * the parent holds the child by adoption from now on, however it first came.
+ */
+export function takenUp(entry: ChildRecord): void {
+  writable(entry).origin = 'adopt';
 }
 
 /** The relay lost the far machine's answer to an adoption. */

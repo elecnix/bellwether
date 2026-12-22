@@ -248,6 +248,12 @@ export interface Store {
   settleOutbox(parentId: string, children: readonly ChildRecord[]): OutboxEntry[];
   markOutboxRead(parentId: string, receipt: string, at?: string): boolean;
   dropOutbox(parentId: string, childId: string): boolean;
+  /**
+   * Give every entry of one child to another in one write, for two records of
+   * one child that became one. An unread idle entry for a turn the other child's
+   * entries already tell is settled as superseded.
+   */
+  readdressOutbox(parentId: string, childId: string, to: { id: string; name: string }): void;
   pruneOutbox(parentId: string, now?: number): void;
   outboxIds(): string[];
   hasOutbox(parentId: string): boolean;

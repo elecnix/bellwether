@@ -16,13 +16,14 @@ import { watchStartup } from '../../src/core/startup-dialogs.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import { startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, harnessStart } from '../fixtures/fake-herdr.ts';
-import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, addedDirScreen } from '../fixtures/claude-screens.ts';
+import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, addedDirScreen, TRUST_FOLDER_357 } from '../fixtures/claude-screens.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
 const PANE = 'w1:p1';
 const SESSION = '2ec67aeb-f5b3-4cdc-bedf-eab67f3462ab';
 
-type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited' | 'dir-no' | 'dir-yes';
+type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited' | 'dir-no' | 'dir-yes' | 'trust357-no' | 'trust357-yes';
+const TRUST_357_YES = TRUST_FOLDER_357.replace(' ❯ No, exit\n   Yes', '   No, exit\n ❯ Yes');
 const ADDED = '/srv/example-added';
 
 const TEXT: Record<Screen, string> = {
@@ -33,6 +34,8 @@ const TEXT: Record<Screen, string> = {
   prompt: CLAUDE_PROMPT,
   permission: PERMISSION_QUESTION,
   exited: '$ ',
+  'trust357-no': TRUST_FOLDER_357,
+  'trust357-yes': TRUST_357_YES,
   'dir-no': addedDirScreen(ADDED),
   'dir-yes': addedDirScreen(ADDED, true),
 };
@@ -49,13 +52,13 @@ class ClaudePane {
   seq = 0;
   readonly keys: { key: string; on: Screen }[] = [];
   fake!: FakeHerdr;
-  readonly options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string };
+  readonly options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean };
 
   /**
    * `glyphPrompt` draws each screen under a shell prompt that starts with ❯,
    * and `channel` replaces the channel question's screen, as issue #160 needs.
    */
-  constructor(first: Screen, options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string } = {}) {
+  constructor(first: Screen, options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean } = {}) {
     this.screen = first;
     this.options = options;
   }
@@ -97,6 +100,9 @@ class ClaudePane {
     if (this.screen === 'trust-no' && key === 'Down') this.screen = 'trust-yes';
     else if (this.screen === 'trust-no' && key === 'Enter') this.screen = 'exited';
     else if (this.screen === 'trust-yes' && key === 'Enter') this.screen = 'channel';
+    else if (this.screen === 'trust357-no' && key === 'Down' && !this.options.stuckMarker) this.screen = 'trust357-yes';
+    else if (this.screen === 'trust357-no' && key === 'Enter') this.screen = 'exited';
+    else if (this.screen === 'trust357-yes' && key === 'Enter') this.screen = 'channel';
     else if (this.screen === 'dir-no' && key === 'Down') this.screen = 'dir-yes';
     else if ((this.screen === 'dir-no' || this.screen === 'dir-yes') && key === 'Enter') this.screen = 'channel';
     // The channel question takes the digit of an option wherever its cursor is.
@@ -438,5 +444,28 @@ test('the operator\'s card for this start and this directory answers Yes, and a 
     } finally {
       await r.stop();
     }
+  }
+});
+
+test('the 2.1.357 trust question is walked to its trust option, and Enter goes out only once the screen shows it selected', async () => {
+  const pane = new ClaudePane('trust357-no');
+  const r = await rig(pane);
+  try {
+    await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000 });
+    assert.equal(pane.screen, 'prompt');
+    assert.deepEqual(pane.keys.map(({ key }) => key), ['Down', 'Enter', '1']);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a marker that will not move fails the spawn with the screen quoted, and Enter never goes out', async () => {
+  const pane = new ClaudePane('trust357-no', { stuckMarker: true });
+  const r = await rig(pane);
+  try {
+    await assert.rejects(spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 400 }), /folder-trust question[\s\S]*No, exit/);
+    assert.ok(pane.keys.length > 0 && pane.keys.every(({ key }) => key === 'Down'));
+  } finally {
+    await r.stop();
   }
 });

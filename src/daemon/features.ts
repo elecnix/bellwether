@@ -87,6 +87,8 @@ const PR_CHANNELS = 567;
 
 /** The pull request that let another tool push knowledge entries through the daemon (issue #501). */
 const PR_KNOWLEDGE_PUT = 901;
+/** The pull request that lets a restart add and remove launch arguments (issue #884). Set when it opens. */
+const PR_RESTART_ARGS = 0;
 
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;
@@ -470,6 +472,17 @@ const BASE: readonly Feature[] = [
     'agent_spawn.add_channels': "A spawn adds channel entries to a child's launch line, and the machine that runs the child resolves each one against its own settings before the tab opens.",
     'relay-restart.channel-change': 'A restart of a child on another machine sends a channel change from its caller, and that machine resolves the entries against its own list and its own installs.',
   }, [PR_CHANNELS_WHERE_CHILD_RUNS]),
+  // A restart adds arguments to a session's launch line and removes flags from
+  // it, and the record keeps what it decided so every later launch carries the
+  // same line (issue #884). A daemon that predates the arguments ignores them,
+  // and the restart it serves drops the arguments the session was spawned with,
+  // so the client refuses them by name.
+  ...brought('argument', 6, '0.1.47', {
+    'agent_restart.add_args': "A restart adds arguments to a session's launch line, and its record keeps them for every later restart and resume.",
+    'agent_restart.remove_args': "A restart takes flags off a session's launch line, and its record keeps them off every later restart and resume.",
+    'agent_restart.args_card': 'A restart that widens what a session may do without asking waits on the operator\'s your-attention card, which the record keeps as the grant.',
+    'relay-restart.args': 'A restart of a child on another machine carries the launch arguments the parent decided, and Bellwether refuses it by name when that machine predates the field.',
+  }, [PR_RESTART_ARGS]),
   // A job's notice to its owner is an outbox event that names the job, which a
   // daemon from before it never writes (issue #629).
   ...brought('argument', 6, '0.1.36', {

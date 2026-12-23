@@ -21,13 +21,13 @@ export function parseArgs(argv: string[]): { positional: string[]; flags: Flags 
     }
     const key = token.slice(2);
     const next = argv[index + 1];
-    // --args takes the next word as it stands, even one that begins with
-    // dashes, and the second --args adds to the first. An option that takes a
-    // value is therefore two flags: `--args -e --args PATH`.
-    if (key === 'args') {
-      if (next === undefined) throw new Error('--args needs a value; repeat the flag for each argument the harness takes');
-      const before = flags['args'];
-      flags['args'] = [...(Array.isArray(before) ? before : []), next];
+    // --args, --add-arg and --remove-arg take the next word as it stands, even
+    // one that begins with dashes, and each repeat adds to the ones before. An
+    // option that takes a value is therefore two flags: `--args -e --args PATH`.
+    if (key === 'args' || key === 'add-arg' || key === 'remove-arg') {
+      if (next === undefined) throw new Error(`--${key} needs a value; repeat the flag for each argument the harness takes`);
+      const before = flags[key];
+      flags[key] = [...(Array.isArray(before) ? before : []), next];
       index += 1;
       continue;
     }
@@ -110,12 +110,27 @@ export function restartToolInput(positional: string[], flags: Flags): Record<str
   if (!target) throw new Error('restart needs a target: a child name, id or pane, or a session id');
   // One entry per word of the flag, and a comma-separated list is the same thing.
   const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+  const argList = (name: string): string[] => {
+    const value = flags[name];
+    const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+    for (const arg of list) {
+      const equals = arg.indexOf('=');
+      const beforeEquals = equals === -1 ? arg : arg.slice(0, equals);
+      if (arg.startsWith('-') && /\s/.test(beforeEquals)) {
+        throw new Error(`--${name} takes one argument per flag, and "${arg}" holds several; repeat it for each one, as in \`--${name} --permission-mode --${name} bypassPermissions\``);
+      }
+    }
+    return list;
+  };
   const text = flags['nudge-text'];
   if (text === true) throw new Error('--nudge-text needs the words the restarted session reads');
   return {
     target,
     ...(entries('add-channel').length ? { add_channels: entries('add-channel') } : {}),
     ...(entries('remove-channel').length ? { remove_channels: entries('remove-channel') } : {}),
+    // Each `--add-arg` is one argv word, as `--args` is, so a value stays with its flag.
+    ...(argList('add-arg').length ? { add_args: argList('add-arg') } : {}),
+    ...(argList('remove-arg').length ? { remove_args: argList('remove-arg') } : {}),
     ...(flags['no-nudge'] === true ? { nudge: false } : {}),
     ...(typeof text === 'string' ? { nudge_text: text } : {}),
   };

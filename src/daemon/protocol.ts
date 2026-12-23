@@ -263,6 +263,12 @@ export interface ParentHello {
    */
   channels?: string[];
   /**
+   * The harness process's own command line as its adapter read it, which says
+   * which arguments the session runs with now (issue #884). Added without a
+   * protocol bump, like `channels`.
+   */
+  argv?: string[];
+  /**
    * The adapter process behind this connection, an id it makes once. The
    * daemon keeps it with each secret request and grant, because the private
    * key that opens a grant lives in one process alone: a new instance ends
@@ -1915,6 +1921,9 @@ function selfRestartOf(value: unknown): SelfRestartAsk | undefined {
   const provider = text(value['provider']);
   const addChannels = list(value['addChannels']);
   const removeChannels = list(value['removeChannels']);
+  const addArgs = list(value['addArgs']);
+  const removeArgs = list(value['removeArgs']);
+  const argv = Array.isArray(value['argv']) ? (value['argv'] as unknown[]).filter((entry): entry is string => typeof entry === 'string') : undefined;
   const nudge = typeof value['nudge'] === 'string' && value['nudge'].trim() ? value['nudge'] : value['nudge'] === false ? false : undefined;
   return {
     ...(via ? { via } : {}),
@@ -1923,6 +1932,9 @@ function selfRestartOf(value: unknown): SelfRestartAsk | undefined {
     ...(provider ? { provider } : {}),
     ...(addChannels ? { addChannels } : {}),
     ...(removeChannels ? { removeChannels } : {}),
+    ...(addArgs ? { addArgs } : {}),
+    ...(removeArgs ? { removeArgs } : {}),
+    ...(argv?.length ? { argv } : {}),
     ...(nudge !== undefined ? { nudge } : {}),
   };
 }
@@ -2019,6 +2031,29 @@ function parseChannelPlan(value: unknown): { added?: string[]; removed?: string[
   const listed = stringList(value['listed']);
   if (!added && !removed && !listed) return undefined;
   return { ...(added ? { added } : {}), ...(removed ? { removed } : {}), ...(listed ? { listed } : {}) };
+}
+
+/** What a restart made of a session's launch arguments, from the record that keeps it (issue #884). */
+function parseArgPlan(value: unknown): { spawn?: string[]; added?: string[]; removed?: string[]; changes?: { at: string; by: 'self' | 'parent' | 'other'; who: string; add?: string[]; remove?: string[]; widening: boolean; approved?: { card: string; at: string } }[] } | undefined {
+  if (!isRecord(value)) return undefined;
+  const spawn = Array.isArray(value['spawn']) ? (value['spawn'] as unknown[]).filter((entry): entry is string => typeof entry === 'string') : undefined;
+  const added = stringList(value['added']);
+  const removed = stringList(value['removed']);
+  const changes = Array.isArray(value['changes'])
+    ? (value['changes'] as unknown[]).flatMap((raw) => {
+        if (!isRecord(raw)) return [];
+        const at = text(raw['at']);
+        const who = text(raw['who']);
+        const by: 'self' | 'parent' | 'other' | undefined = raw['by'] === 'self' || raw['by'] === 'parent' || raw['by'] === 'other' ? raw['by'] : undefined;
+        if (!at || !who || !by) return [];
+        const add = stringList(raw['add']);
+        const drop = stringList(raw['remove']);
+        const approved = isRecord(raw['approved']) && text(raw['approved']['card']) && text(raw['approved']['at']) ? { card: text(raw['approved']['card']) as string, at: text(raw['approved']['at']) as string } : undefined;
+        return [{ at, by, who, ...(add ? { add } : {}), ...(drop ? { remove: drop } : {}), widening: raw['widening'] === true, ...(approved ? { approved } : {}) }];
+      })
+    : undefined;
+  if (!spawn?.length && !added && !removed && !changes?.length) return undefined;
+  return { ...(spawn?.length ? { spawn } : {}), ...(added ? { added } : {}), ...(removed ? { removed } : {}), ...(changes?.length ? { changes } : {}) };
 }
 
 /** The channel entries a restart asks to add or remove, each a name alone (issue #574). */
@@ -2348,6 +2383,7 @@ export function parseRequest(line: string): DaemonRequest {
       // about them, which that machine's launch line then carries (issue #561).
       const channels = stringList(child['channels']);
       const channelPlan = parseChannelPlan(child['channelPlan']);
+      const argPlan = parseArgPlan(child['argPlan']);
       const channelsAsked = child['channelsAsked'] === true ? { channelsAsked: true } : {};
       // What the caller asked this restart to change about the child's
       // channels, which the machine that runs the child resolves there
@@ -2356,7 +2392,7 @@ export function parseRequest(line: string): DaemonRequest {
       const reported = stringList(child['reported']);
       const childMachine = text(child['machine']);
       const bareModel = text(child['bareModel']);
-      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(bareModel ? { bareModel } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...(channelChange ? { channelChange } : {}), ...(reported ? { reported } : {}), ...(childMachine ? { machine: childMachine } : {}), ...channelsAsked };
+      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(bareModel ? { bareModel } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...(argPlan ? { argPlan } : {}), ...(channelChange ? { channelChange } : {}), ...(reported ? { reported } : {}), ...(childMachine ? { machine: childMachine } : {}), ...channelsAsked };
       const herdrSession = text(value['herdrSession']);
       const waitTimeoutMs = typeof value['waitTimeoutMs'] === 'number' && value['waitTimeoutMs'] > 0 ? { waitTimeoutMs: value['waitTimeoutMs'] } : {};
       const requestId = text(value['requestId']);
@@ -2672,12 +2708,13 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const gateway = parseGatewayReport(parent['gateway']);
   const channel = parent['channel'] === null ? null : optional('channel');
   const channels = Array.isArray(parent['channels']) ? [...new Set(parent['channels'].filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim()))] : undefined;
+  const argv = Array.isArray(parent['argv']) ? parent['argv'].filter((entry): entry is string => typeof entry === 'string') : undefined;
   return {
     type: 'hello',
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}), ...(harnessPid === undefined ? {} : { harnessPid }) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(argv?.length ? { argv } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}), ...(harnessPid === undefined ? {} : { harnessPid }) },
   };
 }
 

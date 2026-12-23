@@ -418,6 +418,40 @@ export interface ChannelForm {
   removalLimit?: string;
 }
 
+/**
+ * What a harness's launch line takes as arguments of its own, for a restart
+ * that adds some or removes some (issue #884).
+ */
+export interface HarnessArguments {
+  /** Flags that take the next argument as their value, in the `--flag value` form. */
+  values: readonly string[];
+  /**
+   * Flags Bellwether puts on the line itself or reads by another parameter, in
+   * every spelling the harness takes, each with the sentence a refusal ends
+   * with: what to pass instead.
+   */
+  owned: Readonly<Record<string, string>>;
+  /**
+   * The rank a line runs at with no widening flag on it, on the ladder the
+   * harness's modes share: a higher rank lets the session do more without
+   * asking.
+   */
+  baseRank: number;
+  /**
+   * The flags that widen what the session may do without asking: a flag that
+   * stands alone, an ordered flag whose value's rank decides, or a flag that
+   * widens with each value it is given.
+   */
+  widening: {
+    /** Flags that stand alone, each with the rank it puts the line at. */
+    flags: readonly { flag: string; rank: number }[];
+    /** Flags whose value is one of an ordered set, each value with its rank. */
+    ordered: readonly { flag: string; default: string; levels: readonly { value: string; rank: number }[] }[];
+    /** Flags that widen with each value, and never narrow the line when one goes. */
+    lists: readonly string[];
+  };
+}
+
 /** One session's state, as a harness that runs its sessions on a server of its own reports it. */
 export interface RunState {
   session: string;
@@ -513,6 +547,12 @@ export interface HarnessEntry extends HarnessDescriptor {
    * pretend.
    */
   channels?: ChannelForm;
+  /**
+   * The launch line's own arguments, for a restart that adds or removes them
+   * (issue #884). Absent for a harness whose arguments Bellwether cannot add or
+   * remove.
+   */
+  arguments?: HarnessArguments;
   /**
    * The channel entry that loads the server Bellwether writes for a child of
    * this harness. A restart adds it when the child's session reported none,

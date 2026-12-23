@@ -391,6 +391,9 @@ export default function bellwether(pi: PiApi): void {
         // (issue #561). An entry is empty when the line named none beside
         // Bellwether's own copy, which is what a record then keeps.
         channels: piExtensionEntries(process.argv, ctx.sessionManager.getCwd()),
+        // The command line this process runs in, so a restart can tell which
+        // arguments the session runs with now (issue #884).
+        argv: [...process.argv],
         // Any session takes its parent's messages through this extension: a
         // child from its start, and a session a parent adopts from then on,
         // along with the new tool list that brings parent_report (issue #168).

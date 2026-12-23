@@ -466,6 +466,9 @@ ready = (async () => {
       accepts: !claudeSide ? ['tools'] : childId || asChannel ? ['message', 'tools', 'watch'] : ['tools'],
       channel: channelFlag ?? null,
       ...(channels.length ? { channels } : {}),
+      // The harness's own command line, so a restart can tell which arguments
+      // the session runs with now (issue #884).
+      ...(claudeSide ? { argv: processArgv(process.ppid) } : {}),
       // One id for this server's process, so the daemon can end what an
       // earlier process of the session held (issue #320).
       instance: newAdapterInstance(),

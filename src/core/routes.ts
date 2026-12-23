@@ -233,6 +233,12 @@ export interface RouteChange {
    * (issue #561).
    */
   channels?: ChannelChange;
+  /**
+   * The arguments a restart adds to the target's launch line and the flags it
+   * takes off, with the operator's approval when a widening waited on a card
+   * (issue #884).
+   */
+  args?: import('./types.ts').RestartArgChange;
 }
 
 function routeNames(routes: RoutesFile): string {

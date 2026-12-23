@@ -131,6 +131,61 @@ export interface ChannelPlan {
   listed?: string[];
 }
 
+/**
+ * What a restart asked to add to a session's launch line and what it asked to
+ * take off. `add` holds arguments as the harness reads them: a flag that takes
+ * a value comes as two entries, the flag and its value, or as one entry in the
+ * `--flag=value` form. `remove` holds flags alone.
+ */
+export interface ArgChange {
+  add?: string[];
+  remove?: string[];
+}
+
+/** One change a restart made to a session's launch arguments, with who asked and when, as each model change is kept. */
+export interface ArgChangeRecord {
+  at: string;
+  /** How the caller stood to the session: the session itself, the parent that holds it, or another session or a person at a command line. */
+  by: 'self' | 'parent' | 'other';
+  /** Who asked, as a reply and doctor name it. */
+  who: string;
+  add?: string[];
+  remove?: string[];
+  /** The change widens what the session may do without asking. */
+  widening: boolean;
+  /** The operator's approval, for a widening that waited on a card. */
+  approved?: { card: string; at: string };
+}
+
+/**
+ * What Bellwether keeps about a session's own launch arguments, so every
+ * later restart and resume launches the same line (issue #884). Written only
+ * by `src/core/launch-args.ts`.
+ */
+export interface ArgPlan {
+  /** The arguments the spawn or the resume was given, less each one another field of the record carries. */
+  spawn?: string[];
+  /** What restarts added. A flag appears once. */
+  added?: string[];
+  /** The flags restarts removed. */
+  removed?: string[];
+  /** Each change a restart made, oldest first. */
+  changes?: ArgChangeRecord[];
+}
+
+/** A restart request's change of launch arguments, kept on the record while the request waits, with the card that approved it once the operator has. */
+export type RestartArgChange = ArgChange & { approval?: { card: string; at: string } };
+
+/** The your-attention card a widening self-restart waits on, from its post until the operator answers or its bound passes. */
+export interface RestartCard {
+  /** The inbox card's id, which the answer names. */
+  card: string;
+  /** When the card was posted. */
+  since: string;
+  /** When the wait gives up. */
+  until: string;
+}
+
 export interface RestartInDoubt {
   host: string;
   /** The id the request carried, which the far side's kept answer names. */
@@ -542,6 +597,14 @@ export interface ChildRecord {
    */
   channelPlan?: ChannelPlan;
   /**
+   * The arguments of the harness process as the session's adapter read them
+   * at its hello, which say what the session runs with now. Written by the
+   * daemon from the hello; an adapter that reports none leaves it unset.
+   */
+  argv?: string[];
+  /** What the spawn gave and what restarts added or removed, so every later launch names the same arguments (issue #884). */
+  argPlan?: ArgPlan;
+  /**
    * The last turn that ended on a provider or authentication error, as the
    * child's transcript recorded it. A later turn that finished leaves the
    * record as it is: this says what went wrong last, not what runs now.
@@ -828,7 +891,12 @@ export interface ChildRecord {
    * Absent, the restart keeps the route on the record. It sits on the record
    * with the request, so a daemon that stops mid-wait keeps it.
    */
-  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange };
+  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange; args?: RestartArgChange };
+  /**
+   * The card a widening self-restart waits on for the operator's approval, from
+   * the post until the answer or the bound. Written only by `src/core/requests.ts`.
+   */
+  readonly restartCard?: RestartCard;
   /**
    * The nudge a requested restart sends the session once it comes back: the
    * words, or false when the caller turned the nudge off. Absent, the act
@@ -1440,6 +1508,8 @@ export interface ParentRecord {
    * that stops mid-wait arms it again. Written only by `src/core/requests.ts`.
    */
   readonly restartRoute?: ChildRecord['restartRoute'];
+  /** The card a widening self-restart of this session waits on for the operator's approval. Written only by `src/core/requests.ts`. */
+  readonly restartCard?: RestartCard;
   /** The nudge a requested restart of this session sends once it comes back, as a child's request keeps it. Written only by `src/core/requests.ts`. */
   readonly restartNudge?: ChildRecord['restartNudge'];
   /**
@@ -1468,6 +1538,10 @@ export interface ParentRecord {
   channels?: string[];
   /** What a restart added to or removed from this session's channels, and what the user's list gave it (issue #561). */
   channelPlan?: ChannelPlan;
+  /** The arguments of the harness process as the session's adapter read them at its hello. Written by the daemon from the hello; an adapter that reports none leaves it unset. */
+  argv?: string[];
+  /** What the spawn or the resume gave and what restarts added or removed, so every later launch names the same arguments (issue #884). */
+  argPlan?: ArgPlan;
   /**
    * What the last restart changed about how this session starts, and the
    * nudge it sends, as the words its session reads once and never in its pane,

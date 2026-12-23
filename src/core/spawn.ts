@@ -23,6 +23,7 @@ import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.t
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
+import { spawnPlan } from './launch-args.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
@@ -539,8 +540,11 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const listed = far ? undefined : launchList(options.kind);
   const launched = listed ? launchChannels({ kind: options.kind, list: listed.list, config: listed.config, ...(options.cwd ? { cwd: options.cwd } : {}), ...(channelChange ? { change: channelChange } : {}) }) : undefined;
   let channels = launched?.channels ?? [];
+  // The caller's own arguments, which every later restart and resume carries again (issue #884).
+  const argPlan = spawnPlan(options.kind, options.args);
   const child: ChildRecord = {
     ...(launched && Object.keys(launched.plan).length ? { channelPlan: launched.plan } : {}),
+    ...(argPlan ? { argPlan } : {}),
     ...(chosen ? { model: chosen } : {}),
     ...(resolved.route ? { route: resolved.route } : {}),
     id,

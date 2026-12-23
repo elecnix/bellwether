@@ -28,9 +28,10 @@ import { machineHerdrReport, machineHerdrSession, setMachineBinary, setMachineHe
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { ensureWorktree } from './core/repo-base.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
-import { restartFailureLines, restartWaitLines } from './core/restart.ts';
+import { parentSessionKind, restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { channelMissingLines } from './core/channel-missing.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
+import { launchArgsDoctorLines } from './core/launch-args.ts';
 import { retirementInFlight } from './core/retire.ts';
 import { teleportLines } from './core/teleport.ts';
 import { modelMapFlag } from './core/model-map.ts';
@@ -485,6 +486,11 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   failures += requests.filter((line) => line.startsWith('fail')).length;
   // Why a self-restart gave up without running (issue #188).
   for (const line of restartWaitLines(listParents())) console.log(`  ${line}`);
+  // Launch arguments a restart changed from what a session was spawned with,
+  // and each live session running with a widening one (issue #884).
+  const launchArgs = launchArgsDoctorLines(listParents().map((parent) => ({ ...parent, ...(parentSessionKind(parent) ? { kind: parentSessionKind(parent) as string } : {}) })));
+  for (const line of launchArgs) console.log(`  ${line}`);
+  failures += launchArgs.filter((line) => line.startsWith('fail')).length;
   // Who holds each live child, on which machine and by what evidence, and each pane whose sources of authority disagree (issue #279).
   const authority = authorityLines(listParents(), listRelayRecords());
   for (const line of authority) console.log(`  ${line}`);
@@ -972,7 +978,7 @@ const HELP_REGISTRY: HelpLine[] = [
   { verb: 'move', text: '  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation' },
   { verb: 'teleport', text: '  teleport CHILD [--to MACHINE] [--cwd DIR] [--reason TEXT]  copy a child\'s session to another machine and resume it there, live or stopped, keeping its id' },
   { verb: 'free', text: '  free   CHILD [--reason TEXT]             make a child a peer: it stops reporting to you, and the two of you keep each other\'s address' },
-  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>' },
+  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--add-arg A] [--remove-arg F] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>; --add-arg adds one harness argument such as `--add-arg=--permission-mode --add-arg=bypassPermissions`, and --remove-arg takes off a flag with its value; a widening a session asks for itself waits on the operator\'s card' },
 ];
 
 function printHelp(verb?: string): void {

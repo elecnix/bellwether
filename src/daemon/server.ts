@@ -49,6 +49,7 @@ import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
 import { checkChannelChange } from '../core/channels.ts';
+import { checkArgChange } from '../core/launch-args.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
@@ -2191,7 +2192,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * the record, which answers it. A child this daemon holds a parent record
    * for, or a call that names a target, restarts through its own session's tool.
    */
-  const relayRestart = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+  const relayRestart = async (args: Record<string, unknown>, caller: CallerIdentity, hello?: ParentHello): Promise<string | undefined> => {
     const childId = caller.childId;
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     if (restartNamed(args).target) return undefined;
@@ -2199,6 +2200,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!record || record.retiredAt) return undefined;
     // The same checks the tool makes, so a bad argument is refused before anything is kept.
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
+    const argChange = checkArgChange(args['add_args'], args['remove_args']);
+    // The child's own command line, as its adapter reported it here, so the
+    // parent's daemon can judge a widening against what it runs with now
+    // (issue #884). Its own record on this machine keeps what its hello wrote.
+    const ownRecord = hello ? readParent(parentIdOf(hello)) : undefined;
+    const argv = ownRecord?.argv;
     const chosen = args['nudge'] !== undefined || args['nudge_text'] !== undefined;
     const nudge = checkNudge(args['nudge'], args['nudge_text']);
     if (args['reads'] !== undefined) throw new RestartRefused('reads changes what a child reads, which a child on another machine cannot ask for itself: ask its parent to run agent_restart with reads. Nothing was restarted.');
@@ -2214,6 +2221,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(provider ? { provider } : {}),
       ...(channels?.add ? { addChannels: channels.add } : {}),
       ...(channels?.remove ? { removeChannels: channels.remove } : {}),
+      ...(argChange?.add ? { addArgs: argChange.add } : {}),
+      ...(argChange?.remove ? { removeArgs: argChange.remove } : {}),
+      ...(argv?.length ? { argv } : {}),
       ...(chosen ? { nudge } : {}),
     };
     return outbox.restart(record, ask);
@@ -2409,7 +2419,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const acceptRestart = async (host: string, parentId: string, childId: string, request: SelfRestartAsk, receipt: string): Promise<{ answer: string }> => {
     try {
-      const answer = await acceptRestartFromAfar(parentId, childId, request, receipt, { log });
+      const answer = await acceptRestartFromAfar(parentId, childId, request, receipt, { log, ...(services.get(parentId)?.restartHooks?.() ?? {}) });
       log(`restart of child ${childId} requested from machine ${host} for parent ${parentId}`);
       services.get(parentId)?.restart?.(childId);
       return { answer };
@@ -3592,6 +3602,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (hello.childId) updateChild(session.parentId, hello.childId, (child) => { child.channels = [...hello.channels as string[]]; });
           else mutateParent(session.parentId, (parentRecord) => { parentRecord.channels = [...hello.channels as string[]]; });
         }
+        // The harness's command line, as its adapter read it, which says which
+        // arguments the session runs with now (issue #884).
+        if (hello.argv?.length) {
+          if (hello.childId) updateChild(session.parentId, hello.childId, (child) => { child.argv = [...hello.argv as string[]]; });
+          else mutateParent(session.parentId, (parentRecord) => { parentRecord.argv = [...hello.argv as string[]]; });
+        }
         // The hello's pane is where the adapter started, not necessarily where herdr reports the session now.
         void session.service.followPane?.();
         // A child a parent on another machine started holds the pane it says hello from while it stays connected (issue #244).
@@ -3734,7 +3750,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             reply({ type: 'result', id: request.id, text });
             return;
           }
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller, hello) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

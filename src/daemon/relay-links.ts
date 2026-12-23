@@ -615,7 +615,7 @@ export class RelayLinks {
     // A change the caller asked for cannot happen on a daemon that predates the
     // field, so this refuses it by name. A restart that asks for none goes on,
     // as it always did, and that machine carries what it can (issue #561).
-    const feature = channelAsk(ask.child) ? 'relay-restart.channel-change' : undefined;
+    const feature = channelAsk(ask.child) ? 'relay-restart.channel-change' : argsAsk(ask.child) ? 'relay-restart.args' : undefined;
     // A daemon there that predates the bare model would start the child without it: the field stays off the request,
     // the record keeps the model, and the answer says the restart ran without it (issue #883).
     const sent: RelayRestartAsk = { ...ask, child: { ...ask.child } };
@@ -1488,6 +1488,11 @@ export class RelayLinks {
  */
 function channelAsk(child: RelayRestartChild): boolean {
   return Boolean(child.channelChange?.add?.length || child.channelChange?.remove?.length || child.channelPlan?.added?.length || child.channelPlan?.removed?.length);
+}
+
+/** Whether a restart carries launch arguments, which a daemon from before issue #884 would drop without saying so. */
+function argsAsk(child: RelayRestartChild): boolean {
+  return Boolean(child.argPlan && Object.keys(child.argPlan).length);
 }
 
 /** Why a link with no live work closed, as relay-status says it (issue #699). */

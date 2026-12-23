@@ -582,7 +582,7 @@ export class RelayOutbox {
    */
   async restart(record: RelayRecord, request: SelfRestartAsk): Promise<string> {
     const at = new Date(this.now()).toISOString();
-    const asks = [request.via ? `via ${request.via}` : '', request.model ? `model ${request.model}` : '', request.addChannels?.length ? `adding ${request.addChannels.join(', ')}` : '', request.removeChannels?.length ? `removing ${request.removeChannels.join(', ')}` : ''].filter(Boolean).join(', ');
+    const asks = [request.via ? `via ${request.via}` : '', request.model ? `model ${request.model}` : '', request.addChannels?.length ? `adding ${request.addChannels.join(', ')}` : '', request.removeChannels?.length ? `removing ${request.removeChannels.join(', ')}` : '', request.addArgs?.length ? `adding args ${request.addArgs.join(' ')}` : '', request.removeArgs?.length ? `removing args ${request.removeArgs.join(', ')}` : ''].filter(Boolean).join(', ');
     // A parent's daemon that predates `restart` takes this as a report, so its text says what the child asked.
     const text = `${record.name} asked to be restarted${asks ? ` (${asks})` : ''} from the machine it runs on, which does not hold its record. The parent's Bellwether predates a restart request from another machine, so nothing was restarted. Restart it with agent_restart on the machine that holds its record.`;
     const entry: ForwardEntry = {
@@ -599,6 +599,9 @@ export class RelayOutbox {
         ...(request.provider !== undefined ? { provider: request.provider } : {}),
         ...(request.addChannels ? { addChannels: request.addChannels } : {}),
         ...(request.removeChannels ? { removeChannels: request.removeChannels } : {}),
+        ...(request.addArgs ? { addArgs: request.addArgs } : {}),
+        ...(request.removeArgs ? { removeArgs: request.removeArgs } : {}),
+        ...(request.argv?.length ? { argv: request.argv } : {}),
         ...(request.nudge !== undefined ? { nudge: request.nudge } : {}),
       },
     };

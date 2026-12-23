@@ -74,6 +74,40 @@ test('a resume does not bring back a flag that a restart added and another remov
   assert.deepEqual(planTokens('claude', resumedPlan('claude', off.plan, ['--max-turns', '5'])), ['--verbose', '--max-turns', '5'], 'a resume that names another flag');
 });
 
+test('a removal takes every value of a flag that takes a list, and leaves no bare argument', () => {
+  const at = '2026-12-23T00:00:00.000Z';
+  for (const [flag, given] of [
+    ['--add-dir', ['--add-dir', '/work/a', '/work/b']],
+    ['--add-dir', ['--add-dir=/work/a', '--add-dir', '/work/b', '/work/c']],
+    ['--allowedTools', ['--allowedTools', 'Read', 'Bash(git log:*)', 'Edit']],
+    ['--disallowed-tools', ['--disallowed-tools', 'Write', 'Edit']],
+    ['--mcp-config', ['--mcp-config', '/work/one.json', '/work/two.json']],
+  ] as const) {
+    const off = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: [...given, '--verbose'] } }, { remove: [flag] }, SELF, at);
+    assert.deepEqual(off.extra, ['--verbose'], given.join(' '));
+    // The last flag on the line, and a line that ends its flags with --.
+    assert.deepEqual(decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--verbose', ...given] } }, { remove: [flag] }, SELF, at).extra, ['--verbose'], given.join(' '));
+    assert.deepEqual(decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: [...given, '--', 'hello'] } }, { remove: [flag] }, SELF, at).extra, ['--', 'hello'], given.join(' '));
+  }
+  // The --flag=value form holds its one value, so a word after it is not the flag's.
+  const joined = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--add-dir=/work/a', 'hello'] } }, { remove: ['--add-dir'] }, SELF, at);
+  assert.deepEqual(joined.extra, ['hello']);
+  // A restart that replaces the list takes the whole of it too.
+  const replaced = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--add-dir', '/work/a', '/work/b', '--verbose'] } }, { add: ['--add-dir', '/work/c'] }, SELF, at);
+  assert.deepEqual(replaced.extra, ['--verbose', '--add-dir', '/work/c']);
+});
+
+test('a change to a flag whose values Bellwether cannot count is refused by name, and takes nothing off', () => {
+  const at = '2026-12-23T00:00:00.000Z';
+  const plan: ArgPlan = { spawn: ['--example-flag', 'word', '--verbose'] };
+  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker', plan }, { remove: ['--example-flag'] }, SELF, at), /^ArgRefused: --example-flag is followed by "word" on worker's launch line, and Bellwether does not know whether that word is its value/);
+  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker', plan }, { add: ['--example-flag'] }, SELF, at), /^ArgRefused: --example-flag is followed by "word"/);
+  // With no word after it, or with its value after =, nothing is in doubt.
+  for (const given of [['--example-flag', '--verbose'], ['--verbose', '--example-flag'], ['--example-flag=word', '--verbose']]) {
+    assert.deepEqual(decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: given } }, { remove: ['--example-flag'] }, SELF, at).extra, ['--verbose'], given.join(' '));
+  }
+});
+
 test('a removal of a flag the line does not carry is refused with a sentence', () => {
   const plan: ArgPlan = { spawn: ['--verbose'] };
   assert.throws(

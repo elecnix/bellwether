@@ -11,10 +11,12 @@
 // removed, with each added flag once.
 //
 // A removal names a flag, never its value: `--permission-mode` takes the value
-// that follows it on the line, and the harness entry declares which flags do,
-// so a removal takes the flag and its value together, in the `--flag value`
-// and the `--flag=value` forms alike. An add that names a flag the line
-// already carries replaces it.
+// that follows it on the line, and `--add-dir` takes every word up to the next
+// flag. The harness entry declares which flags do, so a removal takes the flag
+// and all its values together, in the `--flag value` and the `--flag=value`
+// forms alike. A flag the entry does not declare, with a word after it, is
+// refused, because that word may be its value. An add that names a flag the
+// line already carries replaces it.
 //
 // A restart is agnostic to what the flags mean. Whoever asks, the session
 // itself, its parent or another session, the restart puts the line together
@@ -87,39 +89,56 @@ function readTokens(tokens: readonly string[], values: readonly string[]): Token
   return out;
 }
 
-/** The tokens of one line with these flags taken out, each with its value. Everything after `--` stays as it is. */
-export function withoutFlags(tokens: readonly string[], flags: ReadonlySet<string>, values: readonly string[]): string[] {
+/** What the filter reads of a harness entry: which flags take a value, and which take a list. */
+type FlagValues = Pick<HarnessArguments, 'values' | 'lists'>;
+
+/**
+ * Where the flag at `index` ends, its values included: one value for a flag
+ * that takes one, and every word up to the next flag for one that takes a
+ * list. The `--flag=value` form ends with its own token.
+ */
+function flagEnd(tokens: readonly string[], index: number, spec: FlagValues): number {
+  const token = tokens[index] as string;
+  if (token.startsWith('--') && token.includes('=')) return index;
+  if (!spec.values.includes(token) || index + 1 >= tokens.length) return index;
+  let end = index + 1;
+  if (spec.lists?.includes(token)) while (end + 1 < tokens.length && !(tokens[end + 1] as string).startsWith('-')) end += 1;
+  return end;
+}
+
+/** The tokens of one line with these flags taken out, each with all its values. Everything after `--` stays as it is. */
+export function withoutFlags(tokens: readonly string[], flags: ReadonlySet<string>, spec: FlagValues): string[] {
   const out: string[] = [];
-  let positional = false;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index] as string;
-    if (positional) {
-      out.push(token);
-      continue;
-    }
-    if (token === '--') {
-      positional = true;
-      out.push(token);
-      continue;
-    }
+    if (token === '--') return [...out, ...tokens.slice(index)];
     const name = flagName(token);
     if (name === undefined) {
       out.push(token);
       continue;
     }
-    if (flags.has(name)) {
-      if (!token.startsWith('--') || !token.includes('=')) {
-        if (values.includes(name)) index += 1;
-      }
-      continue;
-    }
-    out.push(token);
-    if (values.includes(name) && index + 1 < tokens.length) {
-      out.push(tokens[index + 1] as string);
-      index += 1;
-    }
+    const end = flagEnd(tokens, index, spec);
+    if (!flags.has(name)) out.push(...tokens.slice(index, end + 1));
+    index = end;
   }
   return out;
+}
+
+/**
+ * The word after one of these flags that may or may not be its value: the
+ * harness entry does not say the flag takes one. Taking the flag alone could
+ * leave its value as a bare argument, which a harness reads as a prompt.
+ */
+function uncountedValue(tokens: readonly string[], flags: ReadonlySet<string>, spec: FlagValues): { flag: string; word: string } | undefined {
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] as string;
+    if (token === '--') return undefined;
+    if (flagName(token) === undefined) continue;
+    const next = tokens[index + 1];
+    if (flags.has(token) && !spec.values.includes(token) && next !== undefined && !next.startsWith('-')) return { flag: token, word: next };
+    index = flagEnd(tokens, index, spec);
+  }
+  return undefined;
 }
 
 /**
@@ -169,13 +188,13 @@ export function carriesFlag(tokens: readonly string[], flag: string): boolean {
 /** The arguments a plan puts on the launch line, after the harness's own: the spawn's, less what a restart took off or replaced, then what one added. */
 export function planTokens(kind: string, plan: ArgPlan | undefined): string[] {
   if (!plan) return [];
-  const values = specOf(kind)?.values ?? [];
+  const spec = specOf(kind) ?? { values: [] };
   const spawn = plan.spawn ?? [];
   const added = plan.added ?? [];
   const removed = plan.removed ?? [];
   const replaced = new Set(added.map(flagName).filter((name): name is string => name !== undefined));
   const dropped = new Set([...removed, ...replaced]);
-  return [...withoutFlags(spawn, dropped, values), ...added];
+  return [...withoutFlags(spawn, dropped, spec), ...added];
 }
 
 /** A --settings value as inline JSON, or the refusal that says why it cannot be read. */
@@ -308,23 +327,26 @@ export interface ArgDecision {
 export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan; argv?: readonly string[]; host?: string; cwd?: string }, change: ArgChange | undefined, who: ArgWho, at: string): ArgDecision {
   const kind = subject.kind;
   const plan = subject.plan ?? {};
-  const spec = specOf(kind);
+  const spec = specOf(kind) ?? { values: [] };
   const current = planTokens(kind, plan);
   if (!change || (!change.add?.length && !change.remove?.length)) {
     return { plan, extra: current, added: [], removed: [] };
   }
   const read = readArgChange(kind, change, { host: subject.host, cwd: subject.cwd });
-  const values = spec?.values ?? [];
   const onTheLine = (flag: string): boolean => carriesFlag(current, flag) || (subject.argv !== undefined && carriesFlag(subject.argv, flag));
   const missing = read.remove.filter((flag) => !onTheLine(flag));
   if (missing.length) {
     throw new ArgRefused(`${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not on ${subject.name}'s launch line, so a restart has nothing to remove. Add the flag to change it, or drop the removal.`);
   }
   const addedFlags = new Set(read.add.map((one) => one.flag));
+  const uncounted = uncountedValue(current, new Set([...addedFlags, ...read.remove]), spec);
+  if (uncounted) {
+    throw new ArgRefused(`${uncounted.flag} is followed by ${JSON.stringify(uncounted.word)} on ${subject.name}'s launch line, and Bellwether does not know whether that word is its value, so a restart that took ${uncounted.flag} off could leave the word behind as a prompt. Start the session again with the arguments it should have.`);
+  }
   const removed = [...new Set([...(plan.removed ?? []), ...read.remove])].filter((flag) => !addedFlags.has(flag));
   // A flag added again replaces what the plan added before, so the line holds it once,
   // and a flag removed now goes from what an earlier restart added as well as from the spawn's.
-  const added = [...withoutFlags(plan.added ?? [], new Set([...addedFlags, ...read.remove]), values), ...read.add.flatMap((one) => one.tokens)];
+  const added = [...withoutFlags(plan.added ?? [], new Set([...addedFlags, ...read.remove]), spec), ...read.add.flatMap((one) => one.tokens)];
   const next: ArgPlan = { ...plan };
   if (plan.spawn?.length) next.spawn = plan.spawn;
   if (added.length) next.added = added;
@@ -368,7 +390,7 @@ export function spawnBase(kind: string, args: readonly string[] | undefined): st
   const spec = specOf(kind);
   if (!spec) return [...args];
   const owned = new Set(Object.keys(spec.owned));
-  return withoutFlags(args, owned, spec.values);
+  return withoutFlags(args, owned, spec);
 }
 
 /**
@@ -477,13 +499,13 @@ export function resumeOwnedArgs(kind: string, args: readonly string[], lead: str
 export function resumedPlan(kind: string, previous: ArgPlan | undefined, args: readonly string[]): ArgPlan | undefined {
   const given = spawnBase(kind, args);
   if (!given.length) return previous;
-  const values = specOf(kind)?.values ?? [];
+  const spec = specOf(kind) ?? { values: [] };
   const names = new Set(given.map(flagName).filter((name): name is string => name !== undefined));
   const added = previous?.added ?? [];
   const inAdded = new Set(added.map(flagName).filter((name): name is string => name !== undefined && names.has(name)));
   const back = new Set((previous?.removed ?? []).filter((name) => names.has(name)));
-  const after = inAdded.size ? withoutFlags(given, new Set([...names].filter((name) => !inAdded.has(name))), values) : [];
-  const spawn = [...withoutFlags(previous?.spawn ?? [], back, values), ...withoutFlags(given, inAdded, values)];
+  const after = inAdded.size ? withoutFlags(given, new Set([...names].filter((name) => !inAdded.has(name))), spec) : [];
+  const spawn = [...withoutFlags(previous?.spawn ?? [], back, spec), ...withoutFlags(given, inAdded, spec)];
   const removed = (previous?.removed ?? []).filter((name) => !back.has(name));
   const plan: ArgPlan = { ...(previous ?? {}), spawn, ...(added.length || after.length ? { added: [...added, ...after] } : {}) };
   if (removed.length) plan.removed = removed;

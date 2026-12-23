@@ -426,6 +426,11 @@ export interface HarnessArguments {
   /** Flags that take the next argument as their value, in the `--flag value` form. */
   values: readonly string[];
   /**
+   * The flags among `values` that take every word up to the next flag, in the
+   * `--flag one two` form. The `--flag=value` form holds one value.
+   */
+  lists?: readonly string[];
+  /**
    * Flags Bellwether puts on the line itself or reads by another parameter, in
    * every spelling the harness takes, each with the sentence a refusal ends
    * with: what to pass instead.

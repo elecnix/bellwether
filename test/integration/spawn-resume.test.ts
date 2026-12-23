@@ -5,12 +5,14 @@
 // and fails if its herdr or daemon socket resolves to the live one.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { readArgChange } from '../../src/core/launch-args.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { promptPath } from '../../src/core/paths.ts';
-import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -77,6 +79,12 @@ function calls(fake: FakeHerdr, method: string): RecordedRequest[] {
 
 function children(id: string): ChildRecord[] {
   return readParent(id)?.children ?? [];
+}
+
+function saveLine(id: string, argv: string[]): void {
+  mutateParent(id, (record) => {
+    record.argv = argv;
+  });
 }
 
 const prompt = 'Pick up where you stopped.\n\nRun the gates, then report.';
@@ -342,4 +350,100 @@ test('an adopted child brought back by a resume takes a new session in its pane 
   assert.equal(after.id, 'child-worker');
   assert.ok(!published.includes('exited'), `the parent heard: ${published.join(', ')}`);
   assert.equal(after.origin, 'adopt');
+});
+
+/** A retired worker, and a resume of it with these arguments. */
+async function resumeWith(t: test.TestContext, args: string[], extra: Partial<ChildRecord> = {}): Promise<{ id: string; local: Herdr; run: () => Promise<string>; line: () => string[] }> {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('resume-args');
+  upsertChild(id, worker({ exitedAt: new Date().toISOString(), exitCode: 0, harnessSeenAt: new Date().toISOString(), harnessEnded: 'in-pane', cwd: workDir(), ...extra }));
+  return {
+    id,
+    local,
+    run: () => runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'worker', args }),
+    line: () => (harnessStarts(local.fake)[0]?.args ?? []) as string[],
+  };
+}
+
+/** A directory of its own, holding one MCP config per server name. */
+function workDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-cwd-'));
+  for (const name of ['extra', 'bellwether']) fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ mcpServers: { [name]: { command: 'true' } } }));
+  return dir;
+}
+
+test('a resume puts a caller\'s --mcp-config beside Bellwether\'s own, in every form Claude Code takes', async (t) => {
+  for (const args of [['--mcp-config', 'extra.json'], ['--mcp-config=extra.json'], ['--mcp-config', '{"mcpServers":{"inline":{"command":"true"}}}']]) {
+    await t.test(args.join(' '), async (sub) => {
+      const rig = await resumeWith(sub, args);
+      await rig.run();
+      const line = rig.line();
+      assert.ok(line.join(' ').includes(args.join(' ')), line.join(' '));
+      assert.ok(line.some((arg) => arg.startsWith('--mcp-config=') && arg.includes('child-worker')), 'Bellwether\'s own stays on the line');
+      assert.equal(children(rig.id)[0]?.argPlan?.spawn?.length ?? 0, 0, 'and it is for this launch, as a spawn\'s is');
+    });
+  }
+});
+
+test('a resume refuses, before anything is written, a flag that would break the launch, and names what to use', async (t) => {
+  const cases: [string[], RegExp][] = [
+    [['--mcp-config', 'extra.json', 'bellwether.json'], /--mcp-config .*server "bellwether".*harnessArgs/],
+    [['--mcp-config=missing.json'], /--mcp-config .*cannot read missing\.json/],
+    [['--resume', 'other'], /--resume is Bellwether's own.*resume/],
+    [['--resume=other'], /--resume is Bellwether's own/],
+    [['-r', 'other'], /-r is Bellwether's own/],
+    [['--model', 'example-model'], /--model is Bellwether's own on a resume: use model/],
+    [['--model=example-model'], /--model is Bellwether's own/],
+    [['--continue'], /--continue is Bellwether's own/],
+    [['--session-id=x'], /--session-id is Bellwether's own/],
+    [['--channels', 'plugin:x@y'], /--channels is Bellwether's own.*agent_restart.*add_channels/],
+    [['--dangerously-load-development-channels=server:x'], /--dangerously-load-development-channels is Bellwether's own.*add_channels/],
+  ];
+  for (const [args, reason] of cases) {
+    await t.test(args.join(' '), async (sub) => {
+      const rig = await resumeWith(sub, args);
+      const before = JSON.stringify(children(rig.id));
+      await assert.rejects(rig.run(), reason);
+      assert.equal(JSON.stringify(children(rig.id)), before);
+      assert.equal(harnessStarts(rig.local.fake).length, 0);
+    });
+  }
+});
+
+test('a resume applies a flag that an earlier restart removed or replaced', async (t) => {
+  const rig = await resumeWith(t, ['--verbose', '--allowedTools', 'Read'], { argPlan: { spawn: ['--verbose'], removed: ['--verbose'], added: ['--allowedTools', 'Grep'] } });
+  saveLine(rig.id, ['claude', '--allowedTools', 'Read', '--allowedTools', 'Grep']);
+  await rig.run();
+  const line = rig.line().join(' ');
+  assert.match(line, /--verbose/);
+  assert.match(line, /--allowedTools Grep --allowedTools Read/);
+});
+
+test('a resume that only messages a live child says it cannot apply args', async (t) => {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('live-args');
+  local.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_session: SESSION_1 });
+  upsertChild(id, worker());
+  await assert.rejects(runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'worker', prompt, args: ['--verbose'] }), /alive in pane w1:p3.*--verbose.*agent_restart.*add_args/);
+  assert.equal(calls(local.fake, 'agent.prompt').length, 0);
+});
+
+test('a spawn refuses --resume and the development-channel flag before any record or tab, and keeps --model', async (t) => {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('spawn-args');
+  const spawn = (args: string[]): Promise<string> => runBellwetherTool(context(id, local), 'agent_spawn', { kind: 'claude', name: 'kid', prompt: 'go', args });
+  for (const args of [['--resume', 'x'], ['--resume=x'], ['-r', 'x']]) await assert.rejects(spawn(args), /kid was not started: (--resume|-r) .*resume parameter/);
+  for (const args of [['--dangerously-load-development-channels', 'server:x'], ['--dangerously-load-development-channels=server:x']]) await assert.rejects(spawn(args), /kid was not started: --dangerously-load-development-channels .*agent_restart with add_channels/);
+  assert.equal(children(id).length, 0);
+  assert.equal(local.fake.requests.filter((request) => request.method !== 'agent.list').length, 0);
+});
+
+test('a restart of either kind refuses --resume, --model and the development-channel flag in add_args, in both forms', () => {
+  const cases: [string, RegExp][] = [['--resume', /use agent_spawn with resume/], ['--model', /use model/], ['--dangerously-load-development-channels', /add_channels/]];
+  for (const [flag, instead] of cases) {
+    for (const add of [[flag, 'x'], [`${flag}=x`]]) assert.throws(() => readArgChange('claude', { add }), instead);
+  }
 });

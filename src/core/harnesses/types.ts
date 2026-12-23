@@ -432,6 +432,14 @@ export interface HarnessArguments {
    */
   owned: Readonly<Record<string, string>>;
   /**
+   * The owned flags a resume can still take from args: `servers` goes on the
+   * line unless it would replace Bellwether's server, and `apply` goes on the
+   * line as it is. A resume refuses any owned flag missing here.
+   */
+  resume?: Readonly<Record<string, 'servers' | 'apply'>>;
+  /** Flags a spawn refuses, each with the sentence that says what to use. A spawn passes every other argument. */
+  spawnRefused?: Readonly<Record<string, string>>;
+  /**
    * The rank a line runs at with no widening flag on it, on the ladder the
    * harness's modes share: a higher rank lets the session do more without
    * asking.

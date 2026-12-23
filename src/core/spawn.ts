@@ -25,6 +25,7 @@ import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { givenArgsRefusal, givenSettingsRefusal, spawnPlan } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
+import { ownSettings } from './own-settings.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
@@ -528,7 +529,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   // A --settings in the caller's args merges into the child's own settings
   // file rather than replacing it on the line (issue #837).
   const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
-  const settled = givenSettingsRefusal(`${given.name} was not started:`, ownLine(parent), given.kind, lifted.documents);
+  const settled = givenSettingsRefusal(`${given.name} was not started:`, ownLine(parent), given.kind, lifted.documents, () => ownSettings(parent));
   if (settled) throw new Error(settled);
   const options: SpawnOptions = { ...given, args: lifted.args };
   const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);

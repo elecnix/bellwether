@@ -7,6 +7,7 @@ import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
 import { givenArgsRefusal, givenSettingsRefusal, planTokens, spawnBase, spawnPlan } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
+import { ownSettings } from './own-settings.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
@@ -204,7 +205,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const lifted = kind ? callerSettings(kind, given.args, `${existing?.name ?? target.name ?? 'The session'} was not resumed:`) : { args: given.args, documents: [] };
   const options: ResumeOptions = { ...given, args: lifted.args };
   if (!kind) throw new Error(`A session no child of this parent ran needs a kind, ${agentKinds().filter((name) => harnessFor(name)?.resume).join(' or ')}, to resume it.`);
-  const settled = givenSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, ownLine(parent), kind, lifted.documents);
+  const settled = givenSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, ownLine(parent), kind, lifted.documents, () => ownSettings(parent));
   if (settled) throw new Error(settled);
   // A harness with no resume flag fails here, before anything is written.
   resumeArgs(kind, { value: '', kind: 'id' });

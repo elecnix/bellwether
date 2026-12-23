@@ -17,7 +17,7 @@ import { briefsOf, nextBrief, type NextBrief } from './brief-history.ts';
 import { archivedRecord, findArchived, forgetArchived } from './exited.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { removeChildFiles } from './mcp-config.ts';
-import { runsBellwether } from './tool-source.ts';
+import { serversRefusal } from './tool-source.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { childById, readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
@@ -198,32 +198,6 @@ export function resumableChild(record: ParentRecord, target: string): ChildRecor
   return child;
 }
 
-/**
- * Why an MCP config cannot go beside Bellwether's own, or undefined when it
- * can. Claude Code loads every --mcp-config, and lets the last one win a server
- * name, so a config that declares Bellwether's server would replace it.
- */
-function serversRefusal(value: string, child: ChildRecord | undefined, host: string | undefined, cwd: string | undefined): string | undefined {
-  let text = value;
-  if (!value.trimStart().startsWith('{')) {
-    if ((host ?? LOCAL_HOST) !== LOCAL_HOST) return `names the file ${value} on machine ${host}, which Bellwether cannot read from here to check its server names`;
-    try {
-      text = fs.readFileSync(path.resolve(cwd ?? '.', value), 'utf8');
-    } catch {
-      return `names a file Bellwether cannot read: it cannot read ${value}, so it cannot check the server names`;
-    }
-  }
-  let servers: Record<string, unknown>;
-  try {
-    servers = (JSON.parse(text) as { mcpServers?: Record<string, unknown> }).mcpServers ?? {};
-  } catch {
-    return `holds no JSON Bellwether can read, so it cannot check the server names`;
-  }
-  const stoodDown = (child?.toolSource?.suppressed ?? []).filter((one) => one.how === 'stood-down').map((one) => one.name);
-  const taken = Object.entries(servers).find(([name, server]) => runsBellwether(name, server) || stoodDown.includes(name));
-  return taken ? `declares the server "${taken[0]}", which would replace Bellwether's own or give the child a second set of its tools` : undefined;
-}
-
 export async function resumeChild(client: HerdrClient, parent: ParentRecord, target: ResumeTarget, given: ResumeOptions = {}, signal?: AbortSignal): Promise<ResumeResult> {
   const now = new Date().toISOString();
   const existing = target.child;
@@ -233,7 +207,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   if (!kind) throw new Error(`A session no child of this parent ran needs a kind, ${agentKinds().filter((name) => harnessFor(name)?.resume).join(' or ')}, to resume it.`);
   // Every flag Bellwether owns in args goes somewhere or is refused here, before anything is written.
   const lead = `${existing?.name ?? target.name ?? 'The session'} was not resumed:`;
-  const sorted = resumeOwnedArgs(kind, lifted.args ?? [], lead, (value) => serversRefusal(value, existing, existing?.host ?? target.host, existing?.cwd ?? target.cwd));
+  const sorted = resumeOwnedArgs(kind, lifted.args ?? [], lead, (value) => serversRefusal(value, { host: existing?.host ?? target.host, cwd: existing?.cwd ?? target.cwd }));
   const options: ResumeOptions = { ...given, args: sorted.args };
   const allArgs = [...sorted.args, ...sorted.applied];
   const settled = givenSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, ownLine(parent), kind, lifted.documents, () => ownSettings(parent));

@@ -393,8 +393,8 @@ test('a resume refuses, before anything is written, a flag that would break the 
     [['--resume', 'other'], /--resume is Bellwether's own.*resume/],
     [['--resume=other'], /--resume is Bellwether's own/],
     [['-r', 'other'], /-r is Bellwether's own/],
-    [['--model', 'example-model'], /--model is Bellwether's own on a resume: use model/],
-    [['--model=example-model'], /--model is Bellwether's own/],
+    [['--model', 'example-model'], /is Bellwether's own on a resume: use model\./],
+    [['--model=example-model'], /is Bellwether's own on a resume: use model\./],
     [['--continue'], /--continue is Bellwether's own/],
     [['--session-id=x'], /--session-id is Bellwether's own/],
     [['--channels', 'plugin:x@y'], /--channels is Bellwether's own.*agent_restart.*add_channels/],
@@ -441,9 +441,27 @@ test('a spawn refuses --resume and the development-channel flag before any recor
   assert.equal(local.fake.requests.filter((request) => request.method !== 'agent.list').length, 0);
 });
 
-test('a restart of either kind refuses --resume, --model and the development-channel flag in add_args, in both forms', () => {
+test('a restart of either kind refuses --resume, the model flag and the development-channel flag in add_args, in both forms', () => {
   const cases: [string, RegExp][] = [['--resume', /use agent_spawn with resume/], ['--model', /use model/], ['--dangerously-load-development-channels', /add_channels/]];
   for (const [flag, instead] of cases) {
     for (const add of [[flag, 'x'], [`${flag}=x`]]) assert.throws(() => readArgChange('claude', { add }), instead);
   }
+});
+
+test('a spawn refuses an MCP config that would replace Bellwether\'s server, or that it cannot check, in every form', async (t) => {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('spawn-mcp');
+  const cwd = workDir();
+  fs.writeFileSync(path.join(cwd, 'broken.json'), '{');
+  const spawn = (args: string[], extra: Record<string, unknown> = {}): Promise<string> => runBellwetherTool(context(id, local), 'agent_spawn', { kind: 'claude', name: 'kid', prompt: 'go', cwd, args, ...extra });
+  const taken = /kid was not started: --mcp-config declares the server "bellwether"/;
+  await assert.rejects(spawn(['--mcp-config', 'bellwether.json']), taken);
+  await assert.rejects(spawn(['--mcp-config=bellwether.json']), taken);
+  await assert.rejects(spawn(['--mcp-config', 'extra.json', 'bellwether.json']), taken);
+  await assert.rejects(spawn(['--mcp-config', '{"mcpServers":{"bellwether":{"command":"true"}}}']), taken);
+  await assert.rejects(spawn(['--mcp-config', 'missing.json']), /cannot read missing\.json/);
+  await assert.rejects(spawn(['--mcp-config', 'broken.json']), /holds no JSON/);
+  assert.equal(children(id).length, 0);
+  assert.equal(local.fake.requests.filter((request) => request.method !== 'agent.list').length, 0);
 });

@@ -574,14 +574,42 @@ export function spawnBase(kind: string, args: readonly string[] | undefined): st
   return withoutFlags(args, owned, spec.values);
 }
 
+/**
+ * The values of the flag at `index`, and where its arguments end. A flag that
+ * takes a list, as --mcp-config does, takes every value up to the next flag.
+ */
+function givenValues(args: readonly string[], index: number, list: boolean): { values: string[]; end: number } {
+  const token = args[index] as string;
+  const eq = token.startsWith('--') ? token.indexOf('=') : -1;
+  const values = eq > 0 ? [token.slice(eq + 1)] : [];
+  let end = index;
+  while (eq < 0 && end + 1 < args.length && !(args[end + 1] as string).startsWith('-') && (list || values.length === 0)) values.push(args[(end += 1)] as string);
+  return { values, end };
+}
+
+/** Why a config among a flag's values cannot go on the line, as a sentence, or undefined. */
+function configRefusal(name: string, values: readonly string[], lead: string, replaces: (config: string) => string | undefined): string | undefined {
+  for (const value of values) {
+    const why = replaces(value);
+    if (why) return `${lead} ${name} ${why}. A route's harnessArgs is where another server goes.`;
+  }
+  return undefined;
+}
+
 /** Why a spawn refuses one of its arguments, or undefined when it passes them all. */
-export function spawnArgsRefusal(kind: string, args: readonly string[] | undefined, lead: string): string | undefined {
-  const refused = specOf(kind)?.spawnRefused ?? {};
-  for (const token of args ?? []) {
+export function spawnArgsRefusal(kind: string, args: readonly string[] | undefined, lead: string, replaces: (config: string) => string | undefined): string | undefined {
+  const spec = specOf(kind);
+  const list = args ?? [];
+  for (let index = 0; index < list.length; index += 1) {
+    const token = list[index] as string;
     if (token === '--') break;
     const name = flagName(token);
-    const instead = name === undefined ? undefined : refused[name];
+    if (name === undefined) continue;
+    const instead = spec?.spawnRefused?.[name];
     if (instead !== undefined) return `${lead} ${name} is not a flag a spawn passes: ${instead}.`;
+    if (spec?.resume?.[name] !== 'servers') continue;
+    const why = configRefusal(name, givenValues(list, index, true).values, lead, replaces);
+    if (why) return why;
   }
   return undefined;
 }
@@ -622,18 +650,15 @@ export function resumeOwnedArgs(kind: string, args: readonly string[], lead: str
       const then = instead.startsWith('use add_channels') ? `once it runs, call agent_restart and ${instead}` : instead;
       throw new ArgRefused(`${lead} ${name} is Bellwether's own on a resume: ${then}.`);
     }
-    const eq = token.startsWith('--') ? token.indexOf('=') : -1;
-    const values = eq > 0 ? [token.slice(eq + 1)] : [];
-    // --mcp-config takes every value up to the next flag, and -e one.
-    while (eq < 0 && index + 1 < args.length && !(args[index + 1] as string).startsWith('-') && (way === 'servers' || values.length === 0)) values.push(args[(index += 1)] as string);
+    const { values, end } = givenValues(args, index, way === 'servers');
+    const tokens = args.slice(index, end + 1);
+    index = end;
     if (!values.length || !values[0]) throw new ArgRefused(`${lead} ${name} takes a value, and args names none after it.`);
     if (way === 'servers') {
-      for (const value of values) {
-        const why = replaces(value);
-        if (why) throw new ArgRefused(`${lead} ${name} ${why}. A route's harnessArgs is where another server goes.`);
-      }
+      const why = configRefusal(name, values, lead, replaces);
+      if (why) throw new ArgRefused(why);
     }
-    out.applied.push(...(eq > 0 ? [token] : [name, ...values]));
+    out.applied.push(...tokens);
   }
   return out;
 }

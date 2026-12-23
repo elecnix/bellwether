@@ -191,7 +191,7 @@ After the start, the restart waits for the session's Bellwether adapter to say h
 
 `bellwether doctor` prints a `fail  channel:` line for each session left that way, with the time Claude Code tries the server again. `bellwether restart` then restores its channel and its kept events.
 
-A resume with `agent_spawn` takes `args` too, and reports every flag it cannot use. `--mcp-config` goes beside Bellwether's own for that one launch. Bellwether refuses a config whose server would replace its own, and a config file on another machine that it cannot read.
+A resume with `agent_spawn` takes `args` too, and reports every flag it cannot use. `--mcp-config` goes beside Bellwether's own for that one launch. A spawn and a resume both refuse a config with a server that would replace Bellwether's own, and one that they cannot read or parse. A file on another machine counts as unreadable, so pass inline JSON there.
 
 The resume also refuses the session, model and channel flags by name, before it writes anything, along with any `args` for a child that still runs. A spawn and both kinds of restart refuse `--resume` and `--dangerously-load-development-channels` in the same way. The restarts refuse `--model` too, which a spawn accepts.
 

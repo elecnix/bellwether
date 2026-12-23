@@ -32,6 +32,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { cardAgent, cardPlace, inboxFetch } from './open-cards.ts';
 import { executables, installCandidates, pathCandidates } from './binaries.ts';
+import { herdrLink } from './spawn.ts';
 import type { RestartCard } from './types.ts';
 
 /** The command that posts and watches the cards. */
@@ -124,8 +125,14 @@ export interface ArgCardAsk {
   text: string;
 }
 
+/** What Bellwether saw of the request: it gets here only from the asking session itself. */
+const OBSERVED = "this request came from the agent's own session, not from you";
+
 /** Why the card recommends a decline: Bellwether never recommends the wider grant. */
-const RECOMMENDATION = 'Approve only if you asked this agent for wider permissions.';
+const RECOMMENDATION = `Decline: ${OBSERVED}. Approve only if you asked it for wider permissions.`;
+
+/** The tag the card goes out with, so the inbox groups it. It is compared; any other tag is the inbox's or the person's. */
+const TOPIC = 'agent-permissions';
 
 /** The two options, as the card goes out with them and as it must read back. */
 function cardOptions(): Record<string, unknown>[] {
@@ -145,7 +152,7 @@ const PRIORITY = 'now';
 const POSTED_VERSION = 1;
 
 /** What the operator reads or approves and the daemon sets or knows: the hash covers these. */
-const COMPARED = ['agent', 'kind', 'title', 'text', 'recommendation', 'options', 'priority', 'deliver', 'from'] as const;
+const COMPARED = ['agent', 'kind', 'title', 'text', 'recommendation', 'options', 'priority', 'deliver', 'from', 'tags'] as const;
 
 /**
  * Ignored: what the inbox or its owner writes, what a read adds, and the
@@ -154,7 +161,7 @@ const COMPARED = ['agent', 'kind', 'title', 'text', 'recommendation', 'options',
  */
 const IGNORED = [
   'id', 'version', 'token', 'pushed', 'createdAt', 'updatedAt', 'archivedAt', 'origin', 'series', 'history', 'replies', 'followedBy',
-  'tags', 'tagFrom', 'triage', 'pushback', 'returnNotices', 'reassignedFrom', 'statusAt',
+  'tagFrom', 'triage', 'pushback', 'returnNotices', 'reassignedFrom', 'statusAt',
   'bodyFallback', 'localFiles', 'publicKey',
 ] as const;
 
@@ -167,10 +174,11 @@ const ABSENT = [
 
 const KNOWN = new Set<string>([...COMPARED, ...IGNORED, ...ABSENT]);
 
-/** A hash of the compared fields of a card. */
+/** A hash of the compared fields of a card. Of the tags, only the posted topic counts. */
 function cardHash(card: Record<string, unknown>): string {
   const values = COMPARED.map((field) => {
     const value = card[field];
+    if (field === 'tags') return object(value)['topic'];
     return field === 'options' && Array.isArray(value) ? value.map((option: unknown) => Object.entries(object(option)).sort(([a], [b]) => a.localeCompare(b))) : value;
   });
   return crypto.createHash('sha256').update(JSON.stringify(values)).digest('hex');
@@ -179,7 +187,7 @@ function cardHash(card: Record<string, unknown>): string {
 /** What the request keeps about the card it posted, for the read-back to match. */
 export function postedCard(card: string, ask: ArgCardAsk): Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'> {
   // `kind` and `deliver` are what the inbox gives a card that names neither.
-  return { card, version: POSTED_VERSION, hash: cardHash({ ...ask, kind: 'ask', recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, deliver: 'stream', from: FROM }), unset: [...ABSENT] };
+  return { card, version: POSTED_VERSION, hash: cardHash({ ...ask, kind: 'ask', recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, deliver: 'stream', from: FROM, tags: { topic: TOPIC } }), unset: [...ABSENT] };
 }
 
 /** Post the card and return its id, or why the inbox could not be reached. */
@@ -191,7 +199,7 @@ export async function postCard(ask: ArgCardAsk, options: ArgCardOptions = {}): P
   try {
     const reply = await inboxFetch(place, '/v1/cards', {
       method: 'POST',
-      body: JSON.stringify({ ...ask, recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, from: FROM, origin: { harness: 'cli', host: os.hostname() } }),
+      body: JSON.stringify({ ...ask, recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, from: FROM, tags: { topic: TOPIC }, origin: { harness: 'cli', host: os.hostname() } }),
       signal: AbortSignal.timeout(options.commandMs ?? 30_000),
     });
     const said = object(await reply.json().catch(() => undefined));
@@ -359,7 +367,8 @@ export async function ackCard(card: string, options: ArgCardOptions = {}): Promi
 
 /** The card's title, which says what the session cannot do today and what it asks for. */
 export function wideningTitle(name: string): string {
-  return `${name} must ask you first today, and wants to restart with wider permissions`;
+  // An agent's name can hold `#12`, which reads as an issue number in a title.
+  return `${name.replace(/#+(?=\d)/g, '')} must ask you first today, and wants to restart with wider permissions`;
 }
 
 /** What a widening flag lets an agent do without asking, in words a person reads. */
@@ -384,11 +393,13 @@ function flagLines(args: readonly string[], limit = Number.POSITIVE_INFINITY): s
 /**
  * The card's text: what the session cannot do today, the flags to add, the line it runs with now, what each
  * answer does and which one Bellwether recommends. The inbox's triage judge reads only the option labels, so the
- * text has to say all of it.
+ * text has to say all of it. Paths and numbers stay below the first paragraph, which links the agent to `paneId`,
+ * its pane in this machine's herdr, when that is known. `session` identifies an agent that has no name.
  */
-export function wideningText(name: string, added: readonly string[], current: readonly string[], widenings: readonly string[]): string {
+export function wideningText(name: string, added: readonly string[], current: readonly string[], widenings: readonly string[], asker: { paneId?: string | undefined; session?: string | undefined } = {}): string {
+  const agent = asker.paneId ? `[${name.replace(/[[\]]/g, '')}](${herdrLink('pane', asker.paneId)})` : name;
   return [
-    `Today the agent **${name}** must ask you before it goes past its launch line. It asks to restart itself with the flags below, so that it no longer has to.`,
+    `Today the agent **${agent}** must ask you before it goes past its launch line. It asks to restart itself with the flags below, so that it no longer has to.`,
     '',
     'Without asking you, it could then:',
     '',
@@ -406,8 +417,9 @@ export function wideningText(name: string, added: readonly string[], current: re
     ...(current.length ? flagLines(current, 90) : ['(no extra arguments)']),
     '```',
     '',
+    ...(asker.session ? [`Its session is \`${asker.session}\`.`, ''] : []),
     '**Approve** restarts it on the same session with those flags, once its turn ends. **Decline** leaves it as it is and tells it that you declined, so it keeps asking you each time.',
     '',
-    'Bellwether recommends **Decline**, unless you asked this agent for wider permissions. The request gives no reason of its own, and a parent session can grant it narrower ones.',
+    `Bellwether, which supervises the coding agents on this machine, recommends **Decline**: ${OBSERVED}. Approve only if you asked it for wider permissions. The request gives no reason of its own, and a parent session can grant it narrower ones.`,
   ].join('\n');
 }

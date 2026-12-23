@@ -1227,10 +1227,10 @@ function keepArgPlan(entry: { argPlan?: ArgPlan }, plan: ArgPlan | undefined): v
 }
 
 /** The card a widening self-restart posts, or the refusal that says the operator cannot be asked. */
-async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], since: string, until: string, hooks: RestartHooks): Promise<RestartCard> {
+async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], since: string, until: string, hooks: RestartHooks, asker: { paneId?: string | undefined; shown?: string; session?: string } = {}): Promise<RestartCard> {
   const agent = argCardAgent(kind, session);
   if (!agent) throw new RestartRefused(`${name} has no recorded session, so Bellwether cannot post a card for the operator to approve the widening. Nothing was closed.`);
-  const ask = { agent, title: wideningTitle(name), text: wideningText(name, added, decision.current, decision.widenings) };
+  const ask = { agent, title: wideningTitle(asker.shown ?? name), text: wideningText(asker.shown ?? name, added, decision.current, decision.widenings, asker) };
   const posted = await (hooks.postCard ? hooks.postCard(ask, { until }) : postCard(ask, { until }));
   if ('unavailable' in posted) throw new RestartRefused(`${name} asks to widen its own permissions, and ${NO_INBOX_REFUSAL} (${posted.unavailable})`);
   return { ...postedCard(posted.card, ask), since, until };
@@ -3056,7 +3056,7 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   const argDecision = childArgDecision(child, change?.args, { kind: 'self', who: 'itself' }, at);
   let recorded = false;
   if (argDecision.needsApproval) {
-    const asked = await postWideningCard(child.kind, child.name, session.value, argDecision, change?.args?.add ?? [], at, cardUntil(hooks, now), hooks);
+    const asked = await postWideningCard(child.kind, child.name, session.value, argDecision, change?.args?.add ?? [], at, cardUntil(hooks, now), hooks, { paneId });
     const { card, until } = asked;
     updateChild(parent.id, child.id, (entry) => {
       recorded = restartAwaitingCard(entry, at, asked, change, nudge);
@@ -3262,7 +3262,7 @@ async function deferParentRestart(client: HerdrClient, record: ParentRecord, cal
     const argsWords = argWords(argsDecision);
     return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}${argsWords ? `${argsWords} ` : ''}Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
   }
-  const asked = await postWideningCard(plan.kind, `session ${record.id}`, plan.session, argsDecision, requested.args?.add ?? [], at, cardUntil(hooks, now), hooks);
+  const asked = await postWideningCard(plan.kind, `session ${record.id}`, plan.session, argsDecision, requested.args?.add ?? [], at, cardUntil(hooks, now), hooks, { paneId: record.paneId ?? caller.paneId, shown: `top-level ${plan.kind}`, session: record.id });
   const { card, until } = asked;
   let recorded = false;
   mutateParent(record.id, (parentRecord) => {

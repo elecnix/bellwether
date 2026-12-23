@@ -635,3 +635,16 @@ test('doctor prints when a session connected and when its record says it restart
   await stopDaemonsUnder(space.home);
   space.cleanup();
 });
+
+test("a child's hello keeps its command line on its own record, which limits what it spawns", async () => {
+  const space = workspace();
+  const fake = fakeFactory();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+  const argv = ['pi', '--dangerously-skip-permissions'];
+  saveParent(emptyParent('pi', 'child-with-a-line', '/tmp', { host: 'machine' }));
+  const client = await DaemonClient.connect({ ...parent('child-with-a-line'), childId: 'kid-line', argv }, { home: space.home, spawn: false });
+  assert.deepEqual(readParent(registryId('pi', 'child-with-a-line'))?.argv, argv);
+  await client.close();
+  await daemon.close();
+  space.cleanup();
+});

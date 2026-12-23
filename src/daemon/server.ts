@@ -3717,9 +3717,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         // The harness's command line, as its adapter read it, which says which
         // arguments the session runs with now (issue #884).
+        // The session's own record keeps it, which limits what it may give a child, and a child's record in its parent's registry keeps it too.
         if (hello.argv?.length) {
-          if (hello.childId) updateChild(session.parentId, hello.childId, (child) => { child.argv = [...hello.argv as string[]]; });
-          else mutateParent(session.parentId, (parentRecord) => { parentRecord.argv = [...hello.argv as string[]]; });
+          const argv = [...hello.argv];
+          mutateParent(session.parentId, (parentRecord) => { parentRecord.argv = argv; });
+          const held = hello.childId ? localParentOf(hello.childId) : undefined;
+          if (hello.childId && held) updateChild(held.parent.id, hello.childId, (child) => { child.argv = argv; });
         }
         // The hello's pane is where the adapter started, not necessarily where herdr reports the session now.
         void session.service.followPane?.();

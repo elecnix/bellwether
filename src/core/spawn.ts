@@ -23,7 +23,8 @@ import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.t
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
-import { spawnPlan } from './launch-args.ts';
+import { givenArgsRefusal, givenSettingsRefusal, spawnPlan } from './launch-args.ts';
+import { ownLine } from './own-line.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
@@ -473,6 +474,9 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
   }
   const argsRefused = resolved.route ? routedArgsRefusal(`${options.name} was not started:`, resolved.route.name, options.kind, options.args) : undefined;
   if (argsRefused) throw new Error(argsRefused);
+  // No session hands a child a permission it does not hold itself, on this machine or another.
+  const widened = givenArgsRefusal(`${options.name} was not started:`, ownLine(parent), options.kind, [], options.args ?? []);
+  if (widened) throw new Error(widened);
   if (resolved.route && options.provider) throw new Error(`${options.name} was not started: provider applies to a bare pi start, and on route ${resolved.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
   // On a route the tier goes to the launcher, so the harness gets no model of its own.
   const harnessOptions: SpawnOptions = { ...options, model: resolved.harnessModel };
@@ -524,6 +528,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   // A --settings in the caller's args merges into the child's own settings
   // file rather than replacing it on the line (issue #837).
   const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
+  const settled = givenSettingsRefusal(`${given.name} was not started:`, ownLine(parent), given.kind, lifted.documents);
+  if (settled) throw new Error(settled);
   const options: SpawnOptions = { ...given, args: lifted.args };
   const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);
   const harnessHooks = hooks.harness ?? {};

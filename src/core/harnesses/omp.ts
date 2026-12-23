@@ -90,8 +90,6 @@ const ompArguments: HarnessArguments = {
     '--extension': 'use add_channels and remove_channels',
     '--session': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
   },
-  baseRank: 0,
-  widening: { flags: [], ordered: [], lists: [] },
 };
 
 export const omp: HarnessEntry = {

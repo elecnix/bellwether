@@ -5,9 +5,7 @@
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
-import { addedDirs, givenArgsRefusal, givenSettingsRefusal, planTokens, resumeOwnedArgs, resumedPlan, spawnPlan } from './launch-args.ts';
-import { ownLine } from './own-line.ts';
-import { ownSettings, routeSettingsRefusal } from './own-settings.ts';
+import { asksLate, planTokens, resumeOwnedArgs, resumedPlan, spawnPlan } from './launch-args.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
@@ -210,8 +208,6 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const sorted = resumeOwnedArgs(kind, lifted.args ?? [], lead, (value) => serversRefusal(value, { host: existing?.host ?? target.host, cwd: existing?.cwd ?? target.cwd }));
   const options: ResumeOptions = { ...given, args: sorted.args };
   const allArgs = [...sorted.args, ...sorted.applied];
-  const settled = givenSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, ownLine(parent), kind, lifted.documents, () => ownSettings(parent));
-  if (settled) throw new Error(settled);
   // A harness with no resume flag fails here, before anything is written.
   resumeArgs(kind, { value: '', kind: 'id' });
   const session = target.session ?? (existing ? sessionOf(existing) : undefined);
@@ -224,17 +220,6 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
   const argsRefused = launch.route ? routedArgsRefusal(lead, launch.route.name, kind, allArgs) : undefined;
   if (argsRefused) throw new Error(argsRefused);
-  // A route this resume brings is judged as a spawn's is. A child keeps the one it already runs on.
-  if (launch.route && launch.route.name !== existing?.route?.name) {
-    const routed = routeSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, parent, kind, launch.config, launch.route, existing?.host ?? target.host ?? LOCAL_HOST);
-    if (routed) throw new Error(routed);
-  }
-  // The args this resume adds follow the rule a spawn's do.
-  if (allArgs.length) {
-    const before = existing ? planTokens(kind, existing.argPlan) : [];
-    const widened = givenArgsRefusal(lead, ownLine(parent), kind, before, [...before, ...allArgs]);
-    if (widened) throw new Error(widened);
-  }
 
   // Refuse a second copy of a session that still runs, here or in any pane.
   const panes = await client.agentList(signal);
@@ -432,7 +417,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     if (dialogs) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume', addsDirs: addedDirs(planTokens(kind, child.argPlan)).length > 0 });
+      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume', asksLate: asksLate(planTokens(kind, child.argPlan)) });
     }
     upsertChild(parent.id, child);
 

@@ -50,14 +50,6 @@ const CREDENTIAL_SETTINGS = { apiKeyHelper: '/usr/local/bin/example-token', mode
 /** A route whose launcher supplies a credential through `--settings` of its own, as a routed harness does (issue #330). */
 const CREDENTIAL_ROUTER = { routes: { 'example-router': { ...ROUTES.routes['example-router'], harnessArgs: { claude: ['--settings', JSON.stringify(CREDENTIAL_SETTINGS), '--dangerously-load-development-channels=server:example-one'] } } } };
 
-/** The spawning session's own settings, which say what a route or a caller's document may give its child (issue #909). */
-function spawnerCarries(t: test.TestContext, settings: object): void {
-  const file = path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'settings.json');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(settings));
-  t.after(() => fs.rmSync(file, { force: true }));
-}
-
 interface Rig {
   fake: FakeHerdr;
   world: FakeWorld;
@@ -189,7 +181,6 @@ test('via a route with a tier passes that tier, and a bare spawn types the harne
 
 test('a route that supplies its own --settings reaches claude as one document, holding the route\'s credential and Bellwether\'s own settings (issue #330)', async (t) => {
   const r = await rig(t, 'routes-settings', CREDENTIAL_ROUTER);
-  spawnerCarries(t, CREDENTIAL_SETTINGS);
   await r.tool('agent_spawn', { kind: 'claude', name: 'credentialed', cwd: '/work/repo', via: 'example-router' });
   const record = child(r, 'credentialed');
   const started = pane(r, record.paneId);
@@ -218,7 +209,6 @@ test('a route may name its settings file instead of inline JSON, and a key both 
   t.after(() => fs.rmSync(routeFile, { force: true }));
   const routes = { routes: { 'example-router': { ...ROUTES.routes['example-router'], harnessArgs: { claude: [`--settings=${routeFile}`] } } } };
   const r = await rig(t, 'routes-settings-file', routes);
-  spawnerCarries(t, JSON.parse(fs.readFileSync(routeFile, 'utf8')) as object);
   await r.tool('agent_spawn', { kind: 'claude', name: 'filed', cwd: '/work/repo', via: 'example-router' });
   const record = child(r, 'filed');
   const settings = JSON.parse(fs.readFileSync(claudeSettingsPath(record.id), 'utf8')) as Record<string, any>;
@@ -240,7 +230,6 @@ test("a --settings in the caller's args merges into the child's own document, so
   fs.writeFileSync(callerFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://router.example.test' }, permissions: { deny: ['Read(/example/caller-dir/**)'] } }));
   t.after(() => fs.rmSync(callerFile, { force: true }));
   const r = await rig(t, 'routes-caller-settings', CREDENTIAL_ROUTER);
-  spawnerCarries(t, { ...CREDENTIAL_SETTINGS, env: { ANTHROPIC_BASE_URL: 'https://router.example.test' } });
   await r.tool('agent_spawn', { kind: 'claude', name: 'twin', cwd: '/work/repo', via: 'example-router', args: ['--settings', callerFile, '--effort', 'high'] });
   const record = child(r, 'twin');
   const started = pane(r, record.paneId);

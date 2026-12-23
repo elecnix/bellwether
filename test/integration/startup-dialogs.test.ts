@@ -15,15 +15,16 @@ import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import { startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, harnessStart } from '../fixtures/fake-herdr.ts';
-import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, addedDirScreen, TRUST_FOLDER_357 } from '../fixtures/claude-screens.ts';
+import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, addedDirScreen, TRUST_FOLDER_357, BYPASS_WARNING_357 } from '../fixtures/claude-screens.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
 const PANE = 'w1:p1';
 const SESSION = '2ec67aeb-f5b3-4cdc-bedf-eab67f3462ab';
 
-type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited' | 'dir-no' | 'trust357-no' | 'trust357-yes';
+type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited' | 'dir-no' | 'dir-yes' | 'trust357-no' | 'trust357-yes' | 'bypass-no' | 'bypass-yes' | 'dir2-no' | 'dir2-yes';
 const TRUST_357_YES = TRUST_FOLDER_357.replace(' ❯ No, exit\n   Yes', '   No, exit\n ❯ Yes');
 const ADDED = '/srv/example-added';
+const ADDED_TOO = '/srv/example-added-too';
 
 const TEXT: Record<Screen, string> = {
   'trust-no': TRUST_NO_SELECTED,
@@ -36,6 +37,11 @@ const TEXT: Record<Screen, string> = {
   'trust357-no': TRUST_FOLDER_357,
   'trust357-yes': TRUST_357_YES,
   'dir-no': addedDirScreen(ADDED),
+  'dir-yes': addedDirScreen(ADDED, true),
+  'dir2-no': addedDirScreen(ADDED_TOO),
+  'dir2-yes': addedDirScreen(ADDED_TOO, true),
+  'bypass-no': BYPASS_WARNING_357,
+  'bypass-yes': BYPASS_WARNING_357.replace('  ❯ No, exit\n    Yes', '    No, exit\n  ❯ Yes'),
 };
 
 /**
@@ -51,13 +57,13 @@ class ClaudePane {
   attempts = 0;
   readonly keys: { key: string; on: Screen }[] = [];
   fake!: FakeHerdr;
-  readonly options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean; refusals?: number; moves?: Screen };
+  readonly options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean; refusals?: number; moves?: Screen; second?: boolean };
 
   /**
    * `glyphPrompt` draws each screen under a shell prompt that starts with ❯,
    * and `channel` replaces the channel question's screen, as issue #160 needs.
    */
-  constructor(first: Screen, options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean; refusals?: number; moves?: Screen } = {}) {
+  constructor(first: Screen, options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean; refusals?: number; moves?: Screen; second?: boolean } = {}) {
     this.screen = first;
     this.options = options;
   }
@@ -107,7 +113,14 @@ class ClaudePane {
     else if (this.screen === 'trust357-no' && key === 'Down' && !this.options.stuckMarker) this.screen = 'trust357-yes';
     else if (this.screen === 'trust357-no' && key === 'Enter') this.screen = 'exited';
     else if (this.screen === 'trust357-yes' && key === 'Enter') this.screen = 'channel';
+    else if (this.screen === 'dir-no' && key === 'Down') this.screen = 'dir-yes';
     else if (this.screen === 'dir-no' && key === 'Enter') this.screen = 'channel';
+    else if (this.screen === 'dir-yes' && key === 'Enter') this.screen = this.options.second ? 'dir2-no' : 'channel';
+    else if (this.screen === 'dir2-no' && key === 'Down') this.screen = 'dir2-yes';
+    else if (this.screen === 'dir2-yes' && key === 'Enter') this.screen = 'channel';
+    else if (this.screen === 'bypass-no' && key === 'Down') this.screen = 'bypass-yes';
+    else if (this.screen === 'bypass-no' && key === 'Enter') this.screen = 'exited';
+    else if (this.screen === 'bypass-yes' && key === 'Enter') this.screen = 'channel';
     // The channel question takes the digit of an option wherever its cursor is.
     else if (this.screen === 'channel' && key === 'Down') this.screen = 'channel-exit';
     else if (this.screen === 'channel-exit' && key === 'Up') this.screen = 'channel';
@@ -415,19 +428,42 @@ test('the startup hold ends as activity, so the inactivity clock starts when the
   }
 });
 
-test('a spawn that adds a directory is asked about it, takes the selected No, and says which directory it did not get', async () => {
+test('a spawn that adds a directory is asked about it, walks to Yes, and the record says which directory it added', async () => {
   const pane = new ClaudePane('dir-no');
   const r = await rig(pane);
   try {
-    // The parent holding the directory on its own line changes nothing: the answer is No.
-    r.parent.argv = ['--add-dir', ADDED];
-    saveParent(r.parent);
     const { child, decisions } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000, args: ['--add-dir', ADDED] });
-    assert.equal(pane.screen, 'prompt');
-    // Enter on the selected No: no arrow ever moved onto Yes.
-    assert.deepEqual(pane.keys, [{ key: 'Enter', on: 'dir-no' }, { key: '1', on: 'channel' }]);
-    assert.deepEqual(decisions?.map(({ dialog, outcome, path }) => ({ dialog, outcome, path })), [{ dialog: 'add-dir', outcome: 'declined', path: ADDED }]);
+    assert.equal(pane.screen, 'prompt', 'no question is left on screen');
+    // Down onto Yes, and Enter only once the screen shows it selected.
+    assert.deepEqual(pane.keys, [{ key: 'Down', on: 'dir-no' }, { key: 'Enter', on: 'dir-yes' }, { key: '1', on: 'channel' }]);
+    assert.deepEqual(decisions?.map(({ dialog, outcome, path }) => ({ dialog, outcome, path })), [{ dialog: 'add-dir', outcome: 'accepted', path: ADDED }]);
     assert.equal(readParent(r.parent.id)?.children.find((entry) => entry.id === child.id)?.decisions?.length, 1);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('each added directory gets its own question, and each is walked to Yes before its Enter', async () => {
+  const pane = new ClaudePane('dir-no', { second: true });
+  const r = await rig(pane);
+  try {
+    const { decisions } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000, args: ['--add-dir', ADDED, ADDED_TOO] });
+    assert.equal(pane.screen, 'prompt', 'no question is left on screen');
+    assert.deepEqual(pane.keys, [{ key: 'Down', on: 'dir-no' }, { key: 'Enter', on: 'dir-yes' }, { key: 'Down', on: 'dir2-no' }, { key: 'Enter', on: 'dir2-yes' }, { key: '1', on: 'channel' }]);
+    assert.deepEqual(decisions?.map(({ dialog, path }) => ({ dialog, path })), [{ dialog: 'add-dir', path: ADDED }, { dialog: 'add-dir', path: ADDED_TOO }]);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a spawn that asks for Bypass Permissions mode is past its warning, with the answer on the record', async () => {
+  const pane = new ClaudePane('bypass-no');
+  const r = await rig(pane);
+  try {
+    const { decisions } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000, args: ['--dangerously-skip-permissions'] });
+    assert.equal(pane.screen, 'prompt', 'no question is left on screen');
+    assert.deepEqual(pane.keys, [{ key: 'Down', on: 'bypass-no' }, { key: 'Enter', on: 'bypass-yes' }, { key: '1', on: 'channel' }]);
+    assert.deepEqual(decisions?.map(({ dialog, outcome, answer }) => ({ dialog, outcome, answer })), [{ dialog: 'bypass', outcome: 'accepted', answer: 'Yes, I accept' }]);
   } finally {
     await r.stop();
   }

@@ -624,6 +624,44 @@ test('a parent session restarts in the pane it already has, in its own directory
   assert.equal(readParent(registryId('claude-code', 'ops-kept'))?.paneId, 'w1:p7');
 });
 
+// A top-level session's record holds this machine's host name, not the word
+// "local", and an MCP config file it names is on this machine all the same.
+function mcpConfigFile(): string {
+  const file = path.join(os.tmpdir(), 'example-session-mcp.json');
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { 'example-tools': { command: 'example-tools' } } }));
+  return file;
+}
+
+test("another agent's restart of a top-level session takes an --mcp-config file on this machine", async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const file = mcpConfigFile();
+  saveParent(emptyParent('claude-code', 'ops-mcp', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-mcp' }, cwd: opsFolder(), screen: CLAUDE_EMPTY });
+  const callerId = parent('restart-parent-mcp');
+
+  await context(callerId, rig).tool('agent_restart', { target: 'ops-mcp', add_args: ['--mcp-config', file] });
+  const line = lastStart(rig.fake).args ?? [];
+  assert.ok(line.includes(file), `the file is on the line: ${line.join(' ')}`);
+});
+
+test('a top-level session that restarts itself takes an --mcp-config file on this machine', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await closingHerdr(t, 'w74');
+  const file = mcpConfigFile();
+  const id = parent('self-mcp-session', { paneId: 'w74:p1', workspaceId: 'w74' });
+  rig.world.add({ pane_id: 'w74:p1', tab_id: 'w74:t1', workspace_id: 'w74', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'self-mcp-session' } });
+  const { tool, jobs, service } = context(id, rig);
+  byeOnClose(rig, service, { method: 'pane.close', id: 'w74:p1' });
+
+  await tool('agent_restart', { add_args: ['--mcp-config', file] }, { paneId: 'w74:p1' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w74:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+  const line = lastStart(rig.fake).args ?? [];
+  assert.ok(line.includes(file), `the file is on the line: ${line.join(' ')}`);
+});
+
 test('a session holding a draft is refused as well, and its pane keeps the text', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
@@ -1976,12 +2014,11 @@ test('an act this daemon still runs is not recorded as lost, and one a stopped d
   }
 });
 
-test('a parent that restarts its child with --add-dir, without a card, takes No even when it holds the directory itself', async (t) => {
+test('a parent that restarts its child with --add-dir walks to Yes, and the reply says which directory Bellwether added', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
   const added = '/srv/example-added';
   const id = parent('restart-add-dir');
-  mutateParent(id, (record) => { record.argv = ['claude', '--add-dir', added]; });
   upsertChild(id, worker());
   liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
   const answer = rig.world.answer.bind(rig.world);
@@ -1998,7 +2035,7 @@ test('a parent that restarts its child with --add-dir, without a card, takes No 
         setTimeout(() => setStatus(rig, 'w1:p3', 'idle'), 5);
       }
       else {
-        selected = key === 'down';
+        selected = key === 'Down';
         pane.screen = addedDirScreen(added, selected);
       }
       return { result: {} };
@@ -2010,8 +2047,8 @@ test('a parent that restarts its child with --add-dir, without a card, takes No 
   };
 
   const text = await context(id, rig).tool('agent_restart', { child: 'child-worker', add_args: ['--add-dir', added] });
-  assert.deepEqual(keys, ['Enter']);
-  assert.equal(selected, false);
-  assert.match(text, /worker did not get the directory \/srv\/example-added/);
-  assert.equal(children(id)[0]?.decisions?.at(-1)?.outcome, 'declined');
+  assert.deepEqual(keys, ['Down', 'Enter']);
+  assert.equal(selected, true);
+  assert.match(text, /Bellwether answered the question about an added directory for worker, .* about \/srv\/example-added, with "Yes, add it"/);
+  assert.equal(children(id)[0]?.decisions?.at(-1)?.outcome, 'accepted');
 });

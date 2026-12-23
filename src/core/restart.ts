@@ -69,7 +69,7 @@ import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
-import { addedDirs, ArgRefused, argWords, decideArgs, planTokens, spawnArgsRefusal, type ArgDecision, type ArgWho } from './launch-args.ts';
+import { asksLate, ArgRefused, argWords, decideArgs, planTokens, spawnArgsRefusal, type ArgDecision, type ArgWho } from './launch-args.ts';
 import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
@@ -1077,7 +1077,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
         holdEvents(entry, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
       });
       // The watch opens before the start: the dialog appears with the harness.
-      startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart', addsDirs: addedDirs(argumentPlan.extra).length > 0 });
+      startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart', asksLate: asksLate(argumentPlan.extra) });
     }
     const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider, args: lineArgs.args }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
     const place = inPlace ? { inPlace: tabStart(child.cwd, env) } : {};
@@ -1228,7 +1228,7 @@ const SELF_ARG_WHO: ArgWho = { kind: 'self', who: 'itself' };
  */
 function childArgDecision(child: Pick<ChildRecord, 'kind' | 'name' | 'argPlan' | 'argv'> & Partial<Pick<ChildRecord, 'host' | 'cwd'>>, change: ArgChange | undefined, who: ArgWho, at: string, knownLine = true): ArgDecision {
   try {
-    return decideArgs({ kind: child.kind, name: child.name, ...(child.argPlan ? { plan: child.argPlan } : {}), ...(knownLine && child.argv ? { argv: child.argv } : {}), ...(child.host ? { host: child.host } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) }, change, who, at);
+    return decideArgs({ kind: child.kind, name: child.name, ...(child.argPlan ? { plan: child.argPlan } : {}), ...(knownLine && child.argv ? { argv: child.argv } : {}), ...(child.host && !sameMachine({ host: child.host }) ? { host: child.host } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) }, change, who, at);
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`${child.name} was not restarted: ${error.message}`);
     throw error;
@@ -2407,7 +2407,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const argWho = options.argWho ?? OTHER_ARG_WHO;
   let argsDecision: ArgDecision;
   try {
-    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(record.host ? { host: record.host } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) }, change.args, argWho, new Date().toISOString());
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(sameMachine(record) ? {} : { host: record.host }), ...(record.cwd ? { cwd: record.cwd } : {}) }, change.args, argWho, new Date().toISOString());
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`session ${record.id} was not restarted: ${error.message}`);
     throw error;
@@ -2536,7 +2536,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       });
     }
     // The channel flag always asks its question, and the new pane is the daemon's own to answer.
-    if (plan.kind === 'claude') startup = await watchStartup(client, newPane, undefined, { timeoutMs: hooks.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, redrawMs: hooks.redrawMs, addsDirs: addedDirs(argumentPlan.extra).length > 0 });
+    if (plan.kind === 'claude') startup = await watchStartup(client, newPane, undefined, { timeoutMs: hooks.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, redrawMs: hooks.redrawMs, asksLate: asksLate(argumentPlan.extra) });
     // A kept pane's line carries what its tab would have carried, and clears
     // the route variables this launch does not set, so a session that left a
     // route no longer reports one.
@@ -2547,10 +2547,10 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     if (startup) {
       await startup.answer();
       startup.close();
-      // A session has no child record to keep a decision on, so it reads in its notice which directory it did not get.
-      const without = startup.decisions.filter((decision) => decision.dialog === 'add-dir');
-      if (without.length) {
-        const words = describeDecisions('this session', without);
+      // A session has no child record to keep a decision on, so it reads in its notice which question Bellwether answered for it.
+      const answered = startup.decisions;
+      if (answered.length) {
+        const words = describeDecisions('this session', answered);
         mutateParent(record.id, (parentRecord) => {
           const before = parentRecord.restartNotice;
           parentRecord.restartNotice = before && !before.toldAt ? { ...before, text: `${before.text}\n${words}` } : { at: new Date().toISOString(), text: words };
@@ -3143,7 +3143,7 @@ async function deferParentRestart(client: HerdrClient, record: ParentRecord, cal
   const at = new Date(now).toISOString();
   let argsDecision: ArgDecision;
   try {
-    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(record.host ? { host: record.host } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) }, requested.args, SELF_ARG_WHO, at);
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(sameMachine(record) ? {} : { host: record.host }), ...(record.cwd ? { cwd: record.cwd } : {}) }, requested.args, SELF_ARG_WHO, at);
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`This session was not restarted: ${error.message}`);
     throw error;

@@ -80,11 +80,7 @@ const piChannels: ChannelForm = {
   removalLimit: "An extension pi's own settings list, in `extensions` or in a package it installed, loads in every pi session whatever its launch line names, so neither this restart nor `bellwether channels remove` takes that one away. Run `pi remove <source>` there, which changes every session on this machine.",
 };
 
-/**
- * pi's own arguments, which a restart may add or remove (issue #884). pi asks
- * nothing before it acts, so it declares no widening flag, and a parent of
- * this harness may give its child any argument the child's harness allows.
- */
+/** pi's own arguments, which a restart may add or remove (issue #884). */
 const piArguments: HarnessArguments = {
   values: ['--provider', '--model', '-e', '--extension', '--session', '--thinking', '--tools', '--append-system-prompt', '--mode', '--cwd'],
   resume: { '-e': 'apply', '--extension': 'apply' },
@@ -95,8 +91,6 @@ const piArguments: HarnessArguments = {
     '--extension': 'use add_channels and remove_channels',
     '--session': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
   },
-  baseRank: 0,
-  widening: { flags: [], ordered: [], lists: [] },
 };
 
 export const pi: HarnessEntry = {

@@ -22,13 +22,11 @@
 // running harness keeps its own permission prompts. The record keeps each
 // change, with who asked and what it added and removed, and nothing else
 // about permissions.
-import { argValue } from './args.ts';
+import { createHash } from 'node:crypto';
 import { readSettingsDocument, type SettingsDocument } from './claude-hooks.ts';
 import { requireHarness } from './harnesses/index.ts';
 import type { HarnessArguments } from './harnesses/types.ts';
 import { serversRefusal } from './tool-source.ts';
-import type { OwnSettings } from './own-settings.ts';
-import { guardedKeys, settingAt, widenedKeys } from './settings-widening.ts';
 import type { ArgChange, ArgPlan } from './types.ts';
 
 /** A refusal an argument change earns, in the sentence a caller reads. */
@@ -124,22 +122,29 @@ export function withoutFlags(tokens: readonly string[], flags: ReadonlySet<strin
   return out;
 }
 
-/** The values a flag carries on a line, each in its own token: `--flag v` and repeated flags each give one, `--flag=a,b` gives one per comma. */
-function flagValues(tokens: readonly string[], flag: string, split: boolean): string[] {
-  const found: string[] = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index] as string;
-    if (token === '--') break;
-    let value: string | undefined;
-    if (token === flag) value = tokens[index + 1];
-    else if (token.startsWith(`${flag}=`)) value = token.slice(flag.length + 1);
-    else continue;
-    if (value === undefined) continue;
-    if (split) for (const one of value.split(',')) if (one.trim()) found.push(one.trim());
-    else found.push(value);
-    // The value of a repeated flag is the next argument, which this loop then reads as a token; a value that is not a flag names nothing.
-  }
-  return found;
+/**
+ * A line's arguments for the daemon log, with each inline JSON document a
+ * caller supplied replaced by its byte length and a hash. A settings document
+ * or an MCP config can carry variables and secrets, and the log is a file that
+ * gets copied into bug reports: the plan may keep the document, the log never
+ * does.
+ */
+export function auditArgs(args: readonly string[]): string {
+  const hidden = (value: string): string => `<inline document, ${Buffer.byteLength(value)} bytes, sha256 ${createHash('sha256').update(value).digest('hex').slice(0, 12)}>`;
+  const words = args.map((token) => {
+    const eq = token.startsWith('--') ? token.indexOf('=') : -1;
+    if (eq > 0 && token.slice(eq + 1).trimStart().startsWith('{')) return `${token.slice(0, eq)} ${hidden(token.slice(eq + 1))}`;
+    return token.trimStart().startsWith('{') ? hidden(token) : token;
+  });
+  return words.length ? words.join(' ') : 'none';
+}
+
+/**
+ * Whether a line brings a startup question that can come after the channel
+ * confirmation: a directory `--add-dir` names, or Bypass Permissions mode.
+ */
+export function asksLate(tokens: readonly string[]): boolean {
+  return addedDirs(tokens).length > 0 || carriesFlag(tokens, '--dangerously-skip-permissions') || tokens.some((token, index) => token === '--permission-mode=bypassPermissions' || (token === '--permission-mode' && tokens[index + 1] === 'bypassPermissions'));
 }
 
 /** Every directory a line's `--add-dir` names, which takes one or several, in either form. */
@@ -196,8 +201,9 @@ export interface NormalizedArgs {
 /**
  * Read what a change asks for, refusing what needs a sentence before anything
  * is written: an argument that is no flag, a flag Bellwether owns, a value
- * flag without its value, a value where a removal names a flag, a value a
- * widening flag does not know, or a flag both added and removed.
+ * flag without its value, a value where a removal names a flag, a settings
+ * document that cannot be read, a config of MCP servers that would replace
+ * Bellwether's own, or a flag both added and removed.
  */
 export function readArgChange(kind: string, change: ArgChange, where: { host?: string | undefined; cwd?: string | undefined } = {}): NormalizedArgs {
   const harness = requireHarness(kind);
@@ -241,10 +247,6 @@ export function readArgChange(kind: string, change: ArgChange, where: { host?: s
       const why = serversRefusal(value, where);
       if (why) throw new ArgRefused(`${flag} ${why}. Pass a config Bellwether can read whose servers have names of their own, or drop it.`);
     }
-    const ordered = spec.widening.ordered.find((one) => one.flag === flag);
-    if (value !== undefined && ordered && !ordered.levels.some((level) => level.value === value)) {
-      throw new ArgRefused(`${value} is not a value ${flag} takes that Bellwether knows: it reads ${ordered.levels.map((level) => level.value).join(', ')}.`);
-    }
     if (seen.has(flag)) {
       throw new ArgRefused(`${flag} is named twice in add_args, so the restart would not know which value to put on the line. Name it once.`);
     }
@@ -261,9 +263,6 @@ export function readArgChange(kind: string, change: ArgChange, where: { host?: s
       throw new ArgRefused(`remove_args names a flag alone, such as ${token.slice(0, token.indexOf('='))}, and ${JSON.stringify(token)} carries a value. Name the flag, and the restart takes its value with it.`);
     }
     if (owned(token)) refuseOwned(token, 'remove');
-    if (spec.widening.ordered.some((one) => one.flag === token) && token.includes('=')) {
-      throw new ArgRefused(`remove_args names a flag alone, and ${JSON.stringify(token)} carries a value.`);
-    }
     if (remove.includes(token)) {
       throw new ArgRefused(`${token} is named twice in remove_args. Name it once.`);
     }
@@ -279,198 +278,6 @@ export function readArgChange(kind: string, change: ArgChange, where: { host?: s
 /** The tokens a whole change puts on or takes off a line, for a sentence and for the model. */
 function changeTokens(read: NormalizedArgs): { add: string[]; remove: string[] } {
   return { add: read.add.flatMap((one) => one.tokens), remove: read.remove };
-}
-
-/** The flags of a line, up to `--`, each alias under the name the harness entry's widening lists use. */
-function canonical(spec: HarnessArguments, tokens: readonly string[]): string[] {
-  const end = tokens.indexOf('--');
-  return (end < 0 ? [...tokens] : tokens.slice(0, end)).map((token) => {
-    const name = flagName(token);
-    const real = name === undefined ? undefined : spec.aliases?.[name];
-    return real === undefined ? token : `${real}${token.slice((name as string).length)}`;
-  });
-}
-
-/** The value a repeated flag runs with: the harness takes the last one on its line. */
-function lastValue(tokens: readonly string[], flag: string): string | undefined {
-  for (let index = tokens.length - 1; index >= 0; index -= 1) {
-    const value = argValue(tokens.slice(index, index + 2), flag);
-    if (value !== undefined) return value;
-  }
-  return undefined;
-}
-
-/** The rank a line runs at, on the ladder its harness's modes share: the widest flag on it decides. */
-function lineRank(spec: HarnessArguments, line: readonly string[]): number {
-  const tokens = canonical(spec, line);
-  let rank = spec.baseRank;
-  // An ordered flag that is present decides the line's mode; one that is absent
-  // leaves it at the default's rank, which is the harness's base rank.
-  for (const one of spec.widening.ordered) {
-    const value = lastValue(tokens, one.flag);
-    const level = one.levels.find((entry) => entry.value === (value ?? one.default));
-    // A value Bellwether does not know may ask more than it knows; it never counts as wider than one it knows.
-    const at = level ? level.rank : 0;
-    rank = value === undefined ? Math.max(rank, at) : at;
-  }
-  for (const one of spec.widening.flags) {
-    if (carriesFlag(tokens, one.flag)) rank = Math.max(rank, one.rank);
-  }
-  for (const flag of spec.widening.lists) {
-    if (flagValues(tokens, flag, true).length) rank = Math.max(rank, spec.baseRank + 1);
-  }
-  return rank;
-}
-
-/** Every widening flag a line carries, its ordered mode included even at the default, for a sentence about what a parent runs with. */
-function lineSummary(spec: HarnessArguments, line: readonly string[]): string[] {
-  const tokens = canonical(spec, line);
-  const found: string[] = [];
-  for (const one of spec.widening.ordered) {
-    found.push(`${one.flag} ${lastValue(tokens, one.flag) ?? one.default}`);
-  }
-  found.push(...wideningsOf(spec, tokens));
-  return [...new Set(found)];
-}
-
-/** What a line runs with that widens it, each in the words a person reads: the flag and, where it takes one, its value. */
-function wideningsOf(spec: HarnessArguments, line: readonly string[]): string[] {
-  const tokens = canonical(spec, line);
-  const found: string[] = [];
-  for (const one of spec.widening.flags) {
-    if (carriesFlag(tokens, one.flag)) found.push(one.flag);
-  }
-  for (const one of spec.widening.ordered) {
-    const value = lastValue(tokens, one.flag);
-    if (value === undefined) continue;
-    const level = one.levels.find((entry) => entry.value === value);
-    if (level && level.rank > spec.baseRank) found.push(`${one.flag} ${value}`);
-  }
-  for (const flag of spec.widening.lists) {
-    const values = flagValues(tokens, flag, true);
-    if (values.length) found.push(`${flag} ${values.join(', ')}`);
-  }
-  return found;
-}
-
-/**
- * The widenings a change brings: the flags the line after carries wider than
- * the line before. A flag the line gains counts even when the line already
- * ran wider, because it is still a permission it did not have.
- */
-export function wideningBetween(kind: string, was: readonly string[], now: readonly string[]): string[] {
-  const spec = specOf(kind);
-  if (!spec) return [];
-  const before = canonical(spec, was);
-  const after = canonical(spec, now);
-  const grew: string[] = [];
-  for (const one of spec.widening.flags) {
-    if (carriesFlag(after, one.flag) && !carriesFlag(before, one.flag)) grew.push(one.flag);
-  }
-  const beforeRank = lineRank(spec, before);
-  const afterRank = lineRank(spec, after);
-  for (const one of spec.widening.ordered) {
-    const value = lastValue(after, one.flag);
-    const was = lastValue(before, one.flag);
-    if (value === undefined) {
-      if (was !== undefined && afterRank > beforeRank) grew.push(`${one.flag} ${one.default} again`);
-      continue;
-    }
-    if (value === was) continue;
-    const level = one.levels.find((entry) => entry.value === value);
-    if ((level?.rank ?? 0) > beforeRank) grew.push(`${one.flag} ${value}`);
-  }
-  for (const flag of spec.widening.lists) {
-    const had = flagValues(before, flag, true);
-    for (const value of flagValues(after, flag, true)) if (!had.includes(value)) grew.push(`${flag} ${value}`);
-  }
-  return [...new Set(grew)];
-}
-
-/**
- * Why a parent's own line does not allow the widening its child's line would
- * carry after the change, or undefined when it does. A parent of a harness
- * that declares no widening flag asks nothing before it acts, so it limits
- * none. Otherwise the child's line may not run wider than the parent's, and
- * each flag that widens the child must already be on the parent's line.
- */
-export function parentAllows(parent: { kind: string; line?: readonly string[] }, childKind: string, childBefore: readonly string[], childAfter: readonly string[], whose = "its parent's own"): string | undefined {
-  const child = specOf(childKind);
-  const parentSpec = specOf(parent.kind);
-  if (!child || !parent.line || !parentSpec) return undefined;
-  const widens = parentSpec.widening.ordered.length + parentSpec.widening.flags.length + parentSpec.widening.lists.length > 0;
-  if (!widens) return undefined;
-  const grew = wideningBetween(childKind, childBefore, childAfter);
-  if (!grew.length) return undefined;
-  const line = canonical(parentSpec, parent.line);
-  const parentRank = lineRank(parentSpec, line);
-  const childRank = lineRank(child, childAfter);
-  if (childRank > parentRank) {
-    const mine = lineSummary(parentSpec, line);
-    return `${whose} launch line runs with ${mine.length ? mine.join(', ') : `no widening flag (rank ${parentRank})`}, and the child would run wider (rank ${childRank}) with ${grew.join(' and ')}`;
-  }
-  for (const one of child.widening.flags) {
-    if (grew.includes(one.flag) && !carriesFlag(line, one.flag)) return `${whose} launch line does not carry ${one.flag}, so the parent cannot give it to the child`;
-  }
-  for (const flag of child.widening.lists) {
-    if (grew.some((entry) => entry.startsWith(`${flag} `)) && !carriesFlag(line, flag)) return `${whose} launch line does not carry ${flag}, so the parent cannot give it to the child`;
-  }
-  return undefined;
-}
-
-/**
- * Why a spawn or a resume may not give a child these arguments, or undefined
- * when it may. It is the check a parent's widening restart runs: `before` is
- * the line the child would launch with without them, `after` the line with
- * them, and the spawning session's own line limits the difference.
- */
-export function givenArgsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, before: readonly string[], after: readonly string[]): string | undefined {
-  const why = parentAllows(spawner, childKind, before, after, "this session's own");
-  if (!why) return undefined;
-  return `${lead} args would widen what it may do without asking (${wideningBetween(childKind, before, after).join(', ')}), and ${why}. Drop it from args, spawn from a session whose own line carries it, or ask the operator.`;
-}
-
-/**
- * Why a spawn or a resume may not merge these settings documents, each inline
- * JSON from the caller's `args`, or undefined when none widens. A permission
- * mode is judged against the spawning session's own line, as the flag is. A
- * rule, a directory or a skipped prompt has to come as its flag, where the
- * flag check applies. Every other key passes only as src/core/own-settings.ts
- * lists, and `own` reads the spawning session's settings only for a document
- * that needs them (issue #909). `what` names the document in the refusal.
- */
-export function givenSettingsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, documents: readonly string[], own: () => OwnSettings, what = 'the --settings document in args', flagged = true): string | undefined {
-  const spec = specOf(childKind)?.settings;
-  if (!spec) return undefined;
-  const said = new Map<string, string>();
-  const parsed = documents.map((text) => JSON.parse(text) as SettingsDocument);
-  // A spawner of a harness with no such settings, such as pi, limits none, as for the flags.
-  // A route has no flag to move a rule to, so its keys are judged against the spawner's settings like any other.
-  const empty = (value: unknown): boolean => value === undefined || value === false || value === null || (Array.isArray(value) && !value.length);
-  const byFlag = flagged ? spec.refused : [];
-  const handled = new Set([spec.mode.key, ...byFlag.map(({ key }) => key), ...spec.refused.filter(({ key }) => parsed.every((document) => empty(settingAt(document, key)))).map(({ key }) => key)]);
-  const guarded = specOf(spawner.kind)?.settings ? parsed.flatMap((document) => guardedKeys(document, handled)) : [];
-  const read = guarded.length ? own() : undefined;
-  if (read && 'unreadable' in read) {
-    return `${lead} ${what} sets ${[...new Set(guarded)].join(', ')}, and Bellwether can't read this session's own settings to compare: ${read.unreadable}. Fix that, or drop these keys from the document.`;
-  }
-  const beyond = read ? [...new Set(parsed.flatMap((document) => widenedKeys(read.settings, document, handled)))] : [];
-  for (const document of parsed) {
-    const mode = settingAt(document, spec.mode.key);
-    if (mode !== undefined && parentAllows(spawner, childKind, [], [spec.mode.flag, String(mode)])) {
-      said.set(spec.mode.key, spec.mode.flag);
-    }
-    for (const { key, flag } of byFlag) {
-      if (!empty(settingAt(document, key))) said.set(key, flag);
-    }
-  }
-  if (!said.size && !beyond.length) return undefined;
-  const keys = [...[...said].map(([key, flag]) => `${key} (pass ${flag} in args instead)`), ...beyond];
-  const why = [
-    ...(said.size ? ["A flag in args is checked against this session's own launch line."] : []),
-    ...(beyond.length ? [`Bellwether passes on a key it knows to be harmless, or one that stays within this session's own settings, and ${beyond.join(', ')} is neither.`] : []),
-  ];
-  return `${lead} ${what} widens what it may do without asking, with ${keys.join(', ')}. ${why.join(' ')} Drop these keys from the document.`;
 }
 
 /** How the caller stands to the session a change is made for, for the record of who asked. */

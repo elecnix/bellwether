@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { addedDirs, argWords, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, planTokens, spawnPlan } from '../../src/core/launch-args.ts';
+import { addedDirs, argWords, asksLate, auditArgs, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, planTokens, spawnPlan } from '../../src/core/launch-args.ts';
 import { claude } from '../../src/core/harnesses/claude.ts';
 import type { ArgPlan } from '../../src/core/types.ts';
 
@@ -96,7 +96,8 @@ test('a value flag without its value, a value in a removal, and a flag in both l
   assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { add: ['bypassPermissions'] }, SELF, at), /add_args takes flags/);
   assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { remove: ['--permission-mode=plan'] }, SELF, at), /remove_args names a flag alone/);
   assert.throws(() => decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--permission-mode', 'plan'] } }, { add: ['--permission-mode', 'plan'], remove: ['--permission-mode'] }, SELF, at), /named both to add and to remove/);
-  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { add: ['--permission-mode', 'yolo'] }, SELF, at), /yolo is not a value --permission-mode takes that Bellwether knows/);
+  // Bellwether doesn't judge a value: the harness reads it, and says so when it takes none such.
+  assert.deepEqual(decideArgs({ kind: 'claude', name: 'worker' }, { add: ['--permission-mode', 'example-mode'] }, SELF, at).extra, ['--permission-mode', 'example-mode']);
   assert.throws(() => decideArgs({ kind: 'pest', name: 'worker' }, { add: ['--x'] }, SELF, at), /knows no argument of the .* launch line/);
 });
 
@@ -135,4 +136,18 @@ test('a restart that widens runs at once for any caller, with no card and no cei
 
 test('the directories --add-dir names are read in every form', () => {
   assert.deepEqual(addedDirs(['--add-dir', '/a', '/b', '--verbose', 'x', '--add-dir=/c']), ['/a', '/b', '/c']);
+  for (const line of [['--add-dir', '/a'], ['--dangerously-skip-permissions'], ['--permission-mode', 'bypassPermissions'], ['--permission-mode=bypassPermissions']]) assert.equal(asksLate(line), true, line.join(' '));
+  for (const line of [[], ['--permission-mode', 'acceptEdits'], ['--verbose']]) assert.equal(asksLate(line), false, line.join(' '));
+});
+
+test('the audit words keep a caller-supplied document out of the log, as its byte length and hash', () => {
+  const document = JSON.stringify({ env: { EXAMPLE_TOKEN: 'example-secret-value' } });
+  for (const args of [['--settings', document], [`--settings=${document}`], ['--mcp-config', document, '--verbose']]) {
+    const words = auditArgs(args);
+    assert.doesNotMatch(words, /example-secret-value|EXAMPLE_TOKEN/, words);
+    assert.match(words, new RegExp(`--(settings|mcp-config) <inline document, ${Buffer.byteLength(document)} bytes, sha256 [0-9a-f]{12}>`), words);
+  }
+  // A path is not a document, and passes as it is.
+  assert.equal(auditArgs(['--settings=/srv/example/settings.json', '--permission-mode', 'acceptEdits']), '--settings=/srv/example/settings.json --permission-mode acceptEdits');
+  assert.equal(auditArgs([]), 'none');
 });

@@ -24,9 +24,8 @@ import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { serversRefusal } from './tool-source.ts';
-import { addedDirs, givenArgsRefusal, givenSettingsRefusal, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
-import { ownLine } from './own-line.ts';
-import { ownSettings, routeSettingsRefusal } from './own-settings.ts';
+import { asksLate, auditArgs, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
+import { writeDaemonLog } from './daemon-record.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
@@ -476,9 +475,6 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
   }
   const argsRefused = resolved.route ? routedArgsRefusal(`${options.name} was not started:`, resolved.route.name, options.kind, options.args) : undefined;
   if (argsRefused) throw new Error(argsRefused);
-  // No session hands a child a permission it does not hold itself, on this machine or another.
-  const widened = givenArgsRefusal(`${options.name} was not started:`, ownLine(parent), options.kind, [], options.args ?? []);
-  if (widened) throw new Error(widened);
   if (resolved.route && options.provider) throw new Error(`${options.name} was not started: provider applies to a bare pi start, and on route ${resolved.route.name} the tier picks the model. Drop provider, or pass via ${BARE}.`);
   // On a route the tier goes to the launcher, so the harness gets no model of its own.
   const harnessOptions: SpawnOptions = { ...options, model: resolved.harnessModel };
@@ -501,8 +497,6 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
     if (refusal) throw new Error(refusal);
   }
   const launchVia = resolved.route ? { route: resolved.route, config: placedConfig(resolved, options.name) } : undefined;
-  const routed = launchVia ? routeSettingsRefusal(`${options.name} was not started:`, parent, options.kind, launchVia.config, launchVia.route, host) : undefined;
-  if (routed) throw new Error(routed);
   const inheritNote = inherited ? `The route came from this session: a bare pi child takes this session's provider and model, and the launcher of route ${routeLabel(resolved.route ?? inherited)} supplies the key that pair reads.` : undefined;
   const harnessHooks = hooks.harness ?? {};
   // On a route the tier picks the model, so the check sees the model the harness itself gets.
@@ -532,8 +526,6 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   // A --settings in the caller's args merges into the child's own settings
   // file rather than replacing it on the line (issue #837).
   const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
-  const settled = givenSettingsRefusal(`${given.name} was not started:`, ownLine(parent), given.kind, lifted.documents, () => ownSettings(parent));
-  if (settled) throw new Error(settled);
   const refused = spawnArgsRefusal(given.kind, lifted.args, `${given.name} was not started:`, (config) => serversRefusal(config, { host: given.host, cwd: given.cwd ?? parent.cwd }));
   if (refused) throw new Error(refused);
   const options: SpawnOptions = { ...given, args: lifted.args };
@@ -646,7 +638,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     if (entry.startup) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, tab.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs: entry.startup, addsDirs: addedDirs(options.args ?? []).length > 0 });
+      startup = await watchStartup(client, tab.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs: entry.startup, asksLate: asksLate(options.args ?? []) });
     }
     // A harness that can stop on a fatal error is held the same way while the
     // start waits for its first status, so the parent hears no idle event
@@ -1134,6 +1126,7 @@ export async function startHarness(client: HerdrClient, params: HarnessStart, si
       ? inPlaceLine({ envFromFile: {}, argv: [params.kind, ...params.args] }, params.inPlace)
       : launchLine(launch);
   const through = params.launch ? `through ${launch.argv[0]}` : `as \`command ${params.kind}\``;
+  auditStart(params.name, params.kind, params.paneId, (params.inPlace ?? params.start)?.cwd, params.args, through);
   const timeoutMs = params.timeoutMs ?? ROUTED_START_MS;
   const controller = new AbortController();
   signal?.addEventListener('abort', () => controller.abort(), { once: true });
@@ -1282,6 +1275,15 @@ const PANE_NOT_READY = new Set(['agent_pane_busy', 'agent_pane_not_ready', 'pane
  * adds, apply to it as they do when they start it by hand. A child starts
  * with startHarness.
  */
+/**
+ * One daemon log line for each harness Bellwether starts: what started, where,
+ * and with which arguments. It is an audit line and decides nothing: the
+ * record keeps no permission state of its own.
+ */
+function auditStart(name: string, kind: string, paneId: string, cwd: string | undefined, args: readonly string[], through: string): void {
+  writeDaemonLog(`started ${name} (${kind}) in pane ${paneId}${cwd ? ` in ${cwd}` : ''} ${through}, with arguments: ${auditArgs(args)}`);
+}
+
 export async function startWithRetry(
   client: HerdrClient,
   params: { name: string; kind: string; paneId: string; args: string[]; timeoutMs?: number },
@@ -1290,6 +1292,7 @@ export async function startWithRetry(
 ): Promise<void> {
   const deadline = Date.now() + totalMs;
   let delay = 400;
+  auditStart(params.name, params.kind, params.paneId, undefined, params.args, 'through herdr');
   for (;;) {
     try {
       await client.agentStart(params, signal);

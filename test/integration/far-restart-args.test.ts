@@ -1,11 +1,12 @@
 // Tier 2: the launch arguments a restart adds, removes and replays (issue
 // #884). The first half runs on the fake herdr socket with a parent daemon in
 // this process: the arguments an agent_spawn gave survive a restart, a restart
-// adds and removes some, and a restart that widens runs for a parent and for
-// the session itself with no card, no inbox and no ceiling. The second half
-// joins two machines with the fake ssh, as remote-self-restart.test.ts does: a
-// far self-restart that narrows, one that widens, and a parent widening a far
-// child beyond its own line.
+// adds and removes some, and --dangerously-skip-permissions, --permission-mode
+// acceptEdits, --add-dir and no flag at all each reach the line through a
+// parent's restart and a self-restart, with no card, no inbox and no ceiling.
+// The second half joins two machines with the fake ssh, as
+// remote-self-restart.test.ts does: a far self-restart with fewer flags, one
+// with more, and a parent that gives a far child a flag its own line lacks.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -219,6 +220,36 @@ test('a parent gives its child a flag its own launch line does not carry, and th
   const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
   assert.ok(line.includes('--dangerously-skip-permissions'), line.join(' '));
   assert.deepEqual(readParent(id)?.children[0]?.argPlan?.changes?.map(({ at: _at, ...rest }) => rest), [{ by: 'parent', who: 'its parent', add: ['--dangerously-skip-permissions'] }]);
+});
+
+const PERMISSION_FLAGS = ['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--permission-mode', '--add-dir'];
+
+for (const add of [['--dangerously-skip-permissions'], ['--permission-mode', 'acceptEdits'], ['--add-dir', '/untrusted'], []]) {
+  test(`a parent's restart of a child whose parent line is bare runs with ${add.length ? add.join(' ') : 'no flag'} on the line`, async (t) => {
+    isolate(t, 'bellwether-restart-args-acts-');
+    const rig = await herdr(t);
+    const id = parent('restart-args-acts', { argv: ['claude'] });
+    upsertChild(id, worker());
+    live(rig.world);
+    await context(id, rig).tool('agent_restart', { target: 'worker', ...(add.length ? { add_args: add } : {}) });
+    const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+    if (add.length) assert.ok(add.every((token) => line.includes(token)), line.join(' '));
+    else assert.deepEqual(line.filter((token) => PERMISSION_FLAGS.some((flag) => token === flag || token.startsWith(`${flag}=`))), [], `no flag was added: ${line.join(' ')}`);
+  });
+}
+
+test('a self-restart that names no flag runs with none added', async (t) => {
+  isolate(t, 'bellwether-restart-args-self-none-');
+  const rig = await herdr(t);
+  const id = parent('restart-args-self-none');
+  upsertChild(id, { ...worker(), argv: ['claude', '--resume', 'sess-1'] });
+  live(rig.world, { agent_status: 'idle' });
+  const ctx = context(id, rig, { hold: () => {} });
+  await ctx.tool('agent_restart', {}, { childId: 'child-worker', paneId: 'w1:p3' });
+  await Promise.all(ctx.jobs);
+  await until('the restart to run', () => readParent(id)?.children[0]?.restartedAt);
+  const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  assert.deepEqual(line.filter((token) => PERMISSION_FLAGS.some((flag) => token === flag || token.startsWith(`${flag}=`))), [], `no flag was added: ${line.join(' ')}`);
 });
 
 for (const add of [['--dangerously-skip-permissions'], ['--permission-mode', 'acceptEdits'], ['--add-dir', '/untrusted']]) {

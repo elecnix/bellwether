@@ -1,13 +1,11 @@
 // Tier 2: the launch arguments a restart adds, removes and replays (issue
 // #884). The first half runs on the fake herdr socket with a parent daemon in
 // this process: the arguments an agent_spawn gave survive a restart, a restart
-// adds and removes some, a self-restart that widens waits on the operator's
-// your-attention card, and a parent may widen its child only within its own
-// line. The second half joins two machines with the fake ssh, as
-// remote-self-restart.test.ts does: a far self-restart that narrows, one that
-// widens and is refused when no inbox can be reached, one whose card the
-// operator approves and one whose card is declined, and a parent widening a
-// far child.
+// adds and removes some, and a restart that widens runs for a parent and for
+// the session itself with no card, no inbox and no ceiling. The second half
+// joins two machines with the fake ssh, as remote-self-restart.test.ts does: a
+// far self-restart that narrows, one that widens, and a parent widening a far
+// child beyond its own line.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -30,8 +28,6 @@ import { runBellwetherTool, type ToolContext } from '../../src/integrations/tool
 import { armPendingRestarts, armRestartFromAfar, type RestartHooks } from '../../src/core/restart.ts';
 import { restartPhase } from '../../src/core/requests.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
-import type { ArgCardAsk } from '../../src/core/ask-card.ts';
-import { fakeCardInbox, type FakeCardInbox } from '../fixtures/fake-card-inbox.ts';
 import { harnessStarts, harnessStart, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
@@ -159,175 +155,94 @@ test('the arguments an agent_spawn gave survive a restart, and a restart adds an
   assert.match(list, /worker: launch args: added --permission-mode default; removed --add-dir\./);
 });
 
-test("a parent cannot give its child a flag its own launch line does not carry", async (t) => {
+/** The one settings document a Claude Code line names, read back, and how many --settings the line carries. */
+function lineSettings(line: readonly string[]): { count: number; document: Record<string, unknown> } {
+  const named = line.filter((arg) => arg === '--settings' || arg.startsWith('--settings='));
+  const value = named[0] === '--settings' ? line[line.indexOf('--settings') + 1] : named[0]?.slice('--settings='.length);
+  return { count: named.length, document: value ? (JSON.parse(value.startsWith('{') ? value : fs.readFileSync(value, 'utf8')) as Record<string, unknown>) : {} };
+}
+
+test("a restart merges a --settings into the child's own settings file and passes a --mcp-config beside Bellwether's own", async (t) => {
+  isolate(t, 'bellwether-restart-args-settings-');
+  let fake: FakeHerdr | undefined;
+  const started = await startFakeHerdr({
+    respond: (request) => {
+      if (harnessStart(request) !== undefined) setTimeout(() => fake?.send({ event: 'pane_agent_status_changed', data: { pane_id: 'w1:p1', agent_status: 'idle' } }), 20);
+      return undefined;
+    },
+  });
+  fake = started;
+  t.after(() => started.stop());
+  const client = new HerdrClient({ socketPath: started.socketPath });
+  const record = saveParent(emptyParent('claude-code', 'restart-args-settings', '/work', { workspaceId: 'w1', host: 'local' }));
+  const { child } = await spawnChild(client, record, { kind: 'claude', name: 'worker', cwd: '/work/repo', args: ['--settings', JSON.stringify({ theme: 'example-spawn' })] });
+  const first = lineSettings(harnessStarts(started)[0]?.args ?? []);
+  assert.equal(first.count, 1, 'the spawn line names one settings document');
+  assert.equal(first.document['theme'], 'example-spawn');
+
+  // A restart with no change keeps what the spawn's document set.
+  const rig = await herdr(t);
+  upsertChild(record.id, { ...(readParent(record.id)?.children[0] ?? child), paneId: 'w1:p3', tabId: 'w1:t3', lastStatus: 'idle', session: { kind: 'id', value: 'sess-1' } });
+  live(rig.world, { pane_id: 'w1:p3' });
+  await context(record.id, rig).tool('agent_restart', { target: 'worker' });
+  const replayed = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  const again = lineSettings(replayed);
+  assert.equal(again.count, 1, `one --settings on the restarted line: ${replayed.join(' ')}`);
+  assert.equal(again.document['theme'], 'example-spawn', 'the spawn\'s document survives the restart');
+  assert.ok(again.document['hooks'], "Bellwether's own hooks stay in the file");
+
+  // A restart that adds a document of its own and another MCP configuration.
+  live(rig.world, { pane_id: 'w1:p3' });
+  const servers = path.join(os.tmpdir(), 'example-mcp.json');
+  fs.writeFileSync(servers, JSON.stringify({ mcpServers: { example: { command: 'true' } } }));
+  const reply = await context(record.id, rig).tool('agent_restart', { target: 'worker', add_args: ['--settings', JSON.stringify({ theme: 'example-restart', verbose: true }), '--mcp-config', servers] });
+  assert.match(reply, /The launch arguments changed: added --settings/, reply);
+  const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  const merged = lineSettings(line);
+  assert.equal(merged.count, 1, `one --settings on the line: ${line.join(' ')}`);
+  assert.equal(merged.document['theme'], 'example-restart');
+  assert.equal(merged.document['verbose'], true);
+  assert.ok(merged.document['hooks'], "Bellwether's own hooks stay in the file");
+  assert.ok(line.some((arg) => arg.startsWith('--mcp-config=') && arg.endsWith('.json') && arg !== `--mcp-config=${servers}`), `Bellwether's own server stays: ${line.join(' ')}`);
+  assert.ok(line.includes(servers), `the caller's configuration goes beside it: ${line.join(' ')}`);
+});
+
+test('a parent gives its child a flag its own launch line does not carry, and the record says who asked', async (t) => {
   isolate(t, 'bellwether-restart-args-parent-');
   const rig = await herdr(t);
   const id = parent('restart-args-parent', { argv: ['claude', '--permission-mode', 'default'] });
   upsertChild(id, worker());
   live(rig.world);
-  const ctx = context(id, rig);
-  await assert.rejects(ctx.tool('agent_restart', { target: 'worker', add_args: ['--dangerously-skip-permissions'] }), /its parent's own launch line runs with --permission-mode default, and the child would run wider/);
-  assert.deepEqual(harnessStarts(rig.fake), [], 'nothing started and nothing closed');
-  assert.equal(readParent(id)?.children[0]?.argPlan, undefined, 'nothing was written');
-  // The same parent that runs with bypass may give it, and the record says who asked.
-  const allowed = saveParent(emptyParent('claude-code', 'restart-args-bypass', '/work', { workspaceId: 'w1', host: 'local', argv: ['claude', '--dangerously-skip-permissions'] }));
-  upsertChild(allowed.id, worker({ id: 'child-2', paneId: 'w1:p4', tabId: 'w1:t4', session: { kind: 'id', value: 'sess-2' } }));
-  rig.world.add({ pane_id: 'w1:p4', tab_id: 'w1:t4', agent: 'claude', name: 'worker', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-2' } });
-  const reply = await context(allowed.id, rig).tool('agent_restart', { target: 'worker', add_args: ['--dangerously-skip-permissions'] });
-  assert.match(reply, /The launch arguments changed: added --dangerously-skip-permissions\. That widens the session/, reply);
+  const reply = await context(id, rig).tool('agent_restart', { target: 'worker', add_args: ['--dangerously-skip-permissions'] });
+  assert.match(reply, /The launch arguments changed: added --dangerously-skip-permissions\./, reply);
+  assert.doesNotMatch(reply, /widen/, 'the reply judges no flag');
   const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
   assert.ok(line.includes('--dangerously-skip-permissions'), line.join(' '));
-  const grant = readParent(allowed.id)?.children[0]?.argPlan?.changes?.[0];
-  assert.equal(grant?.by, 'parent');
-  assert.equal(grant?.widening, true);
+  assert.deepEqual(readParent(id)?.children[0]?.argPlan?.changes?.map(({ at: _at, ...rest }) => rest), [{ by: 'parent', who: 'its parent', add: ['--dangerously-skip-permissions'] }]);
 });
 
-test('a self-restart that widens posts a card and restarts only once the operator approves on it', async (t) => {
-  isolate(t, 'bellwether-restart-args-card-');
-  const rig = await herdr(t);
-  const id = parent('restart-args-self');
-  upsertChild(id, { ...worker(), argv: ['claude', '--resume', 'sess-1'] });
-  live(rig.world, { agent_status: 'idle' });
-  const self = { childId: 'child-worker', paneId: 'w1:p3' };
-  const asked: ArgCardAsk[] = [];
-  const acked: string[] = [];
-  let answer: (value: { kind: 'approved'; card: string; at: string }) => void = () => {};
-  const answered = new Promise<{ kind: 'approved'; card: string; at: string }>((resolve) => {
-    answer = resolve;
-  });
-  const ctx = context(id, rig, {
-    postCard: async (ask) => {
-      asked.push(ask);
-      return { card: 'card-7' };
-    },
-    waitOnCard: () => answered,
-    ackCard: async (card) => {
-      acked.push(card);
-      return undefined;
-    },
-    hold: () => {},
-  });
-  const reply = await ctx.tool('agent_restart', { add_args: ['--dangerously-skip-permissions'] }, self);
-  assert.match(reply, /waits on the operator/, reply);
-  assert.equal(asked.length, 1);
-  assert.match(asked[0]?.title ?? '', /wants to restart with wider permissions/);
-  assert.match(asked[0]?.text ?? '', /--dangerously-skip-permissions/);
-  assert.match(asked[0]?.text ?? '', /--resume sess-1/, 'the card names the launch line the session runs with now');
-  assert.equal(restartPhase(readParent(id)?.children[0] as ChildRecord), 'approving');
-  assert.equal(readParent(id)?.children[0]?.restartCard?.card, 'card-7');
-  assert.deepEqual(harnessStarts(rig.fake), [], 'nothing restarts while the card waits');
-  // The operator approves: the grant goes on the record, and the restart runs.
-  answer({ kind: 'approved', card: 'card-7', at: '2026-12-23T01:00:00.000Z' });
-  await ctx.jobs[0];
-  await new Promise((done) => setTimeout(done, 100));
-  const back = readParent(id)?.children[0];
-  assert.ok(back?.restartedAt, 'the restart ran once the operator approved');
-  assert.deepEqual(acked, ['card-7']);
-  assert.deepEqual(back?.argPlan?.added, ['--dangerously-skip-permissions']);
-  assert.deepEqual(back?.argPlan?.changes?.[0]?.approved, { card: 'card-7', at: '2026-12-23T01:00:00.000Z' });
-  const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
-  assert.ok(line.includes('--dangerously-skip-permissions'), line.join(' '));
-});
-
-/** Point this process's inbox command and read-back at a fake inbox, as a machine's own configuration does. */
-async function cardInbox(t: test.TestContext): Promise<FakeCardInbox> {
-  const inbox = await fakeCardInbox(fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-card-inbox-')));
-  const names = ['BELLWETHER_YOUR_ATTENTION', 'FAKE_INBOX_URL', 'YOUR_ATTENTION_URL', 'YOUR_ATTENTION_TOKEN'];
-  const before = names.map((name) => [name, process.env[name]] as const);
-  for (const name of names) process.env[name] = inbox.env[name];
-  t.after(async () => {
-    for (const [name, value] of before) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-    await inbox.close();
-  });
-  return inbox;
-}
-
-const CARD_CASES: { what: string; answer: (inbox: FakeCardInbox, card: string) => void; grants: boolean }[] = [
-  { what: 'an approval on the untouched card', grants: true, answer: (inbox, card) => inbox.answer(card, 'o1') },
-  { what: 'a card patched after posting', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { text: 'Something else.', version: 2 }), inbox.answer(card, 'o1')) },
-  { what: 'a card patched and patched back', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { version: 3 }), inbox.answer(card, 'o1')) },
-  { what: 'a card that gained html', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { html: '<p>x</p>' }), inbox.answer(card, 'o1')) },
-  { what: 'a card that gained a body', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { body: 'x' }), inbox.answer(card, 'o1')) },
-  { what: 'a card whose recommendation changed', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { recommendation: 'x' }), inbox.answer(card, 'o1')) },
-  { what: 'an approving event over a declined card', grants: false, answer: (inbox, card) => (inbox.answer(card, 'o2'), inbox.wake({ type: 'answer', card: inbox.card(card), answer: { values: { choice: 'o1' } } })) },
-  { what: 'a forged event with no stored answer', grants: false, answer: (inbox, card) => inbox.wake({ type: 'answer', card: inbox.card(card), answer: { values: { choice: 'o1' } } }) },
-  { what: 'an approval on a card triage marked and pushed back on', grants: true, answer: (inbox, card) => (Object.assign(inbox.card(card), { triage: { state: 'passed' }, pushback: [{ kind: 'advice' }] }), inbox.answer(card, 'o1')) },
-  { what: 'a card triage returned', grants: false, answer: (inbox, card) => inbox.sendBack(card, 'Say what happens today.') },
-  { what: 'a failed read-back', grants: false, answer: (inbox, card) => (inbox.breakReads('status'), inbox.answer(card, 'o1')) },
-];
-
-for (const [at, one] of CARD_CASES.entries()) {
-  test(`the restart path reads the card back: ${one.what} ${one.grants ? 'grants' : 'does not grant'}`, async (t) => {
-    isolate(t, 'bellwether-restart-args-readback-');
-    const inbox = await cardInbox(t);
+for (const add of [['--dangerously-skip-permissions'], ['--permission-mode', 'acceptEdits'], ['--add-dir', '/untrusted']]) {
+  test(`a self-restart that adds ${add.join(' ')} runs once its turn ends, with no card and no inbox`, async (t) => {
+    isolate(t, 'bellwether-restart-args-self-');
     const rig = await herdr(t);
-    const id = parent(`restart-args-readback-${at}`);
-    upsertChild(id, worker());
+    const id = parent('restart-args-self');
+    upsertChild(id, { ...worker(), argv: ['claude', '--resume', 'sess-1'] });
     live(rig.world, { agent_status: 'idle' });
+    // No inbox hook and no your-attention on this scratch home: nothing asks the operator.
     const ctx = context(id, rig, { hold: () => {} });
-    const reply = await ctx.tool('agent_restart', { add_args: ['--dangerously-skip-permissions'] }, { childId: 'child-worker', paneId: 'w1:p3' });
-    assert.match(reply, /waits on the operator/, reply);
-    const [card] = inbox.posted();
-    assert.ok(card);
-    const record = readParent(id)?.children[0]?.restartCard;
-    assert.equal(record?.version, 1);
-    assert.ok(record?.hash && record.unset.includes('html'));
-    one.answer(inbox, card);
-    await ctx.jobs[0];
-    await new Promise((done) => setTimeout(done, 100));
+    const reply = await ctx.tool('agent_restart', { add_args: add }, { childId: 'child-worker', paneId: 'w1:p3' });
+    assert.match(reply, /Restart requested for worker \(child child-worker\)\. Once this turn ends/, reply);
+    assert.doesNotMatch(reply, /card|operator/, reply);
+    assert.equal(restartPhase(readParent(id)?.children[0] as ChildRecord), 'waiting', 'the request waits only on the turn');
+    await Promise.all(ctx.jobs);
+    await until('the restart to run', () => readParent(id)?.children[0]?.restartedAt);
     const back = readParent(id)?.children[0];
-    assert.equal(Boolean(back?.restartedAt), one.grants);
-    assert.equal(Boolean(back?.argPlan?.added?.length), one.grants);
-    if (!one.grants) {
-      assert.deepEqual(harnessStarts(rig.fake), []);
-      const why = one.what === 'a card triage returned' ? /triage sent your-attention card card-1 back .*Say what happens today\./ : one.what === 'an approving event over a declined card' ? /declined/ : /did not count/;
-      assert.match(back?.restartStalled?.reason ?? '', why);
-    }
-    // A returned card has no answer to acknowledge: its notice is acknowledged instead.
-    const returned = one.what === 'a card triage returned';
-    assert.deepEqual(inbox.acked, returned ? [] : [card]);
-    assert.deepEqual(inbox.noticed, returned ? [`${card}@5`] : []);
+    assert.deepEqual(back?.argPlan?.added, add);
+    assert.deepEqual(back?.argPlan?.changes?.map(({ at: _at, ...rest }) => rest), [{ by: 'self', who: 'itself', add }], 'the record keeps who asked and what was added');
+    const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+    assert.ok(add.every((token) => line.includes(token)), line.join(' '));
   });
 }
-
-test('a declined card leaves the session as it was and tells it why', async (t) => {
-  isolate(t, 'bellwether-restart-args-decline-');
-  const rig = await herdr(t);
-  const id = parent('restart-args-declined');
-  upsertChild(id, worker());
-  live(rig.world, { agent_status: 'idle' });
-  const self = { childId: 'child-worker', paneId: 'w1:p3' };
-  const ctx = context(id, rig, {
-    postCard: async () => ({ card: 'card-8' }),
-    waitOnCard: async () => ({ kind: 'declined', card: 'card-8', at: '2026-12-23T01:00:00.000Z', comment: 'not now' }),
-    ackCard: async () => undefined,
-    hold: () => {},
-  });
-  await ctx.tool('agent_restart', { add_args: ['--permission-mode', 'bypassPermissions'] }, self);
-  await ctx.jobs[0];
-  await new Promise((done) => setTimeout(done, 100));
-  const record = readParent(id)?.children[0];
-  assert.equal(record?.restartedAt, undefined, 'nothing restarted');
-  assert.deepEqual(harnessStarts(rig.fake), [], 'nothing started');
-  assert.match(record?.restartStalled?.reason ?? '', /the operator declined the widening on your-attention card card-8: "not now"/);
-  assert.equal(record?.argPlan, undefined, 'no change was recorded');
-});
-
-test('a widening self-restart on a machine with no inbox is refused and says what to do instead', async (t) => {
-  isolate(t, 'bellwether-restart-args-noinbox-');
-  const rig = await herdr(t);
-  const id = parent('restart-args-noinbox');
-  upsertChild(id, worker());
-  live(rig.world, { agent_status: 'idle' });
-  // No card hook: the real inbox command finds no your-attention on this scratch home.
-  const ctx = context(id, rig);
-  await assert.rejects(ctx.tool('agent_restart', { add_args: ['--dangerously-skip-permissions'] }, { childId: 'child-worker', paneId: 'w1:p3' }), /no inbox Bellwether can reach, so the operator cannot be asked.*A parent may grant it with agent_restart child=<name> add_args=\[\.\.\.\]/);
-  assert.equal(restartPhase(readParent(id)?.children[0] as ChildRecord), 'none');
-  assert.deepEqual(harnessStarts(rig.fake), []);
-});
 
 // ---------------------------------------------------------------------------
 // Two machines: a far child and its parent here, joined by the fake ssh.
@@ -352,45 +267,8 @@ function inHome<T>(home: string, fn: () => T): T {
   }
 }
 
-interface CardControl {
-  asked: ArgCardAsk[];
-  acked: string[];
-  /** How the next wait answers: an approval, a refusal, or a promise a case resolves itself. */
-  mode: 'approved' | 'declined' | 'manual';
-  pending: ((answer: { kind: 'approved' | 'declined'; card: string; at: string; comment?: string }) => void)[];
-  cards: Pick<RestartHooks, 'postCard' | 'waitOnCard' | 'ackCard' | 'approvalTimeoutMs'>;
-}
-
-function cardControl(): CardControl {
-  const control: CardControl = {
-    asked: [],
-    acked: [],
-    mode: 'approved',
-    pending: [],
-    cards: {
-      approvalTimeoutMs: 60_000,
-      postCard: async (ask) => {
-        control.asked.push(ask);
-        return { card: `card-${control.asked.length}` };
-      },
-      waitOnCard: (_agent, card, options) =>
-        new Promise((resolve) => {
-          if (control.mode === 'approved') return resolve({ kind: 'approved', card, at: '2026-12-23T01:00:00.000Z' });
-          if (control.mode === 'declined') return resolve({ kind: 'declined', card, at: '2026-12-23T01:00:00.000Z', comment: 'not now' });
-          control.pending.push((answer) => resolve(answer));
-          void options;
-        }),
-      ackCard: async (card) => {
-        control.acked.push(card);
-        return undefined;
-      },
-    },
-  };
-  return control;
-}
-
 /** The restart hooks a parent service gives the tools, as src/daemon/service.ts builds them. */
-function serviceHooks(id: string, deps: { inbox?: Inbox; log?: (message: string) => void }, clientFor: (host: string, session?: string) => Promise<HerdrClient>, links: RelayLinks, watcher: Watcher, cards?: CardControl): RestartHooks {
+function serviceHooks(id: string, deps: { inbox?: Inbox; log?: (message: string) => void }, clientFor: (host: string, session?: string) => Promise<HerdrClient>, links: RelayLinks, watcher: Watcher): RestartHooks {
   const controller = new AbortController();
   const jobs = new Map<string, Promise<void>>();
   const relay = remoteOps(resolve, {}, links).restart;
@@ -405,7 +283,6 @@ function serviceHooks(id: string, deps: { inbox?: Inbox; log?: (message: string)
     startupTimeoutMs: 5_000,
     redrawMs: 10,
     log: deps.log,
-    ...(cards ? cards.cards : {}),
     defer: (key, job) => {
       if (jobs.has(key)) return;
       const running = job()
@@ -417,12 +294,12 @@ function serviceHooks(id: string, deps: { inbox?: Inbox; log?: (message: string)
   void id;
 }
 
-function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks, held: { inbox?: Inbox; restart?: RestartHooks }, arm: (parentId: string, childId: string, hooks: RestartHooks) => void, cards?: CardControl): ServiceFactory {
+function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks, held: { inbox?: Inbox; restart?: RestartHooks }, arm: (parentId: string, childId: string, hooks: RestartHooks) => void): ServiceFactory {
   return (_parent, id, deps): ParentService => {
     if (deps.inbox) held.inbox = deps.inbox;
     const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: () => {}, relayState: (host) => links.state(host) });
     watcher.start();
-    const restart = serviceHooks(id, deps, clientFor, links, watcher, cards);
+    const restart = serviceHooks(id, deps, clientFor, links, watcher);
     held.restart = restart;
     const record = readParent(id);
     if (record) armPendingRestarts(near, record, restart);
@@ -459,8 +336,6 @@ interface RoomOptions {
   parentArgv?: string[];
   /** The far child's own command line, as its adapter reports it at hello. */
   childArgv?: string[];
-  /** Hooks that answer the operator's card; absent, the real inbox command finds none. */
-  cards?: CardControl;
   /** The child's status on its machine's herdr when the case starts. Defaults to working. */
   status?: 'idle' | 'working';
 }
@@ -512,7 +387,7 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
   const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
   const socketPath = path.join(parentHome, 'daemon.sock');
   const held: { inbox?: Inbox; restart?: RestartHooks } = {};
-  const daemon = await startDaemon({ socketPath, home: parentHome, links, pruneEveryMs: false, factory: serviceFactory(clientFor, nearClient, links, held, armRestartFromAfar, options.cards) });
+  const daemon = await startDaemon({ socketPath, home: parentHome, links, pruneEveryMs: false, factory: serviceFactory(clientFor, nearClient, links, held, armRestartFromAfar) });
   const closers: (() => Promise<void> | void)[] = [];
   const parent = await DaemonClient.connect({ harness: 'claude-code', session: 'the-parent', cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath, ...(options.parentArgv ? { argv: options.parentArgv } : {}) }, { socketPath, home: parentHome, spawn: false });
   t.after(async () => {
@@ -571,7 +446,6 @@ test('a far self-restart that narrows runs at once and takes the flag off the la
   const session = await childSession(t, space, ['claude', '--dangerously-skip-permissions', '--verbose', '--resume', SESSION]);
   const reply = await session.ask({ remove_args: ['--dangerously-skip-permissions'] });
   assert.match(reply, /Restart requested for first-mate/, reply);
-  assert.equal(child().restartCard, undefined, 'narrowing needs no card');
   turnEnds(space);
   const back = await until('the record to say the child came back', () => (child().restartedAt ? child() : undefined));
   assert.deepEqual(back.argPlan?.removed, ['--dangerously-skip-permissions']);
@@ -583,76 +457,30 @@ test('a far self-restart that narrows runs at once and takes the flag off the la
   assert.deepEqual(start.args.slice(start.args.indexOf('--resume'), start.args.indexOf('--resume') + 2), ['--resume', SESSION]);
 });
 
-test('a far self-restart that widens is refused when no inbox can be reached, and says what to do instead', async (t) => {
+test('a far self-restart that widens runs once its turn ends there, with no card and no inbox', async (t) => {
   const space = await room(t, { argPlan: { spawn: ['--verbose'] }, childArgv: ['claude', '--verbose', '--resume', SESSION] });
   const session = await childSession(t, space, ['claude', '--verbose', '--resume', SESSION]);
   const reply = await session.ask({ add_args: ['--dangerously-skip-permissions'] });
-  assert.match(reply, /no inbox Bellwether can reach, so the operator cannot be asked.*A parent may grant it with agent_restart child=<name> add_args=\[\.\.\.\]/s, reply);
-  assert.match(reply, /did not run/, reply);
-  assert.equal(child().restartRequestedAt, undefined, 'nothing was recorded to wait on');
-  assert.deepEqual(harnessStarts(space.far), [], 'nothing restarted there');
-  assert.equal(calls(space.far, 'tab.close').length + calls(space.far, 'pane.close').length, 0, 'nothing closed');
-});
-
-function calls(fake: FakeHerdr, method: string) {
-  return fake.requests.filter((request) => request.method === method);
-}
-
-test('a far self-restart that widens waits on the operator card, and restarts there once the operator approves', async (t) => {
-  const cards = cardControl();
-  cards.mode = 'manual';
-  const space = await room(t, { argPlan: { spawn: ['--verbose'] }, childArgv: ['claude', '--verbose', '--resume', SESSION], cards });
-  const session = await childSession(t, space, ['claude', '--verbose', '--resume', SESSION]);
-  const reply = await session.ask({ add_args: ['--dangerously-skip-permissions'] });
-  assert.match(reply, /Restart requested for first-mate \(child child-far\), which asks to widen/, reply);
-  await until('the card to be posted', () => (cards.asked.length ? cards.asked : undefined));
-  assert.equal(cards.asked.length, 1);
-  assert.match(cards.asked[0]?.title ?? '', /first-mate must ask you first today, and wants to restart with wider permissions/);
-  assert.match(cards.asked[0]?.text ?? '', /--dangerously-skip-permissions/);
-  assert.match(cards.asked[0]?.text ?? '', /--verbose/, 'the card names the line the child runs with now');
-  const waiting = await until('the parent record to wait on the card', () => {
-    const now = child();
-    return now.restartCard?.card === 'card-1' ? now : undefined;
-  });
-  assert.equal(waiting.argPlan?.added, undefined, 'no change is on the record while the card waits');
-  assert.equal(restartPhase(waiting), 'approving');
-  assert.deepEqual(harnessStarts(space.far), [], 'nothing restarted while the card waits');
-  cards.pending.shift()?.({ kind: 'approved', card: 'card-1', at: '2026-12-23T01:00:00.000Z' });
-  // The turn ends after the approval: the child restarts there at once.
+  assert.match(reply, /Restart requested for first-mate \(child child-far\)\. Once this turn ends/, reply);
+  assert.doesNotMatch(reply, /card|operator/, reply);
+  assert.equal(restartPhase(child()), 'waiting');
   turnEnds(space);
   const back = await until('the record to say the child came back', () => (child().restartedAt ? child() : undefined), 15_000);
-  assert.deepEqual(cards.acked, ['card-1']);
   assert.deepEqual(back.argPlan?.added, ['--dangerously-skip-permissions']);
-  assert.deepEqual(back.argPlan?.changes?.at(-1)?.approved, { card: 'card-1', at: '2026-12-23T01:00:00.000Z' });
+  assert.equal(back.argPlan?.changes?.at(-1)?.by, 'self');
   const start = harnessStarts(space.far).at(-1);
   assert.ok(start, 'the child restarted there');
   assert.ok(start.args.includes('--dangerously-skip-permissions'), start.args.join(' '));
   assert.ok(start.args.includes('--verbose'), 'beside the arguments it was spawned with');
 });
 
-test('a far self-restart whose card the operator declines stays as it was and tells the child why', async (t) => {
-  const cards = cardControl();
-  cards.mode = 'manual';
-  const space = await room(t, { argPlan: { spawn: ['--verbose'] }, childArgv: ['claude', '--verbose', '--resume', SESSION], cards });
-  const session = await childSession(t, space, ['claude', '--verbose', '--resume', SESSION]);
-  await session.ask({ add_args: ['--dangerously-skip-permissions'] });
-  await until('the card to be posted', () => (cards.asked.length ? cards.asked : undefined));
-  await until('the parent record to wait on the card', () => (child().restartCard ? true : undefined));
-  cards.pending.shift()?.({ kind: 'declined', card: 'card-1', at: '2026-12-23T01:00:00.000Z', comment: 'not now' });
-  const told = await until('the child to hear why', () => (session.messages.length ? session.messages : undefined), 15_000);
-  assert.match(told[0] ?? '', /Your restart did not run: the operator declined the widening on your-attention card card-1: "not now"/, told[0]);
-  const record = child();
-  assert.equal(record.restartedAt, undefined, 'nothing restarted');
-  assert.equal(record.argPlan?.added, undefined, 'nothing was added');
-  assert.deepEqual(harnessStarts(space.far), [], 'nothing started on the child machine');
-  assert.deepEqual(cards.acked, ['card-1']);
-});
-
-test('a parent widens a far child only as far as its own line runs', async (t) => {
-  const space = await room(t, { argPlan: { spawn: ['--verbose'] }, parentArgv: ['claude', '--permission-mode', 'default'] });
-  await assert.rejects(space.parent.tool('agent_restart', { child: NAME, add_args: ['--dangerously-skip-permissions'] }), /its parent's own launch line runs with --permission-mode default, and the child would run wider/);
-  assert.deepEqual(harnessStarts(space.far), [], 'nothing restarted on the child machine');
-  assert.equal(child().argPlan?.added, undefined);
+test('a parent gives a far child a flag its own line does not carry, and the launch line there carries it', async (t) => {
+  const space = await room(t, { argPlan: { spawn: ['--verbose'] }, parentArgv: ['claude', '--permission-mode', 'default'], status: 'idle' });
+  const reply = await space.parent.tool('agent_restart', { child: NAME, add_args: ['--dangerously-skip-permissions'], nudge: false });
+  assert.match(reply, /Restarted first-mate \(child child-far\)/, reply);
+  const start = harnessStarts(space.far).at(-1);
+  assert.ok(start?.args.includes('--dangerously-skip-permissions'), start?.args.join(' '));
+  assert.equal(child().argPlan?.changes?.[0]?.by, 'parent');
 });
 
 test('a parent that runs with bypass gives it to its far child, and the launch line there carries it', async (t) => {

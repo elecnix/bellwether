@@ -151,10 +151,6 @@ export interface ArgChangeRecord {
   who: string;
   add?: string[];
   remove?: string[];
-  /** The change widens what the session may do without asking. */
-  widening: boolean;
-  /** The operator's approval, for a widening that waited on a card. */
-  approved?: { card: string; at: string };
 }
 
 /**
@@ -171,25 +167,6 @@ export interface ArgPlan {
   removed?: string[];
   /** Each change a restart made, oldest first. */
   changes?: ArgChangeRecord[];
-}
-
-/** A restart request's change of launch arguments, kept on the record while the request waits, with the card that approved it once the operator has. */
-export type RestartArgChange = ArgChange & { approval?: { card: string; at: string } };
-
-/** The your-attention card a widening self-restart waits on, from its post until the operator answers or its bound passes. */
-export interface RestartCard {
-  /** The inbox card's id, which the answer names. */
-  card: string;
-  /** The version the card was posted at. An approval counts only for the card at this version. */
-  version: number;
-  /** A hash of every field the daemon set on the card. */
-  hash: string;
-  /** The fields the daemon left unset when it posted. */
-  unset: string[];
-  /** When the card was posted. */
-  since: string;
-  /** When the wait gives up. */
-  until: string;
 }
 
 export interface RestartInDoubt {
@@ -926,12 +903,7 @@ export interface ChildRecord {
    * Absent, the restart keeps the route on the record. It sits on the record
    * with the request, so a daemon that stops mid-wait keeps it.
    */
-  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange; args?: RestartArgChange };
-  /**
-   * The card a widening self-restart waits on for the operator's approval, from
-   * the post until the answer or the bound. Written only by `src/core/requests.ts`.
-   */
-  readonly restartCard?: RestartCard;
+  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange; args?: ArgChange };
   /**
    * The nudge a requested restart sends the session once it comes back: the
    * words, or false when the caller turned the nudge off. Absent, the act
@@ -1559,8 +1531,6 @@ export interface ParentRecord {
    * that stops mid-wait arms it again. Written only by `src/core/requests.ts`.
    */
   readonly restartRoute?: ChildRecord['restartRoute'];
-  /** The card a widening self-restart of this session waits on for the operator's approval. Written only by `src/core/requests.ts`. */
-  readonly restartCard?: RestartCard;
   /** The nudge a requested restart of this session sends once it comes back, as a child's request keeps it. Written only by `src/core/requests.ts`. */
   readonly restartNudge?: ChildRecord['restartNudge'];
   /**

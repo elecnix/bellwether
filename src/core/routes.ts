@@ -238,7 +238,7 @@ export interface RouteChange {
    * takes off, with the operator's approval when a widening waited on a card
    * (issue #884).
    */
-  args?: import('./types.ts').RestartArgChange;
+  args?: import('./types.ts').ArgChange;
 }
 
 function routeNames(routes: RoutesFile): string {

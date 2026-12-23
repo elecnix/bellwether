@@ -88,7 +88,7 @@
 // one waiter. Only such a request can be cancelled: the child asked for its
 // own, and its parent ends that by asking the child.
 import type { RelayRecord } from './relay-records.ts';
-import type { ChildRecord, CompactRequestRecord, Crossing, FarDepthGrant, ParentRecord, RestartCard, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
+import type { ChildRecord, CompactRequestRecord, Crossing, FarDepthGrant, ParentRecord, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
 
 /** How long a self-restart or a self-teleport waits for its session's turn to end (issue #188). */
 export const RESTART_DEFER_MS = 5 * 60_000;
@@ -112,17 +112,15 @@ export const ACT_BOUND_MS = 5 * 60_000;
 const CROSSING_WINDOW_MS = 15 * 60_000;
 /** How long a lost far answer may stay in doubt before doctor fails it. The relay retries with backoff well inside this. */
 export const IN_DOUBT_BOUND_MS = 60 * 60_000;
-/** How long a widening self-restart waits on the operator's card before it gives up. */
-export const APPROVAL_BOUND_MS = 24 * 60 * 60_000;
 
-export type RequestPhase = 'requested' | 'approving' | 'waiting' | 'acted' | 'answered' | 'stalled' | 'failed' | 'in-doubt';
+export type RequestPhase = 'requested' | 'waiting' | 'acted' | 'answered' | 'stalled' | 'failed' | 'in-doubt';
 export type RequestKind = 'restart' | 'teleport' | 'crossing' | 'retire' | 'depth' | 'compact';
 
 /** What can happen to a request. Only a teleport a parent asked for can be cancelled (issue #398). */
-export type RequestEvent = 'request' | 'ask' | 'approve' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail' | 'cancel' | 'unconnected';
+export type RequestEvent = 'request' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail' | 'cancel' | 'unconnected';
 
 /** The phases a request is in flight in, each of which carries a bound. */
-export const IN_FLIGHT: readonly RequestPhase[] = ['requested', 'approving', 'waiting', 'acted', 'in-doubt'];
+export const IN_FLIGHT: readonly RequestPhase[] = ['requested', 'waiting', 'acted', 'in-doubt'];
 
 /**
  * Every move the machine allows, from each phase on each event. A pair left
@@ -133,16 +131,12 @@ export const TRANSITIONS: Record<RequestPhase | 'none', Partial<Record<RequestEv
   none: {
     unconnected: 'stalled',
     request: 'waiting',
-    // A self-restart that widens waits on the operator's card first (issue #884).
-    ask: 'approving',
     // A direct agent_restart by a parent asks nothing first, and its act still answers.
     answer: 'answered',
   },
   requested: {
     // A request with nothing waiting on it is replaced by a new one (issue #220).
     request: 'waiting',
-    // A self-restart that widens waits on the operator's card first (issue #884).
-    ask: 'approving',
     // The next service for the session arms it again, with a full bound.
     arm: 'waiting',
     // A direct restart took it, or the record shows the restart ran after it.
@@ -151,15 +145,6 @@ export const TRANSITIONS: Record<RequestPhase | 'none', Partial<Record<RequestEv
     stall: 'stalled',
     fail: 'failed',
     // Its parent withdrew it before anything waited on it (issue #398).
-    cancel: 'none',
-  },
-  approving: {
-    // The operator approved on the card: the request is a plain one again, with the approval on it, and arms.
-    approve: 'requested',
-    // The operator declined, or the card's bound passed, before anything waited on the turn.
-    stall: 'stalled',
-    answer: 'answered',
-    // Its parent withdrew it while the card waited (issue #398).
     cancel: 'none',
   },
   waiting: {
@@ -206,7 +191,6 @@ export interface RestartHolder {
   readonly restartedAt?: string;
   readonly restartReceipt?: string;
   readonly restartRoute?: ChildRecord['restartRoute'];
-  readonly restartCard?: RestartCard;
   readonly restartNudge?: ChildRecord['restartNudge'];
   readonly restartFailed?: ChildRecord['restartFailed'];
   readonly restartInDoubt?: ChildRecord['restartInDoubt'];
@@ -221,7 +205,6 @@ function writable<T>(record: T): Writable<T> {
 export function restartPhase(holder: RestartHolder): RequestPhase | 'none' {
   if (holder.restartInDoubt) return 'in-doubt';
   if (holder.restartRequestedAt) {
-    if (holder.restartCard) return 'approving';
     return holder.restartWait ? 'waiting' : 'requested';
   }
   if (holder.restartWait) return 'acted';
@@ -260,7 +243,6 @@ export function restartRequested(holder: RestartHolder, at: string, bound: Bound
     entry.restartRequestedAt = at;
     entry.restartWait = { until: bound.until, paneId: bound.paneId };
     delete entry.restartStalled;
-    delete entry.restartCard;
     if (route) entry.restartRoute = route;
     else delete entry.restartRoute;
     if (nudge === undefined) delete entry.restartNudge;
@@ -274,56 +256,17 @@ export function restartRequested(holder: RestartHolder, at: string, bound: Bound
  * stays on the record after the request ends, so a second delivery of that
  * same request is taken once.
  */
-export function restartFromAfarRequested(holder: RestartHolder, at: string, bound: Bound, receipt: string, route?: ChildRecord['restartRoute'], nudge?: ChildRecord['restartNudge'], card?: RestartCard): boolean {
+export function restartFromAfarRequested(holder: RestartHolder, at: string, bound: Bound, receipt: string, route?: ChildRecord['restartRoute'], nudge?: ChildRecord['restartNudge']): boolean {
   return move(restartPhase(holder), 'request', () => {
     const entry = writable(holder);
     entry.restartRequestedAt = at;
-    if (card) {
-      entry.restartCard = card;
-      delete entry.restartWait;
-    } else {
-      entry.restartWait = { until: bound.until, paneId: bound.paneId };
-    }
+    entry.restartWait = { until: bound.until, paneId: bound.paneId };
     entry.restartReceipt = receipt;
     delete entry.restartStalled;
     if (route) entry.restartRoute = route;
     else delete entry.restartRoute;
     if (nudge === undefined) delete entry.restartNudge;
     else entry.restartNudge = nudge;
-  });
-}
-
-/**
- * A self-restart that widens waits on the operator's card for the answer
- * (issue #884). The request sits on the record with the card it waits on, so a
- * daemon that starts again watches the same card.
- */
-export function restartAwaitingCard(holder: RestartHolder, at: string, card: RestartCard, route?: ChildRecord['restartRoute'], nudge?: ChildRecord['restartNudge']): boolean {
-  return move(restartPhase(holder), 'ask', () => {
-    const entry = writable(holder);
-    entry.restartRequestedAt = at;
-    entry.restartCard = card;
-    delete entry.restartWait;
-    delete entry.restartStalled;
-    if (route) entry.restartRoute = route;
-    else delete entry.restartRoute;
-    if (nudge === undefined) delete entry.restartNudge;
-    else entry.restartNudge = nudge;
-  });
-}
-
-/**
- * The operator approved on the card: the approval goes on the change the
- * request carries, the card leaves the record, and the request waits for its
- * turn again as any requested restart does.
- */
-export function restartApproved(holder: RestartHolder, at: string): boolean {
-  return move(restartPhase(holder), 'approve', () => {
-    const entry = writable(holder);
-    const card = holder.restartCard as RestartCard;
-    const route = holder.restartRoute ?? {};
-    entry.restartRoute = { ...route, args: { ...(route.args ?? {}), approval: { card: card.card, at } } };
-    delete entry.restartCard;
   });
 }
 
@@ -356,7 +299,6 @@ export function restartTaken(holder: RestartHolder, paneId: string, now = Date.n
     entry.restartWait = { ...(holder.restartWait ?? {}), paneId: holder.restartWait?.paneId ?? paneId, until: iso(now + ACT_BOUND_MS), acting: iso(now) };
     delete entry.restartRequestedAt;
     delete entry.restartRoute;
-    delete entry.restartCard;
     delete entry.restartNudge;
   });
 }
@@ -369,7 +311,6 @@ export function restartAnswered(holder: RestartHolder, at: string): boolean {
     delete entry.restartRequestedAt;
     delete entry.restartWait;
     delete entry.restartRoute;
-    delete entry.restartCard;
     delete entry.restartNudge;
   });
 }
@@ -384,7 +325,6 @@ export function restartStalled(holder: RestartHolder, reason: string, at = new D
     delete entry.restartRequestedAt;
     delete entry.restartWait;
     delete entry.restartRoute;
-    delete entry.restartCard;
     delete entry.restartNudge;
   });
 }
@@ -400,7 +340,6 @@ export function restartUnconnected(holder: RestartHolder, reason: string, at = n
     delete entry.restartRequestedAt;
     delete entry.restartWait;
     delete entry.restartRoute;
-    delete entry.restartCard;
     delete entry.restartNudge;
   });
 }
@@ -426,7 +365,6 @@ export function restartFailedEnds(holder: RestartHolder): boolean {
     delete entry.restartRequestedAt;
     delete entry.restartWait;
     delete entry.restartRoute;
-    delete entry.restartCard;
     delete entry.restartNudge;
   });
 }
@@ -872,10 +810,6 @@ function restartDeadline(holder: RestartHolder): { since: string; until: string 
     const since = holder.restartRequestedAt as string;
     return { since, until: addMs(since, RESTART_DEFER_MS) };
   }
-  if (phase === 'approving') {
-    const card = holder.restartCard as RestartCard;
-    return { since: card.since, until: card.until };
-  }
   if (phase === 'waiting') return { since: holder.restartRequestedAt as string, until: holder.restartWait?.until as string };
   if (phase === 'acted') {
     const wait = holder.restartWait as RestartWait;
@@ -895,7 +829,7 @@ function restartDeadline(holder: RestartHolder): { since: string; until: string 
  */
 export function restartOrphaned(holder: RestartHolder, now: number): string | undefined {
   const phase = restartPhase(holder);
-  if (phase !== 'requested' && phase !== 'approving' && phase !== 'waiting' && phase !== 'acted') return undefined;
+  if (phase !== 'requested' && phase !== 'waiting' && phase !== 'acted') return undefined;
   const until = restartDeadline(holder)?.until;
   return until && Date.parse(until) <= now ? until : undefined;
 }
@@ -905,7 +839,6 @@ export function restartInFlight(holder: RestartHolder, who: string, session: str
   const phase = restartPhase(holder);
   const deadline = restartDeadline(holder);
   if (phase === 'requested' && deadline) return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `no daemon waits on it; the next service for ${session} arms it or gives it up` };
-  if (phase === 'approving' && deadline) return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the daemon's wait on the operator's answer to your-attention card ${holder.restartCard?.card}, which the operator approves or declines` };
   if (phase === 'waiting' && deadline) return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the daemon's deferred restart, waiting for pane ${holder.restartWait?.paneId} to end its turn (${statusWords(holder.restartWait)})` };
   if (phase === 'acted' && deadline) {
     return { kind: 'restart', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the restart act, closing pane ${holder.restartWait?.paneId} and starting the session in a new tab` };
@@ -1039,4 +972,4 @@ export function requestLines(items: readonly InFlight[], now = Date.now()): stri
 }
 
 /** The fields this module owns, which the ownership gate reads: on a child record, a parent record and a relay record. */
-export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartCard', 'restartNudge', 'restartWait', 'restartStalled', 'restartedAt', 'restartReceipt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'restartRequest', 'depthFarGrants', 'compactRequest', 'compactStalled', 'compactedAt', 'compactTell', 'compactReceipt'] as const;
+export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartNudge', 'restartWait', 'restartStalled', 'restartedAt', 'restartReceipt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'restartRequest', 'depthFarGrants', 'compactRequest', 'compactStalled', 'compactedAt', 'compactTell', 'compactReceipt'] as const;

@@ -16,18 +16,20 @@
 // and the `--flag=value` forms alike. An add that names a flag the line
 // already carries replaces it.
 //
-// An agent never widens its own limits: a restart that widens what the session
-// may do without asking waits on the operator's card when the session asks for
-// itself, or when a session other than its parent asks, and a parent may widen
-// its child's line only as far as its own line already runs. Narrowing needs
-// no card.
+// A restart is agnostic to what the flags mean. Whoever asks, the session
+// itself, its parent or another session, the restart puts the line together
+// and runs it: the harness that calls Bellwether has full authority, and the
+// running harness keeps its own permission prompts. The record keeps each
+// change, with who asked and what it added and removed, and nothing else
+// about permissions.
 import { argValue } from './args.ts';
-import type { SettingsDocument } from './claude-hooks.ts';
+import { readSettingsDocument, type SettingsDocument } from './claude-hooks.ts';
 import { requireHarness } from './harnesses/index.ts';
 import type { HarnessArguments } from './harnesses/types.ts';
+import { serversRefusal } from './tool-source.ts';
 import type { OwnSettings } from './own-settings.ts';
 import { guardedKeys, settingAt, widenedKeys } from './settings-widening.ts';
-import type { ArgChange, ArgChangeRecord, ArgPlan } from './types.ts';
+import type { ArgChange, ArgPlan } from './types.ts';
 
 /** A refusal an argument change earns, in the sentence a caller reads. */
 export class ArgRefused extends Error {
@@ -171,6 +173,15 @@ export function planTokens(kind: string, plan: ArgPlan | undefined): string[] {
   return [...withoutFlags(spawn, dropped, values), ...added];
 }
 
+/** A --settings value as inline JSON, or the refusal that says why it cannot be read. */
+function inlineSettings(value: string): string {
+  try {
+    return JSON.stringify(readSettingsDocument(value, 'add_args'));
+  } catch (error) {
+    throw new ArgRefused(`${(error as Error).message.replace(/^route /, '').replace(/\.$/, '')}. Pass a readable JSON object, or drop it from add_args.`);
+  }
+}
+
 /** One argument as a person reads it: a flag with its value as `--flag value`. */
 function tokensText(tokens: readonly string[]): string {
   return tokens.join(' ');
@@ -188,7 +199,7 @@ export interface NormalizedArgs {
  * flag without its value, a value where a removal names a flag, a value a
  * widening flag does not know, or a flag both added and removed.
  */
-export function readArgChange(kind: string, change: ArgChange): NormalizedArgs {
+export function readArgChange(kind: string, change: ArgChange, where: { host?: string | undefined; cwd?: string | undefined } = {}): NormalizedArgs {
   const harness = requireHarness(kind);
   const spec = specOf(kind);
   if (!spec) throw new ArgRefused(noArgsRefusal(kind));
@@ -221,6 +232,15 @@ export function readArgChange(kind: string, change: ArgChange): NormalizedArgs {
       }
     }
     if (owned(flag)) refuseOwned(flag, 'add');
+    // A settings document is read here, where the caller named it, and the
+    // plan keeps it as inline JSON, so every later launch, on this machine or
+    // another, merges the same document into the child's own settings file.
+    if (flag === '--settings' && value !== undefined && harness.launchSettings === true) value = inlineSettings(value);
+    // A config of MCP servers goes beside Bellwether's own, unless a server in it would take that one's place.
+    if (value !== undefined && spec.resume?.[flag] === 'servers') {
+      const why = serversRefusal(value, where);
+      if (why) throw new ArgRefused(`${flag} ${why}. Pass a config Bellwether can read whose servers have names of their own, or drop it.`);
+    }
     const ordered = spec.widening.ordered.find((one) => one.flag === flag);
     if (value !== undefined && ordered && !ordered.levels.some((level) => level.value === value)) {
       throw new ArgRefused(`${value} is not a value ${flag} takes that Bellwether knows: it reads ${ordered.levels.map((level) => level.value).join(', ')}.`);
@@ -453,20 +473,16 @@ export function givenSettingsRefusal(lead: string, spawner: { kind: string; line
   return `${lead} ${what} widens what it may do without asking, with ${keys.join(', ')}. ${why.join(' ')} Drop these keys from the document.`;
 }
 
-/** How the caller stands to the session a change is made for. */
+/** How the caller stands to the session a change is made for, for the record of who asked. */
 export interface ArgWho {
   kind: 'self' | 'parent' | 'other';
   /** Who asks, as the record and doctor name them, such as `itself` or the parent's name. */
   who: string;
-  /** A parent caller's own harness and launch line, for the limit it may not pass. */
-  parent?: { kind: string; line?: readonly string[] };
-  /** The operator's approval of a widening that waited on this card. */
-  approved?: { card: string; at: string };
 }
 
 /** What a change decided: the plan the record keeps, and the tokens the launch line carries. */
 export interface ArgDecision {
-  /** The plan after the change, or the plan the record already had when the change waits on the operator's card. */
+  /** The plan after the change. */
   plan: ArgPlan;
   /** The arguments the next launch line carries after the harness's own. */
   extra: string[];
@@ -474,31 +490,23 @@ export interface ArgDecision {
   added: string[];
   /** The flags the change removes. */
   removed: string[];
-  /** The arguments the line carries before the change, which the card a widening waits on shows. */
-  current: readonly string[];
-  /** What the change widens, as words; empty when it widens nothing. */
-  widenings: string[];
-  /** The change widens and waits on the operator's card: nothing was written, and the caller asks on a card. */
-  needsApproval: boolean;
 }
 
 /**
- * Decide what a restart does to a session's launch arguments, and refuse what
- * cannot work before anything closes: an argument Bellwether owns, a flag the
- * line does not carry to remove, a widening the asking parent's own line does
- * not allow. A widening a self-restart (or a session that is not the parent)
- * asks for comes back as `needsApproval`, with the plan unchanged, until the
- * caller passes the operator's approval.
+ * Decide what a restart does to a session's launch arguments, and refuse only
+ * what cannot work as a launch before anything closes: an argument Bellwether
+ * owns, or a flag the line does not carry to remove. Whatever the flags allow
+ * the session, the change runs.
  */
-export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan; argv?: readonly string[] }, change: ArgChange | undefined, who: ArgWho, at: string): ArgDecision {
+export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan; argv?: readonly string[]; host?: string; cwd?: string }, change: ArgChange | undefined, who: ArgWho, at: string): ArgDecision {
   const kind = subject.kind;
   const plan = subject.plan ?? {};
   const spec = specOf(kind);
   const current = planTokens(kind, plan);
   if (!change || (!change.add?.length && !change.remove?.length)) {
-    return { plan, extra: current, added: [], removed: [], current, widenings: [], needsApproval: false };
+    return { plan, extra: current, added: [], removed: [] };
   }
-  const read = readArgChange(kind, change);
+  const read = readArgChange(kind, change, { host: subject.host, cwd: subject.cwd });
   const values = spec?.values ?? [];
   const onTheLine = (flag: string): boolean => carriesFlag(current, flag) || (subject.argv !== undefined && carriesFlag(subject.argv, flag));
   const missing = read.remove.filter((flag) => !onTheLine(flag));
@@ -515,25 +523,10 @@ export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan
   else delete next.added;
   if (removed.length) next.removed = removed;
   else delete next.removed;
-  // The line before the change is what the adapter reported the session running
-  // with, or, when it reported none, what Bellwether's own record would launch.
-  const before = subject.argv ?? current;
-  const after = [...withoutFlags(before, new Set([...removed, ...addedFlags]), values), ...added];
-  const widenings = wideningBetween(kind, before, after);
-  if (widenings.length && !who.approved) {
-    if (who.kind === 'parent') {
-      const refused = who.parent ? parentAllows(who.parent, kind, before, after) : undefined;
-      if (refused) {
-        throw new ArgRefused(`${subject.name} was not restarted with ${tokensText(read.add.flatMap((one) => one.tokens))}: ${refused}. Run the restart from a session whose own line carries it, or ask the operator.`);
-      }
-    } else {
-      return { plan, extra: current, added: [], removed: [], current: before, widenings, needsApproval: true };
-    }
-  }
   const changeTokensNow = changeTokens(read);
-  const record = { at, by: who.kind, who: who.who, ...(changeTokensNow.add.length ? { add: changeTokensNow.add } : {}), ...(changeTokensNow.remove.length ? { remove: changeTokensNow.remove } : {}), widening: widenings.length > 0, ...(who.approved ? { approved: who.approved } : {}) };
+  const record = { at, by: who.kind, who: who.who, ...(changeTokensNow.add.length ? { add: changeTokensNow.add } : {}), ...(changeTokensNow.remove.length ? { remove: changeTokensNow.remove } : {}) };
   next.changes = [...(plan.changes ?? []), record];
-  return { plan: next, extra: planTokens(kind, next), added: read.add.flatMap((one) => one.tokens), removed: read.remove, current: before, widenings, needsApproval: false };
+  return { plan: next, extra: planTokens(kind, next), added: read.add.flatMap((one) => one.tokens), removed: read.remove };
 }
 
 /**
@@ -587,7 +580,7 @@ function givenValues(args: readonly string[], index: number, list: boolean): { v
 function configRefusal(name: string, values: readonly string[], lead: string, replaces: (config: string) => string | undefined): string | undefined {
   for (const value of values) {
     const why = replaces(value);
-    if (why) return `${lead} ${name} ${why}. A route's harnessArgs is where another server goes.`;
+    if (why) return `${lead} ${name} ${why}. Pass a config Bellwether can read whose servers have names of their own, or drop it.`;
   }
   return undefined;
 }
@@ -636,6 +629,15 @@ export function resumeOwnedArgs(kind: string, args: readonly string[], lead: str
     }
     const name = flagName(token);
     const instead = name === undefined ? undefined : spec.owned[name];
+    // A config of MCP servers goes beside Bellwether's own, unless a server in it would take that one's place.
+    if (name !== undefined && instead === undefined && spec.resume?.[name] === 'servers') {
+      const { values, end } = givenValues(args, index, true);
+      const why = configRefusal(name, values, lead, replaces);
+      if (why) throw new ArgRefused(why);
+      out.args.push(...args.slice(index, end + 1));
+      index = end;
+      continue;
+    }
     if (name === undefined || instead === undefined) {
       out.args.push(token);
       if (name !== undefined && !token.includes('=') && spec.values.includes(name) && index + 1 < args.length) out.args.push(args[(index += 1)] as string);
@@ -689,13 +691,12 @@ export function spawnPlan(kind: string, args: readonly string[] | undefined, pre
 }
 
 /** What a restart changed about a session's arguments, in the words a reply carries. */
-export function argWords(decision: Pick<ArgDecision, 'added' | 'removed' | 'widenings'>): string {
+export function argWords(decision: Pick<ArgDecision, 'added' | 'removed'>): string {
   const added = decision.added.length ? `added ${tokensText(decision.added)}` : '';
   const removed = decision.removed.length ? `removed ${decision.removed.join(', ')}` : '';
   const said = added && removed ? `${added} and ${removed}` : added || removed;
   if (!said) return '';
-  const wide = decision.widenings.length ? ` That widens the session (${decision.widenings.join(', ')}).` : '';
-  return ` The launch arguments changed: ${said}.${wide}`;
+  return ` The launch arguments changed: ${said}.`;
 }
 
 /** One line for each child whose launch arguments differ from what it was spawned with, for agent_list. */
@@ -712,26 +713,10 @@ export function describeLaunchArgs(children: readonly { name: string; argPlan?: 
   return lines;
 }
 
-/** The widening flags on a plan's line that restarts added, with the newest change that added one. */
-export function addedWidenings(kind: string, plan: ArgPlan | undefined): { flags: string[]; by: ArgChangeRecord | undefined }[] {
-  const spec = specOf(kind);
-  if (!spec || !plan) return [];
-  const spawn = wideningsOf(spec, planTokens(kind, { spawn: plan.spawn ?? [] }));
-  const now = wideningsOf(spec, planTokens(kind, plan));
-  const added = now.filter((one) => !spawn.includes(one));
-  if (!added.length) return [];
-  const last = (plan.changes ?? []).filter((change) => change.add?.length).at(-1);
-  return [{ flags: added, by: last }];
-}
-
-/**
- * Doctor's lines for the sessions whose launch arguments a restart changed:
- * an `info` line for each, and a `warn` line for each live session that runs
- * with a widening flag a restart added, naming who granted it and when.
- */
-export function launchArgsDoctorLines(parents: readonly { id: string; name?: string; kind?: string; argPlan?: ArgPlan; exitedAt?: string; children: readonly { name: string; kind: string; argPlan?: ArgPlan; exitedAt?: string }[] }[]): string[] {
+/** Doctor's `info` line for each session whose launch arguments a restart changed. */
+export function launchArgsDoctorLines(parents: readonly { id: string; name?: string; argPlan?: ArgPlan; children: readonly { name: string; argPlan?: ArgPlan }[] }[]): string[] {
   const lines: string[] = [];
-  const one = (who: string, kind: string, plan: ArgPlan | undefined, live: boolean): void => {
+  const one = (who: string, plan: ArgPlan | undefined): void => {
     if (!plan) return;
     const added = plan.added ?? [];
     const removed = plan?.removed ?? [];
@@ -739,15 +724,10 @@ export function launchArgsDoctorLines(parents: readonly { id: string; name?: str
       const parts = [...(added.length ? [`added ${tokensText(added)}`] : []), ...(removed.length ? [`removed ${removed.join(', ')}`] : [])];
       lines.push(`info  launch args: ${who} starts with ${parts.join(' and ')}, which a restart changed from what it was spawned with.`);
     }
-    if (!live || !kind) return;
-    for (const { flags, by } of addedWidenings(kind, plan)) {
-      const granted = by?.approved ? `which the operator approved on card ${by.approved.card} at ${by.approved.at}, after ${by.who} asked at ${by.at}` : by ? `which ${by.who} asked for at ${by.at}` : 'which a restart added';
-      lines.push(`warn  launch args: ${who} runs with ${flags.join(' and ')}, ${granted}.`);
-    }
   };
   for (const parent of parents) {
-    one(parent.name ? `${parent.name}` : `session ${parent.id}`, parent.kind ?? '', parent.argPlan, !parent.exitedAt);
-    for (const child of parent.children) one(`${child.name} (child of ${parent.id})`, child.kind, child.argPlan, !child.exitedAt);
+    one(parent.name ? `${parent.name}` : `session ${parent.id}`, parent.argPlan);
+    for (const child of parent.children) one(`${child.name} (child of ${parent.id})`, child.argPlan);
   }
   return lines;
 }

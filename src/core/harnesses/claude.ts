@@ -153,8 +153,6 @@ const claudeArguments: HarnessArguments = {
     '-r': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
     '--continue': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
     '--session-id': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
-    '--mcp-config': "Bellwether writes the child's own server configuration there, and another server arrives through the route's harnessArgs",
-    '--settings': "Bellwether writes the child's own settings file there, and a route hands a settings document through its harnessArgs",
     '--channels': 'use add_channels and remove_channels',
     '--dangerously-load-development-channels': 'use add_channels and remove_channels',
     '--model': 'use model',

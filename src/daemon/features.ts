@@ -482,7 +482,6 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.47', {
     'agent_restart.add_args': "A restart adds arguments to a session's launch line, and its record keeps them for every later restart and resume.",
     'agent_restart.remove_args': "A restart takes flags off a session's launch line, and its record keeps them off every later restart and resume.",
-    'agent_restart.args_card': 'A restart that widens what a session may do without asking waits on the operator\'s your-attention card, which the record keeps as the grant.',
     'relay-restart.args': 'A restart of a child on another machine carries the launch arguments the parent decided, and Bellwether refuses it by name when that machine predates the field.',
   }, [PR_RESTART_ARGS]),
   // A job's notice to its owner is an outbox event that names the job, which a
@@ -616,13 +615,6 @@ const BASE: readonly Feature[] = [
     'watch-init.machines': "A daemon watch's `init`, and then a `machines` frame, list the other machines where the daemon holds child records.",
     'watch-preset.owner': 'A preset with `owner: "daemon"` gives its watch to the daemon, which starts it at each of its own starts and keeps it across a hand-over.',
   }, [PR_INBOX_SPAWNER]),
-  // A retirement ends the session that posted a card, so the person's answer
-  // would reach nobody. An older daemon ignores the argument, so
-  // the client refuses the call by name rather than retire and orphan silently.
-  ...brought('argument', 6, '0.1.28', {
-    'request_retirement.orphan_cards': 'A child retires while it still waits on a card it posted, and the reply gives each card it orphans.',
-    'agent_stop.orphan_cards': 'A parent closes a child that still waits on a card it posted, and the reply gives each card it orphans.',
-  }, [640]),
   // An adoption takes a pane from a parent session that no longer runs, and
   // the far machine names what it took. A daemon that predates the field
   // answers the adoption without it, and the reply then says nothing about a

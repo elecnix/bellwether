@@ -28,7 +28,7 @@ import { machineHerdrReport, machineHerdrSession, setMachineBinary, setMachineHe
 import { bellwetherHome, claudeSettingsPath, parentId as parentRecordId } from './core/paths.ts';
 import { ensureWorktree } from './core/repo-base.ts';
 import { emptyParent, listParents, readParent, saveParent } from './core/registry.ts';
-import { parentSessionKind, restartFailureLines, restartWaitLines } from './core/restart.ts';
+import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { channelMissingLines } from './core/channel-missing.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
 import { launchArgsDoctorLines } from './core/launch-args.ts';
@@ -487,9 +487,8 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   failures += requests.filter((line) => line.startsWith('fail')).length;
   // Why a self-restart gave up without running (issue #188).
   for (const line of restartWaitLines(listParents())) console.log(`  ${line}`);
-  // Launch arguments a restart changed from what a session was spawned with,
-  // and each live session running with a widening one (issue #884).
-  const launchArgs = launchArgsDoctorLines(listParents().map((parent) => ({ ...parent, ...(parentSessionKind(parent) ? { kind: parentSessionKind(parent) as string } : {}) })));
+  // Launch arguments a restart changed from what a session was spawned with (issue #884).
+  const launchArgs = launchArgsDoctorLines(listParents());
   for (const line of launchArgs) console.log(`  ${line}`);
   failures += launchArgs.filter((line) => line.startsWith('fail')).length;
   // Who holds each live child, on which machine and by what evidence, and each pane whose sources of authority disagree (issue #279).

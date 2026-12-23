@@ -14,7 +14,6 @@ import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDept
 import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
-import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { settleCallerPane } from '../core/caller-pane.ts';
@@ -157,8 +156,6 @@ export interface ToolContext {
   childGateway?: (childId: string) => GatewayReport | undefined;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
-  /** The cards a session still waits on, asked before a retirement ends it. Tests pass their own; the daemon asks the inbox. */
-  openCards?: (agent: string) => Promise<CardAnswer>;
   /** Tell a parent session's watcher that a child record this call adopted arrived in its registry. The daemon supplies it. */
   adopted?: (parentId: string, childId: string) => void;
   /** Tell the session whose registry a child record left to forget it. The daemon supplies it. */
@@ -609,12 +606,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if (name === RETIRE_TOOL) {
-    // A retirement ends the session that posted the cards, so the person's
-    // answer would reach nobody: the gate names each card the session still
-    // waits on, and `orphan_cards` is the caller's word to leave them anyway.
     const asked = childOfCaller(caller);
-    const cards = await cardAsk(ctx, asked ? cardAgent(asked.child.kind, asked.child.session?.value) : undefined, args['orphan_cards'] === true, asked?.child.name ?? 'This session');
-    if (cards.refusal) throw new Error(cards.refusal);
     // Read before the retirement, which leaves the jobs as they are.
     const back = ctx.schedules && asked ? respawnLine(ctx.schedules.deps().store, { childId: asked.child.id, ...(asked.child.session ? { session: asked.child.session.value } : {}) }) : '';
     // Routed by the caller's identity and this daemon's records, like parent_report.
@@ -628,7 +620,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       ...(ctx.childrenLeft || ctx.adopted ? { forgotten: (ownerId: string, childId: string) => (ownerId === ctx.parentId ? ctx.watcher.forget(childId) : ctx.childrenLeft?.(ownerId, childId)) } : {}),
       ...(ctx.log ? { log: ctx.log } : {}),
     });
-    return [text, back, cards.note].filter(Boolean).join('\n');
+    return [text, back].filter(Boolean).join('\n');
   }
 
   if (name === RESTART_TOOL) {
@@ -1144,10 +1136,6 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if (name === 'agent_stop') {
-    // The stop ends the session, so a card it posted would have nobody to take
-    // the person's answer.
-    const cards = await cardAsk(ctx, cardAgent(child.kind, child.session?.value), args['orphan_cards'] === true, child.name);
-    if (cards.refusal) throw new Error(cards.refusal);
     if (!args['force'] && runs && child.lastStatus === 'working') {
       return `${child.name} is working, so agent_stop refused to stop it. Pass force to stop it anyway. Its session runs on ${harnessFor(child.kind)?.label ?? 'its harness'}'s own server, so agent_read gives its last answer rather than a screen.`;
     }
@@ -1243,7 +1231,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.${back ? ` ${back}` : ''}`;
       }
     }
-    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}${back ? ` ${back}` : ''}`;
+    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${back ? ` ${back}` : ''}`;
   }
 
   throw new UnknownTool(name);
@@ -1648,18 +1636,6 @@ function giveHooks(ctx: ToolContext): GiveHooks {
 }
 
 /** What a freeing and a peer message need from the daemon: the inbox, the relay link and the watcher. */
-/**
- * The cards a session still waits on, asked before a call ends it: the
- * refusal that names them, or the note the reply carries when the caller said
- * to orphan them. A record with no harness session names no
- * agent, so no card can be its own.
- */
-async function cardAsk(ctx: ToolContext, agent: string | undefined, orphan: boolean, actor: string): Promise<CardGate> {
-  if (!agent) return {};
-  const answer = ctx.openCards ? await ctx.openCards(agent) : await openCardsOf(agent);
-  return cardGate(actor, agent, answer, orphan);
-}
-
 function freeHooks(ctx: ToolContext): FreeHooks {
   const remote = ctx.remote;
   return {

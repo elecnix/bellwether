@@ -432,9 +432,10 @@ export interface HarnessArguments {
    */
   owned: Readonly<Record<string, string>>;
   /**
-   * The owned flags a resume can still take from args: `servers` goes on the
-   * line unless it would replace Bellwether's server, and `apply` goes on the
-   * line as it is. A resume refuses any owned flag missing here.
+   * How a launch takes a flag from args: `servers`, a config of MCP servers,
+   * goes on the line beside Bellwether's own unless a server in it would
+   * replace that one, and `apply`, an owned flag, goes on a resume's line as it
+   * is. A resume refuses any other owned flag.
    */
   resume?: Readonly<Record<string, 'servers' | 'apply'>>;
   /** Flags a spawn refuses, each with the sentence that says what to use. A spawn passes every other argument. */

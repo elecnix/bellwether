@@ -1257,6 +1257,8 @@ async function ackCardAnswer(card: string, hooks: RestartHooks): Promise<void> {
 function cardRefusalReason(card: string, until: string, answer: ArgCardAnswer, name: string): string {
   if (answer.kind === 'declined') return `the operator declined the widening on your-attention card ${card}${answer.comment ? `: "${answer.comment}"` : ''}. ${name} stays as it was. Ask with other arguments, or let its parent grant it.`;
   if (answer.kind === 'expired') return `the operator did not answer your-attention card ${card} by ${until}, so the widening did not run. ${name} stays as it was; ask again to post another card.`;
+  if (answer.kind === 'withdrawn' && answer.returned) return `the inbox's triage sent your-attention card ${card} back before the operator saw it${answer.reason ? `: "${answer.reason}"` : ''}. The widening did not run, and ${name} stays as it was; ask again to post another card.`;
+  if (answer.kind === 'withdrawn') return `your-attention card ${card} was closed without an answer, so the widening did not run. ${name} stays as it was; ask again to post another card.`;
   if (answer.kind === 'unverified') return `the approval on your-attention card ${card} did not count, because the card was not the one Bellwether posted, or could not be read back. ${name} stays as it was; ask again to post another card.`;
   if (answer.kind === 'unavailable') return `Bellwether could not watch your-attention card ${card}: ${answer.reason}. ${name} stays as it was.`;
   return `the wait on your-attention card ${card} was cancelled, so the widening did not run. ${name} stays as it was.`;

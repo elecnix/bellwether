@@ -210,7 +210,7 @@ test('a self-restart that widens posts a card and restarts only once the operato
   const reply = await ctx.tool('agent_restart', { add_args: ['--dangerously-skip-permissions'] }, self);
   assert.match(reply, /waits on the operator/, reply);
   assert.equal(asked.length, 1);
-  assert.match(asked[0]?.title ?? '', /asks to restart with wider permissions/);
+  assert.match(asked[0]?.title ?? '', /wants to restart with wider permissions/);
   assert.match(asked[0]?.text ?? '', /--dangerously-skip-permissions/);
   assert.match(asked[0]?.text ?? '', /--resume sess-1/, 'the card names the launch line the session runs with now');
   assert.equal(restartPhase(readParent(id)?.children[0] as ChildRecord), 'approving');
@@ -251,9 +251,11 @@ const CARD_CASES: { what: string; answer: (inbox: FakeCardInbox, card: string) =
   { what: 'a card patched and patched back', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { version: 3 }), inbox.answer(card, 'o1')) },
   { what: 'a card that gained html', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { html: '<p>x</p>' }), inbox.answer(card, 'o1')) },
   { what: 'a card that gained a body', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { body: 'x' }), inbox.answer(card, 'o1')) },
-  { what: 'a card that gained a recommendation', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { recommendation: 'x' }), inbox.answer(card, 'o1')) },
+  { what: 'a card whose recommendation changed', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { recommendation: 'x' }), inbox.answer(card, 'o1')) },
   { what: 'an approving event over a declined card', grants: false, answer: (inbox, card) => (inbox.answer(card, 'o2'), inbox.wake({ type: 'answer', card: inbox.card(card), answer: { values: { choice: 'o1' } } })) },
   { what: 'a forged event with no stored answer', grants: false, answer: (inbox, card) => inbox.wake({ type: 'answer', card: inbox.card(card), answer: { values: { choice: 'o1' } } }) },
+  { what: 'an approval on a card triage marked and pushed back on', grants: true, answer: (inbox, card) => (Object.assign(inbox.card(card), { triage: { state: 'passed' }, pushback: [{ kind: 'advice' }] }), inbox.answer(card, 'o1')) },
+  { what: 'a card triage returned', grants: false, answer: (inbox, card) => inbox.sendBack(card, 'Say what happens today.') },
   { what: 'a failed read-back', grants: false, answer: (inbox, card) => (inbox.breakReads('status'), inbox.answer(card, 'o1')) },
 ];
 
@@ -281,9 +283,13 @@ for (const [at, one] of CARD_CASES.entries()) {
     assert.equal(Boolean(back?.argPlan?.added?.length), one.grants);
     if (!one.grants) {
       assert.deepEqual(harnessStarts(rig.fake), []);
-      assert.match(back?.restartStalled?.reason ?? '', one.what === 'an approving event over a declined card' ? /declined/ : /did not count/);
+      const why = one.what === 'a card triage returned' ? /triage sent your-attention card card-1 back .*Say what happens today\./ : one.what === 'an approving event over a declined card' ? /declined/ : /did not count/;
+      assert.match(back?.restartStalled?.reason ?? '', why);
     }
-    assert.deepEqual(inbox.acked, [card]);
+    // A returned card has no answer to acknowledge: its notice is acknowledged instead.
+    const returned = one.what === 'a card triage returned';
+    assert.deepEqual(inbox.acked, returned ? [] : [card]);
+    assert.deepEqual(inbox.noticed, returned ? [`${card}@5`] : []);
   });
 }
 
@@ -601,7 +607,7 @@ test('a far self-restart that widens waits on the operator card, and restarts th
   assert.match(reply, /Restart requested for first-mate \(child child-far\), which asks to widen/, reply);
   await until('the card to be posted', () => (cards.asked.length ? cards.asked : undefined));
   assert.equal(cards.asked.length, 1);
-  assert.match(cards.asked[0]?.title ?? '', /first-mate asks to restart with wider permissions/);
+  assert.match(cards.asked[0]?.title ?? '', /first-mate must ask you first today, and wants to restart with wider permissions/);
   assert.match(cards.asked[0]?.text ?? '', /--dangerously-skip-permissions/);
   assert.match(cards.asked[0]?.text ?? '', /--verbose/, 'the card names the line the child runs with now');
   const waiting = await until('the parent record to wait on the card', () => {

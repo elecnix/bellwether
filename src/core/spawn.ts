@@ -24,7 +24,7 @@ import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { serversRefusal } from './tool-source.ts';
-import { asksLate, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
+import { asksLate, auditArgs, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
 import { writeDaemonLog } from './daemon-record.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
@@ -1281,7 +1281,7 @@ const PANE_NOT_READY = new Set(['agent_pane_busy', 'agent_pane_not_ready', 'pane
  * record keeps no permission state of its own.
  */
 function auditStart(name: string, kind: string, paneId: string, cwd: string | undefined, args: readonly string[], through: string): void {
-  writeDaemonLog(`started ${name} (${kind}) in pane ${paneId}${cwd ? ` in ${cwd}` : ''} ${through}, with arguments: ${args.length ? args.join(' ') : 'none'}`);
+  writeDaemonLog(`started ${name} (${kind}) in pane ${paneId}${cwd ? ` in ${cwd}` : ''} ${through}, with arguments: ${auditArgs(args)}`);
 }
 
 export async function startWithRetry(

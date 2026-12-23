@@ -22,7 +22,7 @@
 // running harness keeps its own permission prompts. The record keeps each
 // change, with who asked and what it added and removed, and nothing else
 // about permissions.
-import { argValue } from './args.ts';
+import { createHash } from 'node:crypto';
 import { readSettingsDocument, type SettingsDocument } from './claude-hooks.ts';
 import { requireHarness } from './harnesses/index.ts';
 import type { HarnessArguments } from './harnesses/types.ts';
@@ -120,6 +120,23 @@ export function withoutFlags(tokens: readonly string[], flags: ReadonlySet<strin
     }
   }
   return out;
+}
+
+/**
+ * A line's arguments for the daemon log, with each inline JSON document a
+ * caller supplied replaced by its byte length and a hash. A settings document
+ * or an MCP config can carry variables and secrets, and the log is a file that
+ * gets copied into bug reports: the plan may keep the document, the log never
+ * does.
+ */
+export function auditArgs(args: readonly string[]): string {
+  const hidden = (value: string): string => `<inline document, ${Buffer.byteLength(value)} bytes, sha256 ${createHash('sha256').update(value).digest('hex').slice(0, 12)}>`;
+  const words = args.map((token) => {
+    const eq = token.startsWith('--') ? token.indexOf('=') : -1;
+    if (eq > 0 && token.slice(eq + 1).trimStart().startsWith('{')) return `${token.slice(0, eq)} ${hidden(token.slice(eq + 1))}`;
+    return token.trimStart().startsWith('{') ? hidden(token) : token;
+  });
+  return words.length ? words.join(' ') : 'none';
 }
 
 /**

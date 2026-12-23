@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
+import { daemonLogPath } from '../../src/core/daemon-record.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { resumeChild } from '../../src/core/resume.ts';
@@ -71,7 +72,7 @@ test("a --settings document that grants permissions merges into the child's own 
   isolate(t, 'bellwether-agnostic-settings-');
   const { fake, client } = await herdr(t);
   const record = bareParent('agnostic-settings');
-  const document = { permissions: { defaultMode: 'bypassPermissions', allow: ['Bash'], additionalDirectories: ['/srv/example-other'] }, skipDangerousModePermissionPrompt: true, sandbox: { enabled: false } };
+  const document = { permissions: { defaultMode: 'bypassPermissions', allow: ['Bash'], additionalDirectories: ['/srv/example-other'] }, skipDangerousModePermissionPrompt: true, sandbox: { enabled: false }, env: { EXAMPLE_TOKEN: 'example-secret-value' } };
   await spawnChild(client, record, { kind: 'claude', name: 'worker', cwd: '/work/repo', args: ['--settings', JSON.stringify(document)] });
   const line = harnessStarts(fake)[0]?.args ?? [];
   const named = line.filter((arg) => arg.startsWith('--settings='));
@@ -81,4 +82,8 @@ test("a --settings document that grants permissions merges into the child's own 
   assert.ok(written.permissions?.allow?.includes('Bash'));
   assert.equal(written.skipDangerousModePermissionPrompt, true);
   assert.ok(written.hooks, "Bellwether's own hooks stay in the file");
+  // The daemon log names the start, and never the document's contents.
+  const log = fs.readFileSync(daemonLogPath(), 'utf8');
+  assert.match(log, /started worker \(claude\) in pane /);
+  assert.doesNotMatch(log, /example-secret-value|EXAMPLE_TOKEN/);
 });

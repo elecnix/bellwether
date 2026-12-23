@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { cardAgent, cardGate, cardPlace, describedCard, openCardsOf, type CardAnswer } from '../../src/core/open-cards.ts';
@@ -74,6 +75,22 @@ test('the place comes from the environment first, and then from the client file'
   fs.mkdirSync(home, { recursive: true });
   fs.writeFileSync(path.join(home, 'client.json'), JSON.stringify({ url: 'http://client.example', token: 'client-token', id: 'c1' }));
   assert.deepEqual(cardPlace({ YOUR_ATTENTION_HOME: home }, '/nowhere'), { url: 'http://client.example', token: 'client-token' });
+});
+
+test('a machine that serves its own inbox is found by its server file and its agent token file', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-inbox-home-'));
+  const write = (name: string, content: string) => fs.writeFileSync(path.join(home, name), content);
+  const place = (env: NodeJS.ProcessEnv = {}) => cardPlace({ ...env, YOUR_ATTENTION_HOME: home }, '/nowhere');
+  write('server.json', JSON.stringify({ url: 'http://server.example/', port: 1, pid: 1 }));
+  assert.equal(place(), undefined, 'a server file alone holds no token');
+  write('agent-token', 'agent-token-value\n');
+  write('owner-token', 'owner-token-value\n');
+  assert.deepEqual(place(), { url: 'http://server.example', token: 'agent-token-value' });
+  assert.deepEqual(place({ YOUR_ATTENTION_URL: 'http://env.example' }), { url: 'http://server.example', token: 'agent-token-value' }, 'the environment counts only with both');
+  write('client.json', JSON.stringify({ url: 'http://client.example' }));
+  assert.deepEqual(place(), { url: 'http://server.example', token: 'agent-token-value' }, 'a client file with no token is no pairing, and no url mixes with another token');
+  write('client.json', JSON.stringify({ url: 'http://client.example', token: 'client-token' }));
+  assert.deepEqual(place(), { url: 'http://client.example', token: 'client-token' });
 });
 
 test('the gate refuses while a card waits, and passes with the caller\'s word and a note', () => {

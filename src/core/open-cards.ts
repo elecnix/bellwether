@@ -38,29 +38,37 @@ export interface CardPlace {
 const CARD_TIMEOUT_MS = 2_000;
 
 /**
- * The inbox this machine's sessions post to, in your-attention's own order:
- * `YOUR_ATTENTION_URL` and `YOUR_ATTENTION_TOKEN`, then the addresses of
- * `client.json`, then `server.json`, under `~/.your-attention` or
- * `YOUR_ATTENTION_HOME`. A machine with none has no cards to check, and the
- * gate lets a retirement through.
+ * The inbox this machine's sessions post to, found the way the your-attention
+ * command finds it, under `~/.your-attention` or `YOUR_ATTENTION_HOME`:
+ * `YOUR_ATTENTION_URL` with `YOUR_ATTENTION_TOKEN`, then the pairing in
+ * `client.json`, then the inbox this machine serves, whose address is in
+ * `server.json` and whose agent token is in `agent-token`. Each source counts
+ * only when it gives both, so one's address never goes with another's token. A
+ * machine with none has no cards to check, and the gate lets a retirement through.
  */
 export function cardPlace(env: NodeJS.ProcessEnv = process.env, home: string = os.homedir()): CardPlace | undefined {
   const dir = env['YOUR_ATTENTION_HOME'] || path.join(home, '.your-attention');
-  const read = (name: string): Record<string, unknown> | undefined => {
+  const read = (name: string): string | undefined => {
     try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
-      return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : undefined;
+      return fs.readFileSync(path.join(dir, name), 'utf8').trim();
     } catch {
       return undefined;
     }
   };
-  const client = read('client.json');
-  const server = read('server.json');
-  const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
-  const url = str(env['YOUR_ATTENTION_URL']) ?? str(client?.['url']) ?? str(server?.['url']);
-  const token = str(env['YOUR_ATTENTION_TOKEN']) ?? str(client?.['token']) ?? str(server?.['token']);
-  if (!url || !token) return undefined;
-  return { url: url.replace(/\/+$/, ''), token };
+  const field = (name: string, key: string): unknown => {
+    try {
+      return (JSON.parse(read(name) ?? '') as Record<string, unknown> | null)?.[key];
+    } catch {
+      return undefined;
+    }
+  };
+  const both = (url: unknown, token: unknown): CardPlace | undefined =>
+    typeof url === 'string' && url.trim() && typeof token === 'string' && token.trim() ? { url: url.trim().replace(/\/+$/, ''), token: token.trim() } : undefined;
+  return (
+    both(env['YOUR_ATTENTION_URL'], env['YOUR_ATTENTION_TOKEN']) ??
+    both(field('client.json', 'url'), field('client.json', 'token')) ??
+    both(field('server.json', 'url'), read('agent-token'))
+  );
 }
 
 /** The cards a session still waits on, from one paged search of the inbox. */

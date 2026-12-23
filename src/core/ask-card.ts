@@ -18,10 +18,13 @@
 // poster can revise a card before it is answered, so an `answer` line on the
 // stream is only a wake-up: the daemon reads the card back from the inbox with
 // the token it posted with, and takes the answer from that read. The card has
-// to carry the version and the content the record kept at post time, and
-// nothing the daemon did not set. Anything else, a failed read included,
-// grants nothing. Only the inbox's owner role stores an answer, so the grant
-// is as strong as the custody of the owner token.
+// to carry the version the record kept at post time. Beyond that, the daemon
+// compares only what changes what the operator reads or approves, ignores what
+// the inbox or its owner sets, and refuses any field it doesn't recognise.
+// `COMPARED`, `IGNORED` and `ABSENT` sort every field of a your-attention 0.2.15
+// card; a field a later inbox adds declines until someone sorts it. Anything
+// else, a failed read included, grants nothing. Only the inbox's owner role
+// stores an answer, so the grant is as strong as the custody of the owner token.
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -95,12 +98,16 @@ export function inboxReachable(env: NodeJS.ProcessEnv = process.env): boolean {
 const APPROVE = 'Approve';
 const DECLINE = 'Decline';
 
-/** Whether an answer approves the widening: only a pick of the Approve option does. */
+/**
+ * Whether an answer approves the widening: only a pick of the Approve option
+ * does. The inbox's page sends the option's id, and builds the box from
+ * `id:label`, so that pair counts too when both halves are the Approve option's.
+ */
 export function answerApproves(choice: unknown): boolean {
   if (Array.isArray(choice)) return choice.length === 1 && answerApproves(choice[0]);
   if (typeof choice !== 'string') return false;
   const value = choice.trim();
-  return value === APPROVE || value === APPROVE.toLowerCase() || value === 'o1';
+  return value === APPROVE || value === APPROVE.toLowerCase() || value === 'o1' || value === `o1:${APPROVE}`;
 }
 
 /** What a post or a wait needs from the caller. */
@@ -111,25 +118,49 @@ export interface ArgCardAsk {
   text: string;
 }
 
-/** The priority the card goes out at. */
+/** The priority the card goes out at. Only a post or a revision sets a card's priority, so it is compared. */
 const PRIORITY = 'now';
 
 /** The version the inbox gives a new card. Every revision raises it. */
 const POSTED_VERSION = 1;
 
-/** The fields of a card the daemon never sets, which the card read back must not carry. */
-const UNSET = ['body', 'html', 'recommendation', 'status', 'tags', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed'] as const;
+/** What the operator reads or approves and the daemon sets or knows: the hash covers these. */
+const COMPARED = ['agent', 'kind', 'title', 'text', 'options', 'priority', 'deliver'] as const;
 
-/** A hash of every field the daemon sets on a card. */
-function cardHash(title: unknown, text: unknown, options: unknown, priority: unknown): string {
-  const listed = Array.isArray(options) ? options.map((option: unknown) => Object.entries(object(option)).sort(([a], [b]) => a.localeCompare(b))) : options;
-  return crypto.createHash('sha256').update(JSON.stringify([title, text, listed, priority])).digest('hex');
+/**
+ * Ignored: what the inbox or its owner writes, what a read adds, and the
+ * `origin` and `series` the post command fills in, which only a revision can
+ * change and the version check catches. `id` and `version` are checked apart.
+ */
+const IGNORED = [
+  'id', 'version', 'token', 'pushed', 'createdAt', 'updatedAt', 'archivedAt', 'origin', 'series', 'history', 'replies', 'followedBy',
+  'tags', 'tagFrom', 'triage', 'pushback', 'returnNotices', 'reassignedFrom', 'statusAt',
+  'bodyFallback', 'localFiles', 'publicKey',
+] as const;
+
+/** What the daemon never sets and a poster could, which changes what the operator sees or answers: the card must not carry it. */
+const ABSENT = [
+  'body', 'html', 'recommendation', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed',
+  'dialog', 'from', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'asked', 'template', 'widgets', 'responses',
+  'secret', 'secrets', 'secretMaxAge', 'privileged', 'otp', 'otpHolder', 'broadcast', 'requireCard', 'subscription', 'proposedBy',
+] as const;
+
+const KNOWN = new Set<string>([...COMPARED, ...IGNORED, ...ABSENT]);
+
+/** A hash of the compared fields of a card. */
+function cardHash(card: Record<string, unknown>): string {
+  const values = COMPARED.map((field) => {
+    const value = card[field];
+    return field === 'options' && Array.isArray(value) ? value.map((option: unknown) => Object.entries(object(option)).sort(([a], [b]) => a.localeCompare(b))) : value;
+  });
+  return crypto.createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
 /** What the request keeps about the card it posted, for the read-back to match. */
 export function postedCard(card: string, ask: ArgCardAsk): Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'> {
   const options = [APPROVE, DECLINE].map((label, i) => ({ id: `o${i + 1}`, label }));
-  return { card, version: POSTED_VERSION, hash: cardHash(ask.title, ask.text, options, PRIORITY), unset: [...UNSET] };
+  // `kind` and `deliver` are what the inbox gives a card that names neither.
+  return { card, version: POSTED_VERSION, hash: cardHash({ ...ask, kind: 'ask', options, priority: PRIORITY, deliver: 'stream' }), unset: [...ABSENT] };
 }
 
 /** Post the card and return its id, or why the inbox could not be reached. */
@@ -179,9 +210,12 @@ function judgeCard(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unse
   const unverified = (why: string): ArgCardAnswer => ({ kind: 'unverified', card: posted.card, why });
   if (card['id'] !== posted.card) return unverified('the read-back holds another card');
   if (card['version'] !== posted.version) return unverified(`the card is at version ${String(card['version'])}, and version ${String(posted.version)} was posted`);
-  if (cardHash(card['title'], card['text'], card['options'], card['priority']) !== posted.hash) return unverified('the card does not hold what was posted');
-  const added = (posted.unset ?? UNSET).filter((field) => card[field] !== undefined && card[field] !== null);
+  if (cardHash(card) !== posted.hash) return unverified('the card does not hold what was posted');
+  const carried = Object.keys(card).filter((field) => card[field] !== null);
+  const added = ABSENT.filter((field) => carried.includes(field));
   if (added.length) return unverified(`the card carries ${added.join(', ')}, which was not posted`);
+  const unknown = carried.filter((field) => !KNOWN.has(field));
+  if (unknown.length) return unverified(`the card carries ${unknown.join(', ')}, which Bellwether does not recognise`);
   if (answer['version'] !== posted.version || answer['late'] !== undefined) return unverified('the card holds no answer to the posted version');
   const at = new Date().toISOString();
   if (answerApproves(object(answer['values'])['choice'])) return { kind: 'approved', card: posted.card, at };

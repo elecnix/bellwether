@@ -61,7 +61,7 @@ test('a card patched and patched back declines, because of its version', async (
 });
 
 test('a card whose content differs at the posted version declines', async (t) => {
-  for (const [field, value] of [['title', 'other'], ['text', 'other'], ['priority', 'later'], ['options', [{ id: 'o1', label: 'Approve' }, { id: 'o2', label: 'Also approve' }]]] as const) {
+  for (const [field, value] of [['agent', 'bellwether:claude:other'], ['kind', 'system'], ['title', 'other'], ['text', 'other'], ['priority', 'later'], ['deliver', 'none'], ['options', [{ id: 'o1', label: 'Approve' }, { id: 'o2', label: 'Also approve' }]]] as const) {
     await t.test(field, async (sub) => {
       const rig = await posted(sub);
       rig.inbox.card(rig.card)[field] = value;
@@ -71,13 +71,54 @@ test('a card whose content differs at the posted version declines', async (t) =>
   }
 });
 
-test('a card that carries anything the daemon did not set declines', async (t) => {
-  for (const field of ['body', 'html', 'recommendation', 'status', 'tags', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed']) {
+test('what the inbox or its owner sets leaves an approval standing', async (t) => {
+  const cases: Record<string, Record<string, unknown>> = {
+    'default tags': { tags: { team: 'example' }, tagFrom: { team: 'example-client' } },
+    'a triage pass': { triage: { state: 'passed', at: 1 }, pushback: [{ id: 'p1', kind: 'advice', reason: 'fine' }] },
+    'the post command and the inbox': { origin: { harness: 'cli', host: 'example' }, series: 'example-job', createdAt: 1, updatedAt: 2, replies: [], followedBy: 'c9', archivedAt: 3, returnNotices: [], reassignedFrom: [] },
+    'what a read adds': { localFiles: true, publicKey: 'example', bodyFallback: { body: '', faults: [] } },
+    'a field that is null': { somethingNew: null },
+  };
+  for (const [name, fields] of Object.entries(cases)) {
+    await t.test(name, async (sub) => {
+      const rig = await posted(sub);
+      Object.assign(rig.inbox.card(rig.card), fields);
+      rig.inbox.answer(rig.card, 'o1');
+      assert.equal((await rig.wait()).kind, 'approved');
+    });
+  }
+});
+
+test('a card that carries what only a poster sets declines', async (t) => {
+  for (const field of ['body', 'html', 'recommendation', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed', 'dialog', 'from', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'secrets', 'template', 'widgets']) {
     await t.test(field, async (sub) => {
       const rig = await posted(sub);
       rig.inbox.card(rig.card)[field] = 'added';
       rig.inbox.answer(rig.card, 'o1');
-      assert.equal((await rig.wait()).kind, 'unverified');
+      const answer = await rig.wait();
+      assert.equal(answer.kind, 'unverified');
+      assert.match((answer as { why: string }).why, new RegExp(`carries ${field}, which was not posted`));
+    });
+  }
+});
+
+test('a card with a field Bellwether does not know declines and names it', async (t) => {
+  const rig = await posted(t);
+  rig.inbox.card(rig.card)['somethingNew'] = false;
+  rig.inbox.answer(rig.card, 'o1');
+  const answer = await rig.wait();
+  assert.equal(answer.kind, 'unverified');
+  assert.match((answer as { why: string }).why, /somethingNew, which Bellwether does not recognise/);
+});
+
+test('the answer as a 0.2.15 inbox stores it after a click on its page grants or declines', async (t) => {
+  // Recorded from `GET /v1/cards/<id>` with the daemon's token: the inbox stores the bare option id.
+  for (const [choice, kind] of [['o1', 'approved'], ['o2', 'declined']] as const) {
+    await t.test(choice, async (sub) => {
+      const rig = await posted(sub);
+      rig.inbox.answer(rig.card, choice);
+      rig.inbox.stored(rig.card, { card: rig.card, version: 1, values: { choice }, comment: '', delivery: 'default', savedAt: 1, deliveredAt: 2, readAt: null, forcedAt: null, previous: [], deliveredTo: ['example-connection'] });
+      assert.equal((await rig.wait()).kind, kind);
     });
   }
 });
@@ -121,4 +162,8 @@ test('only an answer line for this card wakes the wait, and only the Approve opt
   assert.equal(answerApproves(['o1']), true);
   assert.equal(answerApproves(['o1', 'o2']), false);
   assert.equal(answerApproves('something else'), false);
+  // The page names a box `id:label`: both halves must be the posted Approve option's.
+  assert.equal(answerApproves('o1:Approve'), true);
+  assert.equal(answerApproves(['o1:Approve']), true);
+  for (const pick of ['o2:Approve', 'o1:Decline', 'o1:approve', 'o1:', ':Approve', 'o1:Approve:x', 'o2:Decline']) assert.equal(answerApproves(pick), false, pick);
 });

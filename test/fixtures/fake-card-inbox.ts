@@ -20,6 +20,8 @@ export interface FakeCardInbox {
   posted(): string[];
   /** Store an answer that picks `choice`, and wake the watch. */
   answer(id: string, choice: string, comment?: string): void;
+  /** Replace the answer the read-back returns. */
+  stored(id: string, answer: Record<string, unknown>): void;
   /** Print one line on the watch stream. */
   wake(line: unknown): void;
   /** How the read-back fails from now on. */
@@ -71,7 +73,7 @@ export async function fakeCardInbox(dir: string): Promise<FakeCardInbox> {
         const sent = JSON.parse(body) as { agent: string; title: string; text: string; options: string[]; priority: string };
         const id = `card-${cards.size + 1}`;
         const options = sent.options.map((label, i) => ({ id: `o${i + 1}`, label }));
-        cards.set(id, { card: { id, agent: sent.agent, kind: 'card', title: sent.title, text: sent.text, options, priority: sent.priority, version: 1 } });
+        cards.set(id, { card: { id, agent: sent.agent, kind: 'ask', deliver: 'stream', replies: [], createdAt: Date.now(), updatedAt: Date.now(), title: sent.title, text: sent.text, options, priority: sent.priority, version: 1 } });
         return void res.end(id);
       }
       if (url === '/fake/ack') {
@@ -109,6 +111,7 @@ export async function fakeCardInbox(dir: string): Promise<FakeCardInbox> {
       held(id).answer = { card: id, version: held(id).card['version'], values: { choice }, comment };
       wake({ type: 'answer', card: held(id).card, answer: held(id).answer });
     },
+    stored: (id, answer) => (held(id).answer = answer),
     wake,
     breakReads: (how) => (broken = how),
     acked,

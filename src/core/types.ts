@@ -184,7 +184,7 @@ export interface RestartCard {
   version: number;
   /** A hash of every field the daemon set on the card. */
   hash: string;
-  /** The fields the daemon left unset, which the card read back must not carry. */
+  /** The fields the daemon left unset when it posted. */
   unset: string[];
   /** When the card was posted. */
   since: string;

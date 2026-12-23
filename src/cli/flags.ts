@@ -19,6 +19,17 @@ export function parseArgs(argv: string[]): { positional: string[]; flags: Flags 
       positional.push(token);
       continue;
     }
+    // A repeated argument flag also takes its value after `=`, as in
+    // `--args=--verbose`: the value is the whole rest of the word.
+    const joined = /^--(args|add-arg|remove-arg)=/.exec(token);
+    if (joined) {
+      const key = joined[1] as string;
+      const value = token.slice(joined[0].length);
+      if (!value) throw new Error(`--${key} needs a value; repeat the flag for each argument the harness takes`);
+      const before = flags[key];
+      flags[key] = [...(Array.isArray(before) ? before : []), value];
+      continue;
+    }
     const key = token.slice(2);
     const next = argv[index + 1];
     // --args, --add-arg and --remove-arg take the next word as it stands, even

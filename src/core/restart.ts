@@ -1228,7 +1228,7 @@ const SELF_ARG_WHO: ArgWho = { kind: 'self', who: 'itself' };
  */
 function childArgDecision(child: Pick<ChildRecord, 'kind' | 'name' | 'argPlan' | 'argv'> & Partial<Pick<ChildRecord, 'host' | 'cwd'>>, change: ArgChange | undefined, who: ArgWho, at: string, knownLine = true): ArgDecision {
   try {
-    return decideArgs({ kind: child.kind, name: child.name, ...(child.argPlan ? { plan: child.argPlan } : {}), ...(knownLine && child.argv ? { argv: child.argv } : {}), ...(child.host ? { host: child.host } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) }, change, who, at);
+    return decideArgs({ kind: child.kind, name: child.name, ...(child.argPlan ? { plan: child.argPlan } : {}), ...(knownLine && child.argv ? { argv: child.argv } : {}), ...(child.host && !sameMachine({ host: child.host }) ? { host: child.host } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) }, change, who, at);
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`${child.name} was not restarted: ${error.message}`);
     throw error;
@@ -2407,7 +2407,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const argWho = options.argWho ?? OTHER_ARG_WHO;
   let argsDecision: ArgDecision;
   try {
-    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(record.host ? { host: record.host } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) }, change.args, argWho, new Date().toISOString());
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(sameMachine(record) ? {} : { host: record.host }), ...(record.cwd ? { cwd: record.cwd } : {}) }, change.args, argWho, new Date().toISOString());
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`session ${record.id} was not restarted: ${error.message}`);
     throw error;
@@ -3143,7 +3143,7 @@ async function deferParentRestart(client: HerdrClient, record: ParentRecord, cal
   const at = new Date(now).toISOString();
   let argsDecision: ArgDecision;
   try {
-    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(record.host ? { host: record.host } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) }, requested.args, SELF_ARG_WHO, at);
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(sameMachine(record) ? {} : { host: record.host }), ...(record.cwd ? { cwd: record.cwd } : {}) }, requested.args, SELF_ARG_WHO, at);
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`This session was not restarted: ${error.message}`);
     throw error;

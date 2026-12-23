@@ -461,8 +461,11 @@ export interface RestartStall {
   paneId?: string;
   /** What held it: the live turn, the messages that reached the session, its working children. */
   reason: string;
+  /** The harness started and its session has not said hello, so the restart is not done. A later hello completes it. */
+  unconnected?: true;
+  /** The parent has been told of an unconnected restart. */
+  told?: true;
 }
-
 /** What the parent is told about a child. */
 /**
  * What a `peer-message` line carries when it is no message between peers: a

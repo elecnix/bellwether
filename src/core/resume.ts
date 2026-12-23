@@ -5,7 +5,7 @@
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
-import { givenArgsRefusal, givenSettingsRefusal, planTokens, spawnBase, spawnPlan } from './launch-args.ts';
+import { addedDirs, givenArgsRefusal, givenSettingsRefusal, planTokens, resumeOwnedArgs, resumedPlan, spawnPlan } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
 import { ownSettings, routeSettingsRefusal } from './own-settings.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
@@ -17,6 +17,7 @@ import { briefsOf, nextBrief, type NextBrief } from './brief-history.ts';
 import { archivedRecord, findArchived, forgetArchived } from './exited.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { removeChildFiles } from './mcp-config.ts';
+import { serversRefusal } from './tool-source.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { childById, readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
@@ -203,8 +204,12 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const kind = existing?.kind ?? target.kind;
   // A --settings in the caller's args merges into the child's own settings file (issue #837).
   const lifted = kind ? callerSettings(kind, given.args, `${existing?.name ?? target.name ?? 'The session'} was not resumed:`) : { args: given.args, documents: [] };
-  const options: ResumeOptions = { ...given, args: lifted.args };
   if (!kind) throw new Error(`A session no child of this parent ran needs a kind, ${agentKinds().filter((name) => harnessFor(name)?.resume).join(' or ')}, to resume it.`);
+  // Every flag Bellwether owns in args goes somewhere or is refused here, before anything is written.
+  const lead = `${existing?.name ?? target.name ?? 'The session'} was not resumed:`;
+  const sorted = resumeOwnedArgs(kind, lifted.args ?? [], lead, (value) => serversRefusal(value, { host: existing?.host ?? target.host, cwd: existing?.cwd ?? target.cwd }));
+  const options: ResumeOptions = { ...given, args: sorted.args };
+  const allArgs = [...sorted.args, ...sorted.applied];
   const settled = givenSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, ownLine(parent), kind, lifted.documents, () => ownSettings(parent));
   if (settled) throw new Error(settled);
   // A harness with no resume flag fails here, before anything is written.
@@ -217,7 +222,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The route is decided before anything is written, so a refusal leaves the record as it was.
   // The route resolves on the machine the child resumes on, whose file describes the launcher that runs there.
   const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
-  const argsRefused = launch.route ? routedArgsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, launch.route.name, kind, options.args) : undefined;
+  const argsRefused = launch.route ? routedArgsRefusal(lead, launch.route.name, kind, allArgs) : undefined;
   if (argsRefused) throw new Error(argsRefused);
   // A route this resume brings is judged as a spawn's is. A child keeps the one it already runs on.
   if (launch.route && launch.route.name !== existing?.route?.name) {
@@ -225,10 +230,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     if (routed) throw new Error(routed);
   }
   // The args this resume adds follow the rule a spawn's do.
-  if (options.args?.length) {
-    const lead = `${existing?.name ?? target.name ?? 'The session'} was not resumed:`;
+  if (allArgs.length) {
     const before = existing ? planTokens(kind, existing.argPlan) : [];
-    const widened = givenArgsRefusal(lead, ownLine(parent), kind, before, [...before, ...options.args]);
+    const widened = givenArgsRefusal(lead, ownLine(parent), kind, before, [...before, ...allArgs]);
     if (widened) throw new Error(widened);
   }
 
@@ -267,13 +271,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The launch arguments: a child that resumes with its own record keeps the
   // plan it had and adds what this resume names, and a new child's plan is
   // what this resume was given (issue #884).
-  const argPlan = existing
-    ? options.args?.length
-      ? { ...(existing.argPlan ?? {}), spawn: [...(existing.argPlan?.spawn ?? []), ...spawnBase(kind, options.args)] }
-      : existing.argPlan
-    : spawnPlan(kind, options.args);
+  const argPlan = existing ? resumedPlan(kind, existing.argPlan, sorted.args) : spawnPlan(kind, sorted.args);
   if (argPlan && Object.keys(argPlan).length) child.argPlan = argPlan;
-  const launchArgsExtra = existing ? planTokens(kind, argPlan) : (options.args ?? []);
+  const launchArgsExtra = [...(existing ? planTokens(kind, argPlan) : sorted.args), ...sorted.applied];
   // The prompt gets a file of its own. A brief nothing shows the child read
   // goes ahead of it, so a child whose harness exited before reading its task
   // still gets it (issue #132).
@@ -429,7 +429,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     if (dialogs) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume' });
+      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume', addsDirs: addedDirs(planTokens(kind, child.argPlan)).length > 0 });
     }
     upsertChild(parent.id, child);
 

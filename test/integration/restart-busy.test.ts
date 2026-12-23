@@ -22,7 +22,7 @@ import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { Watcher } from '../../src/core/watcher.ts';
-import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { harnessStarts, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -224,6 +224,10 @@ test('a session whose own events start every turn restarts between two turns, be
     else if (rig.world.panes.get('w1:p1')?.agent_status === 'working') setStatus(rig, 'w1:p1', 'idle');
   }, 6_000);
 
+  // The new session says hello once its harness starts, which is what finishes the restart.
+  await until('the harness to start', () => (harnessStarts(rig.fake).length ? true : undefined), 20_000);
+  const back = await DaemonClient.connect({ harness: 'claude-code', session: 'busy-lead', cwd: bellwetherHome(), host: hostName(), depth: 0, paneId: 'w1:p1', accepts: ['message', 'tools'], herdrSocket: rig.fake.socketPath }, { socketPath: daemon.socketPath, home, spawn: false });
+  t.after(() => back.close());
   const record = await until('the restart to run', () => {
     const current = readParent(id);
     return current?.paneId && current.paneId !== 'w1:p1' && current.restartedAt ? current : undefined;

@@ -87,6 +87,7 @@ const piChannels: ChannelForm = {
  */
 const piArguments: HarnessArguments = {
   values: ['--provider', '--model', '-e', '--extension', '--session', '--thinking', '--tools', '--append-system-prompt', '--mode', '--cwd'],
+  resume: { '-e': 'apply', '--extension': 'apply' },
   owned: {
     '--provider': 'use provider',
     '--model': 'use model',

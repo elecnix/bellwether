@@ -30,7 +30,8 @@
 // detectModal before it hands an idle child's screen to this module, so a
 // draft never reaches the answer below. The spawn and the watcher's blocked
 // path answer only a screen whose own line matches a known dialog's `shows`.
-import type { HerdrClient, Subscription } from './herdr-client.ts';
+import path from 'node:path';
+import { HerdrApiError, type HerdrClient, type Subscription } from './herdr-client.ts';
 import type { ModalView } from './modal.ts';
 import { BLANK_SCREEN, type Screen } from './screen.ts';
 import type { DialogDecision } from './types.ts';
@@ -73,8 +74,8 @@ export interface KnownDialog {
   decides?: string;
   /** Whether the answer refuses what the child asked: a decision's `outcome`. Accepted by default. */
   outcome?: DialogDecision['outcome'];
-  /** Whether the dialog asks about a path, which the decision then keeps. */
-  names?: 'path';
+  /** Whether the dialog asks about a path, which the decision then keeps, or about a directory `--add-dir` names. */
+  names?: 'path' | 'directory';
 }
 
 // Claude Code marks the selected option with ❯, and Codex with ›. The marker
@@ -84,8 +85,8 @@ const MARKER = /^[❯›>]\s*/u;
 const NUMBERED = /^(?:(\d)|\d{2,})\.\s+(?=\S)/u;
 
 /**
- * Claude Code's startup questions, the folder-trust question and the
- * development-channel confirmation, and two questions it asks while it works,
+ * Claude Code's startup questions, the folder-trust question, the added-directory
+ * question and the development-channel confirmation, and two questions it asks while it works,
  * each answered No. The launch settings give the child the Bellwether home as
  * a working directory (src/core/claude-hooks.ts), so a read there never asks:
  * a read question is for a path beyond what the spawn gave, and Bellwether
@@ -104,7 +105,17 @@ const NUMBERED = /^(?:(\d)|\d{2,})\.\s+(?=\S)/u;
 export const CLAUDE_STARTUP: StartupDialogSet = {
   harness: 'Claude Code',
   dialogs: [
-    { id: 'trust', name: 'the folder-trust question', shows: /Is this a project you created or one you trust|Accessing workspace:/, accept: 'Yes, I trust this folder' },
+    // Claude Code 2.1.357 asks "Trust this folder?", or "Trust this repository?" in a worktree; earlier releases asked the other two.
+    { id: 'trust', name: 'the folder-trust question', shows: /Is this a project you created or one you trust|Accessing workspace:|^\s*Trust this (?:folder|repository)\?/m, accept: ['Yes, I trust this folder', 'Yes, I trust this repository'] },
+    {
+      id: 'add-dir',
+      name: 'the question about an added directory',
+      shows: /Adding a new directory:/,
+      accept: 'No, start without it',
+      decides: 'started without the directory, which Bellwether never adds',
+      outcome: 'declined',
+      names: 'directory',
+    },
     { id: 'channel', name: 'the development-channel question', shows: /WARNING: Loading development channels/, accept: 'I am using this for local development' },
     {
       id: 'outside-read',
@@ -131,6 +142,9 @@ export const CLAUDE_STARTUP: StartupDialogSet = {
 export function dialogName(id: StartupDialog, set: StartupDialogSet = CLAUDE_STARTUP): string {
   return set.dialogs.find((dialog) => dialog.id === id)?.name ?? id;
 }
+
+/** herdr's refusal of a key for a pane whose agent it does not know yet. */
+const NOT_YET_AN_AGENT = /is not an active named agent/;
 
 /** herdr's statuses for a child that is past its dialogs. */
 const READY = new Set(['idle', 'working', 'done']);
@@ -192,6 +206,22 @@ export function dialogPath(screen: string): string | undefined {
     .split('\n')
     .map(unframed)
     .find((line) => /^\/\S+$/.test(line));
+}
+
+/**
+ * The directory the added-directory question names: the lines between its title
+ * and its first sentence, joined, so a path the pane wrapped reads whole.
+ */
+export function dialogDirectory(screen: string): string | undefined {
+  const lines = screen.split('\n').map(unframed);
+  const title = lines.findLastIndex((line) => line.includes('Adding a new directory:'));
+  if (title < 0) return undefined;
+  let found = '';
+  for (const line of lines.slice(title + 1)) {
+    if (/^(This |An earlier |A link |Is this |Claude Code)/.test(line)) break;
+    found += line;
+  }
+  return path.isAbsolute(found) ? found : undefined;
 }
 
 /** The label among `accept` that the dialog lists as an option, or the first one. */
@@ -464,6 +494,8 @@ export interface StartupWatchOptions {
    * the record holds the decision before any event the answer causes.
    */
   onDecision?: (decision: DialogDecision) => void;
+  /** Whether the launch line adds directories, whose questions may follow the set's last dialog. */
+  addsDirs?: boolean;
 }
 
 /** How many reads in a row must show the same unknown question, or the same ambiguous block, before the start fails on it. */
@@ -517,6 +549,9 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
       let ambiguous: { marked: string; reads: number } | undefined;
       /** The decision whose keys are going out, until its Enter. */
       let pending: DialogDecision | undefined;
+      /** The screen a directory answer went out on, which gets no second key while it is still drawn. */
+      let answeredOn: string | undefined;
+      let clean = 0;
       while (Date.now() < deadline && !controller.signal.aborted) {
         // TODO(api): the screen is the only evidence of which startup question is
         // up, because herdr's blocked status does not name the dialog and Claude Code
@@ -534,7 +569,12 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
         const refused = detectRefused(screen, set);
         if (refused) throw new StartupDialogRefused(`${set.harness} in pane ${paneId} stopped on ${refused.name}, which Bellwether never answers: ${refused.why}`, refused.id);
         dialog = detectDialog(screen, set);
+        if (dialog && screen === answeredOn) {
+          await sleep(redrawMs);
+          continue;
+        }
         if (dialog) {
+          clean = 0;
           unknown = undefined;
           const known = set.dialogs.find((entry) => entry.id === dialog);
           // A block with the marker on two options is never answered on a
@@ -550,26 +590,37 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
             continue;
           }
           ambiguous = undefined;
+          const directory = known?.names === 'directory' ? dialogDirectory(screen) : undefined;
           const wanted = known ? chosenLabel(screen, known.accept, known.shows) : '';
           const key = known ? answerKey(read, wanted, known.shows) : undefined;
           if (key) {
-            // TODO(api): keys typed into the pane answer a question no API reaches. A
-            // documented way to pre-answer Claude Code's development-channel and
-            // folder-trust questions, or a managed-settings allowlist (`channelsEnabled`,
-            // `allowedChannelPlugins`) that removes the channel question, would retire them.
-            // The read and dangerous-rm questions reach a PermissionRequest hook, but its
-            // input names only the tool, not why Claude Code asks, so a hook cannot tell
-            // them from a question the operator owns: a reason field there would retire
-            // these keys too.
-            await client.sendKeys(paneId, [key]);
+            // herdr can answer agent.start before it takes keys for the agent. Only that
+            // refusal is tried again, and the next pass reads the screen first, so a
+            // key never goes out for a screen that is gone.
+            try {
+              // TODO(api): keys typed into the pane answer a question no API reaches. A
+              // documented way to pre-answer Claude Code's development-channel and
+              // folder-trust questions, or a managed-settings allowlist (`channelsEnabled`,
+              // `allowedChannelPlugins`) that removes the channel question, would retire them.
+              // The read and dangerous-rm questions reach a PermissionRequest hook, but its
+              // input names only the tool, not why Claude Code asks, so a hook cannot tell
+              // them from a question the operator owns: a reason field there would retire
+              // these keys too.
+              await client.sendKeys(paneId, [key]);
+            } catch (error) {
+              if (!(error instanceof HerdrApiError) || !NOT_YET_AN_AGENT.test(error.message)) throw error;
+              await sleep(redrawMs);
+              continue;
+            }
             if (known?.decides) {
               // Every key goes on the record, so the parent learns exactly what was typed.
-              const asked = known.names === 'path' ? dialogPath(screen) : undefined;
+              const asked = known.names === 'path' ? dialogPath(screen) : directory;
               pending ??= { dialog: known.id, name: known.name, question: dialogQuestion(screen) ?? known.name, answer: wanted, decided: known.decides, keys: [], at: '', by, outcome: known.outcome ?? 'accepted', ...(asked ? { path: asked } : {}) };
               pending.keys.push(key);
             }
             if (confirms(key)) {
               if (!answered.includes(dialog)) answered.push(dialog);
+              if (known?.names === 'directory') answeredOn = screen;
               // The answer is complete. The same question asked again is a decision of its own.
               if (pending) {
                 const decision = { ...pending, at: new Date().toISOString() };
@@ -585,7 +636,13 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
         // The set's last dialog, Claude Code's channel confirmation, comes
         // last, so once it is answered and gone the child is at its prompt. A
         // child that never shows it is ready when herdr's status says so.
-        if ((set.last !== undefined && answered.includes(set.last)) || READY.has(status)) return answered;
+        if ((set.last !== undefined && answered.includes(set.last)) || READY.has(status)) {
+          // A launch that adds directories may still draw their question, so the screen must stay clear for a few reads.
+          clean += 1;
+          if (!options.addsDirs || clean >= UNKNOWN_READS) return answered;
+          await sleep(redrawMs);
+          continue;
+        }
         // A question no entry names fails the start by name rather than wait
         // for a person: once it holds still for a few reads, it is a dialog
         // and not one being drawn.

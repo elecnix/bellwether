@@ -23,7 +23,8 @@ import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.t
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
-import { givenArgsRefusal, givenSettingsRefusal, spawnPlan } from './launch-args.ts';
+import { serversRefusal } from './tool-source.ts';
+import { addedDirs, givenArgsRefusal, givenSettingsRefusal, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
 import { ownSettings, routeSettingsRefusal } from './own-settings.ts';
 import { launchList } from './channel-config.ts';
@@ -533,6 +534,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
   const settled = givenSettingsRefusal(`${given.name} was not started:`, ownLine(parent), given.kind, lifted.documents, () => ownSettings(parent));
   if (settled) throw new Error(settled);
+  const refused = spawnArgsRefusal(given.kind, lifted.args, `${given.name} was not started:`, (config) => serversRefusal(config, { host: given.host, cwd: given.cwd ?? parent.cwd }));
+  if (refused) throw new Error(refused);
   const options: SpawnOptions = { ...given, args: lifted.args };
   const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);
   const harnessHooks = hooks.harness ?? {};
@@ -643,7 +646,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     if (entry.startup) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, tab.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs: entry.startup });
+      startup = await watchStartup(client, tab.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs: entry.startup, addsDirs: addedDirs(options.args ?? []).length > 0 });
     }
     // A harness that can stop on a fatal error is held the same way while the
     // start waits for its first status, so the parent hears no idle event

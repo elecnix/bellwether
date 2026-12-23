@@ -141,9 +141,16 @@ const claudeChannels: ChannelForm = {
  * too.
  */
 const claudeArguments: HarnessArguments = {
-  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--tools', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--tools', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '-r', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  resume: { '--mcp-config': 'servers' },
+  spawnRefused: {
+    '--resume': "to reopen a session, pass its id as agent_spawn's resume parameter",
+    '-r': "to reopen a session, pass its id as agent_spawn's resume parameter",
+    '--dangerously-load-development-channels': 'a spawn takes no channel parameter, so list the entry with `bellwether channels add claude <entry>`, or call agent_restart with add_channels once the child runs',
+  },
   owned: {
     '--resume': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '-r': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
     '--continue': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
     '--session-id': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
     '--mcp-config': "Bellwether writes the child's own server configuration there, and another server arrives through the route's harnessArgs",

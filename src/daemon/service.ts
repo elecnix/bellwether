@@ -159,6 +159,10 @@ export interface ServiceDeps {
   sessionWaitMs?: number;
   /** Wait for an adapter of a restarted session to say hello, which tells a restart the session's channel came back (issue #860). */
   sessionHello?: (parentId: string, signal: AbortSignal) => Promise<boolean>;
+  /** The deferred acts the daemon runs, shared by every service. */
+  liveActs?: Set<string>;
+  /** The same for a child's adapter, which a child's restart waits for. */
+  childHello?: (childId: string, signal: AbortSignal) => Promise<boolean>;
 }
 
 export type ServiceFactory = (parent: ParentHello, id: string, deps: ServiceDeps) => ParentService;
@@ -234,6 +238,8 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     ...(deps.notifySelf ? { notifySelf: deps.notifySelf } : {}),
     ...(deps.sessionWaitMs !== undefined ? { sessionWaitMs: deps.sessionWaitMs } : {}),
     ...(deps.sessionHello ? { sessionHello: deps.sessionHello } : {}),
+    ...(deps.childHello ? { childHello: deps.childHello } : {}),
+    ...(deps.liveActs ? { liveActs: deps.liveActs } : {}),
     reset: (childId) => watcher.reset(childId),
     hold: (held) => {
       if (holding === held) return;

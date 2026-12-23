@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { LOCAL_HOST } from './machine.ts';
 
 /** The per-child server's name, which the child's channel flag loads as `server:bellwether`. */
 export const CHILD_SERVER_NAME = 'bellwether';
@@ -166,4 +167,32 @@ export function describeClaudeTools(ambient: readonly AmbientServer[]): { level:
   const child = `a spawned child gets them from its own server (--mcp-config), which carries its child id${kept ? `, with ${kept}, so it has one set` : ', and nothing else offers them'}`;
   if (ambient.length > 1) return { level: 'warn', text: `tools claude-code: a session started by hand gets two sets of Bellwether tools, from ${ambient.map(where).join(' and ')}; remove all but one. ${child.charAt(0).toUpperCase()}${child.slice(1)}` };
   return { level: 'ok', text: `tools claude-code: a session started by hand gets them from ${ambient.length ? where(ambient[0] as AmbientServer) : 'no Bellwether server'}; ${child}` };
+}
+
+/**
+ * Why a caller's MCP config cannot go beside Bellwether's own, or undefined
+ * when it can. Claude Code loads every --mcp-config and lets the last one win
+ * a server name, so a config that declares Bellwether's server replaces it, and
+ * the child loses its reports and messages. A config Bellwether cannot check is
+ * refused too. `value` is a file path or inline JSON, the two forms the flag
+ * takes, and a path is read as the child would, from `cwd`.
+ */
+export function serversRefusal(value: string, where: { host?: string | undefined; cwd?: string | undefined }): string | undefined {
+  let text = value;
+  if (!value.trimStart().startsWith('{')) {
+    if ((where.host ?? LOCAL_HOST) !== LOCAL_HOST) return `names the file ${value} on machine ${where.host}, which Bellwether cannot read from here to check its server names. Pass the config as inline JSON instead`;
+    try {
+      text = fs.readFileSync(path.resolve(where.cwd ?? '.', value), 'utf8');
+    } catch {
+      return `names a file Bellwether cannot read: it cannot read ${value}, so it cannot check the server names`;
+    }
+  }
+  let servers: [string, unknown][];
+  try {
+    servers = Object.entries(record(record(JSON.parse(text))['mcpServers']));
+  } catch {
+    return 'holds no JSON Bellwether can read, so it cannot check the server names';
+  }
+  const taken = servers.find(([name, server]) => runsBellwether(name, server));
+  return taken ? `declares the server "${taken[0]}", which would replace Bellwether's own or give the child a second set of its tools` : undefined;
 }

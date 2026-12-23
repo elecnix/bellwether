@@ -215,7 +215,7 @@ test("a routed spawn and resume refuse a model in the harness's own arguments, w
   const record = child(r, 'kept');
   assert.ok(record?.paneId);
   r.world.panes.delete(record.paneId);
-  await assert.rejects(r.tool('agent_spawn', { resume: 'kept', prompt: 'Carry on.', args: ['--model', 'example-fast'] }), /kept was not resumed: on route example-router the tier picks the model/);
+  await assert.rejects(r.tool('agent_spawn', { resume: 'kept', prompt: 'Carry on.', args: ['--model', 'example-fast'] }), /kept was not resumed: .*own on a resume: use model\./);
   assert.equal(child(r, 'kept')?.paneId, record.paneId, 'the refused resume left the record as it was');
   await assert.rejects(
     r.tool('agent_spawn', { kind: 'claude', name: 'addressed', cwd: r.work, via: 'example-router', args: ['--base-url=https://elsewhere.example.invalid'] }),

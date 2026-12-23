@@ -140,6 +140,20 @@ function flagValues(tokens: readonly string[], flag: string, split: boolean): st
   return found;
 }
 
+/** Every directory a line's `--add-dir` names, which takes one or several, in either form. */
+export function addedDirs(tokens: readonly string[]): string[] {
+  const found: string[] = [];
+  let taking = false;
+  for (const token of tokens) {
+    if (token === '--') break;
+    if (token.startsWith('-')) {
+      taking = token === '--add-dir';
+      if (token.startsWith('--add-dir=')) found.push(token.slice('--add-dir='.length));
+    } else if (taking) found.push(token);
+  }
+  return found.filter(Boolean);
+}
+
 /** Whether a line carries a flag, in either form, with or without a value. */
 export function carriesFlag(tokens: readonly string[], flag: string): boolean {
   return tokens.some((token) => token === flag || token.startsWith(`${flag}=`));
@@ -554,6 +568,117 @@ export function spawnBase(kind: string, args: readonly string[] | undefined): st
   if (!spec) return [...args];
   const owned = new Set(Object.keys(spec.owned));
   return withoutFlags(args, owned, spec.values);
+}
+
+/**
+ * The values of the flag at `index`, and where its arguments end. A flag that
+ * takes a list, as --mcp-config does, takes every value up to the next flag.
+ */
+function givenValues(args: readonly string[], index: number, list: boolean): { values: string[]; end: number } {
+  const token = args[index] as string;
+  const eq = token.startsWith('--') ? token.indexOf('=') : -1;
+  const values = eq > 0 ? [token.slice(eq + 1)] : [];
+  let end = index;
+  while (eq < 0 && end + 1 < args.length && !(args[end + 1] as string).startsWith('-') && (list || values.length === 0)) values.push(args[(end += 1)] as string);
+  return { values, end };
+}
+
+/** Why a config among a flag's values cannot go on the line, as a sentence, or undefined. */
+function configRefusal(name: string, values: readonly string[], lead: string, replaces: (config: string) => string | undefined): string | undefined {
+  for (const value of values) {
+    const why = replaces(value);
+    if (why) return `${lead} ${name} ${why}. A route's harnessArgs is where another server goes.`;
+  }
+  return undefined;
+}
+
+/** Why a spawn refuses one of its arguments, or undefined when it passes them all. */
+export function spawnArgsRefusal(kind: string, args: readonly string[] | undefined, lead: string, replaces: (config: string) => string | undefined): string | undefined {
+  const spec = specOf(kind);
+  const list = args ?? [];
+  for (let index = 0; index < list.length; index += 1) {
+    const token = list[index] as string;
+    if (token === '--') break;
+    const name = flagName(token);
+    if (name === undefined) continue;
+    const instead = spec?.spawnRefused?.[name];
+    if (instead !== undefined) return `${lead} ${name} is not a flag a spawn passes: ${instead}.`;
+    if (spec?.resume?.[name] !== 'servers') continue;
+    const why = configRefusal(name, givenValues(list, index, true).values, lead, replaces);
+    if (why) return why;
+  }
+  return undefined;
+}
+
+/** A resume's `args`, sorted by what Bellwether can do with each. */
+export interface ResumeArgs {
+  /** The caller's own flags, which the plan keeps. */
+  args: string[];
+  /** Bellwether's flags that go on this launch as given. A later restart or resume does not keep them, as after a spawn. */
+  applied: string[];
+}
+
+/**
+ * Sort a resume's arguments so that none is dropped in silence: a flag
+ * Bellwether owns goes on the line or is refused by name.
+ * `replaces` says why an MCP config would take the place of Bellwether's server,
+ * or could, and is undefined when it cannot.
+ */
+export function resumeOwnedArgs(kind: string, args: readonly string[], lead: string, replaces: (config: string) => string | undefined): ResumeArgs {
+  const spec = specOf(kind);
+  const out: ResumeArgs = { args: [], applied: [] };
+  if (!spec) return { ...out, args: [...args] };
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index] as string;
+    if (token === '--') {
+      out.args.push(...args.slice(index));
+      break;
+    }
+    const name = flagName(token);
+    const instead = name === undefined ? undefined : spec.owned[name];
+    if (name === undefined || instead === undefined) {
+      out.args.push(token);
+      if (name !== undefined && !token.includes('=') && spec.values.includes(name) && index + 1 < args.length) out.args.push(args[(index += 1)] as string);
+      continue;
+    }
+    const way = spec.resume?.[name];
+    if (!way) {
+      const then = instead.startsWith('use add_channels') ? `once it runs, call agent_restart and ${instead}` : instead;
+      throw new ArgRefused(`${lead} ${name} is Bellwether's own on a resume: ${then}.`);
+    }
+    const { values, end } = givenValues(args, index, way === 'servers');
+    const tokens = args.slice(index, end + 1);
+    index = end;
+    if (!values.length || !values[0]) throw new ArgRefused(`${lead} ${name} takes a value, and args names none after it.`);
+    if (way === 'servers') {
+      const why = configRefusal(name, values, lead, replaces);
+      if (why) throw new ArgRefused(why);
+    }
+    out.applied.push(...tokens);
+  }
+  return out;
+}
+
+/**
+ * The plan of a child that resumes with more arguments. A flag that an earlier
+ * restart removed comes back, and one that a restart added goes after that
+ * restart's value, so the plan never filters out what this resume names.
+ */
+export function resumedPlan(kind: string, previous: ArgPlan | undefined, args: readonly string[]): ArgPlan | undefined {
+  const given = spawnBase(kind, args);
+  if (!given.length) return previous;
+  const values = specOf(kind)?.values ?? [];
+  const names = new Set(given.map(flagName).filter((name): name is string => name !== undefined));
+  const added = previous?.added ?? [];
+  const inAdded = new Set(added.map(flagName).filter((name): name is string => name !== undefined && names.has(name)));
+  const back = new Set((previous?.removed ?? []).filter((name) => names.has(name)));
+  const after = inAdded.size ? withoutFlags(given, new Set([...names].filter((name) => !inAdded.has(name))), values) : [];
+  const spawn = [...withoutFlags(previous?.spawn ?? [], back, values), ...withoutFlags(given, inAdded, values)];
+  const removed = (previous?.removed ?? []).filter((name) => !back.has(name));
+  const plan: ArgPlan = { ...(previous ?? {}), spawn, ...(added.length || after.length ? { added: [...added, ...after] } : {}) };
+  if (removed.length) plan.removed = removed;
+  else delete plan.removed;
+  return plan;
 }
 
 /** The plan a spawn or a resume writes when its caller gave arguments. */

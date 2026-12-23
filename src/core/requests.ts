@@ -119,7 +119,7 @@ export type RequestPhase = 'requested' | 'approving' | 'waiting' | 'acted' | 'an
 export type RequestKind = 'restart' | 'teleport' | 'crossing' | 'retire' | 'depth' | 'compact';
 
 /** What can happen to a request. Only a teleport a parent asked for can be cancelled (issue #398). */
-export type RequestEvent = 'request' | 'ask' | 'approve' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail' | 'cancel';
+export type RequestEvent = 'request' | 'ask' | 'approve' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail' | 'cancel' | 'unconnected';
 
 /** The phases a request is in flight in, each of which carries a bound. */
 export const IN_FLIGHT: readonly RequestPhase[] = ['requested', 'approving', 'waiting', 'acted', 'in-doubt'];
@@ -131,6 +131,7 @@ export const IN_FLIGHT: readonly RequestPhase[] = ['requested', 'approving', 'wa
  */
 export const TRANSITIONS: Record<RequestPhase | 'none', Partial<Record<RequestEvent, RequestPhase | 'none'>>> = {
   none: {
+    unconnected: 'stalled',
     request: 'waiting',
     // A self-restart that widens waits on the operator's card first (issue #884).
     ask: 'approving',
@@ -176,6 +177,7 @@ export const TRANSITIONS: Record<RequestPhase | 'none', Partial<Record<RequestEv
     cancel: 'none',
   },
   acted: {
+    unconnected: 'stalled',
     status: 'acted',
     answer: 'answered',
     // The daemon stopped between the take and the crossing's mark: the next service waits on it again.
@@ -184,9 +186,9 @@ export const TRANSITIONS: Record<RequestPhase | 'none', Partial<Record<RequestEv
     stall: 'stalled',
     fail: 'failed',
   },
-  answered: { request: 'waiting', answer: 'answered' },
-  stalled: { request: 'waiting', answer: 'answered' },
-  failed: { request: 'waiting', answer: 'answered' },
+  answered: { unconnected: 'stalled', request: 'waiting', answer: 'answered' },
+  stalled: { unconnected: 'stalled', request: 'waiting', answer: 'answered' },
+  failed: { unconnected: 'stalled', request: 'waiting', answer: 'answered' },
   // The far daemon hands its kept answer over; incarnation.ts settles the doubt.
   'in-doubt': { answer: 'answered', fail: 'failed', stall: 'stalled' },
 };
@@ -385,6 +387,36 @@ export function restartStalled(holder: RestartHolder, reason: string, at = new D
     delete entry.restartCard;
     delete entry.restartNudge;
   });
+}
+
+/**
+ * The harness started and its session never said hello, as when it stops on a
+ * question nobody answers. The restart is not done, so restartedAt stays unwritten.
+ */
+export function restartUnconnected(holder: RestartHolder, reason: string, at = new Date().toISOString()): boolean {
+  return move(restartPhase(holder), 'unconnected', () => {
+    const entry = writable(holder);
+    entry.restartStalled = { at, reason, unconnected: true };
+    delete entry.restartRequestedAt;
+    delete entry.restartWait;
+    delete entry.restartRoute;
+    delete entry.restartCard;
+    delete entry.restartNudge;
+  });
+}
+
+/** The session of an unconnected restart said hello after all: the restart is done now. */
+export function restartConnected(holder: RestartHolder, at = new Date().toISOString()): boolean {
+  if (!holder.restartStalled?.unconnected) return false;
+  delete writable(holder).restartStalled;
+  writable(holder).restartedAt = at;
+  return true;
+}
+
+/** The parent has its one event about an unconnected restart. */
+export function restartUnconnectedTold(holder: RestartHolder): void {
+  const stall = holder.restartStalled;
+  if (stall?.unconnected) writable(holder).restartStalled = { ...stall, told: true };
 }
 
 /** The act closed the pane and failed to start the session: incarnation.ts records the failure, and the request ends. */

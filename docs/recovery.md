@@ -130,6 +130,8 @@ When the 5 minutes run out, the daemon reads the pane from herdr once, because h
 
 The record also lists the children that were working and the messages delivered to the session during the wait. `restart.log` records `outcome: timeout` with the same cause, and the held events go to the session. The next `agent_restart` call starts a new wait.
 
+A restart counts as done only once the new session's adapter says hello, and the record gets `restartedAt` then. After 30 seconds without one, the reply and `bellwether doctor` report it with what the pane shows, and the parent receives one `blocked` event. A late hello still completes the restart. For a child on another machine, the start of its harness there still counts.
+
 Every request ends by its deadline, whatever it waits for (issue #220). An act refused after the turn ended, such as a pane that now runs another session, records `restartStalled` with the refusal, and `restart.log` records `outcome: refused`. A daemon that finds a request with no pane on its record gives up on it at once.
 
 An older daemon could leave a request with no wait on its record. The next call replaces that request. `bellwether doctor` prints a `warn` line for each restart that gave up, with its pane and request time, until the session restarts. Each request still in flight gets a `request:` line with its deadline and the code that ends it, and a `fail` line once it passes that deadline. A request that nothing waits on also has a deadline: its own time plus the five-minute wait. Doctor reports a request as `info` when its parent's session has ended, and the next prune gives it up, so a release gate no longer stops on it (issue #338). The daemon logs a line when it gives the request up.
@@ -188,6 +190,11 @@ A headless `claude -p` run is the usual cause: one that starts with a `PATH` lac
 After the start, the restart waits for the session's Bellwether adapter to say hello. Without a hello, it reads the session's transcript, where Claude Code lists each server it failed. When a session that restarted itself lost Bellwether's server to a cached failure, Bellwether starts it once more after that window. Any other cause, or a second miss, goes on the session's record as `channelMissing`, and the reply gives the server and Claude Code's error.
 
 `bellwether doctor` prints a `fail  channel:` line for each session left that way, with the time Claude Code tries the server again. `bellwether restart` then restores its channel and its kept events.
+
+A resume with `agent_spawn` takes `args` too, and reports every flag it cannot use. `--mcp-config` goes beside Bellwether's own for that one launch. A spawn and a resume both refuse a config with a server that would replace Bellwether's own, and one that they cannot read or parse. A file on another machine counts as unreadable, so pass inline JSON there.
+
+The resume also refuses the session, model and channel flags by name, before it writes anything, along with any `args` for a child that still runs. A spawn and both kinds of restart refuse `--resume` and `--dangerously-load-development-channels` in the same way. The restarts refuse `--model` too, which a spawn accepts.
+
 
 ## Compacting a session
 

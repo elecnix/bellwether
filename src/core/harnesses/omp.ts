@@ -83,6 +83,7 @@ export async function requireOmpIntegration(herdr: HerdrRequester | undefined, n
 
 const ompArguments: HarnessArguments = {
   values: ['--model', '-e', '--extension', '--session', '--provider'],
+  resume: { '-e': 'apply', '--extension': 'apply' },
   owned: {
     '--model': 'use model',
     '-e': 'use add_channels and remove_channels',

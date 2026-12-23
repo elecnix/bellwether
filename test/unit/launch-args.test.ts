@@ -4,7 +4,7 @@
 // arguments and the sentence or the line it yields.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { argWords, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, parentAllows, planTokens, spawnPlan, wideningBetween } from '../../src/core/launch-args.ts';
+import { addedDirs, argWords, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, parentAllows, planTokens, spawnPlan, wideningBetween } from '../../src/core/launch-args.ts';
 import { claude } from '../../src/core/harnesses/claude.ts';
 import type { ArgPlan } from '../../src/core/types.ts';
 
@@ -150,4 +150,8 @@ test('checkArgChange refuses an empty entry and a non-list before any record is 
   assert.throws(() => checkArgChange('--verbose', undefined), /add_args takes a list of arguments/);
   assert.throws(() => checkArgChange([' '], undefined), /add_args names an empty argument/);
   assert.equal(argWords({ added: ['--permission-mode', 'plan'], removed: ['--verbose'], widenings: [] }), ' The launch arguments changed: added --permission-mode plan and removed --verbose.');
+});
+
+test('the directories --add-dir names are read in every form', () => {
+  assert.deepEqual(addedDirs(['--add-dir', '/a', '/b', '--verbose', 'x', '--add-dir=/c']), ['/a', '/b', '/c']);
 });

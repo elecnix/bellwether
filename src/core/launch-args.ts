@@ -23,9 +23,10 @@
 // change, with who asked and what it added and removed, and nothing else
 // about permissions.
 import { argValue } from './args.ts';
-import type { SettingsDocument } from './claude-hooks.ts';
+import { readSettingsDocument, type SettingsDocument } from './claude-hooks.ts';
 import { requireHarness } from './harnesses/index.ts';
 import type { HarnessArguments } from './harnesses/types.ts';
+import { serversRefusal } from './tool-source.ts';
 import type { OwnSettings } from './own-settings.ts';
 import { guardedKeys, settingAt, widenedKeys } from './settings-widening.ts';
 import type { ArgChange, ArgPlan } from './types.ts';
@@ -172,6 +173,15 @@ export function planTokens(kind: string, plan: ArgPlan | undefined): string[] {
   return [...withoutFlags(spawn, dropped, values), ...added];
 }
 
+/** A --settings value as inline JSON, or the refusal that says why it cannot be read. */
+function inlineSettings(value: string): string {
+  try {
+    return JSON.stringify(readSettingsDocument(value, 'add_args'));
+  } catch (error) {
+    throw new ArgRefused(`${(error as Error).message.replace(/^route /, '').replace(/\.$/, '')}. Pass a readable JSON object, or drop it from add_args.`);
+  }
+}
+
 /** One argument as a person reads it: a flag with its value as `--flag value`. */
 function tokensText(tokens: readonly string[]): string {
   return tokens.join(' ');
@@ -189,7 +199,7 @@ export interface NormalizedArgs {
  * flag without its value, a value where a removal names a flag, a value a
  * widening flag does not know, or a flag both added and removed.
  */
-export function readArgChange(kind: string, change: ArgChange): NormalizedArgs {
+export function readArgChange(kind: string, change: ArgChange, where: { host?: string | undefined; cwd?: string | undefined } = {}): NormalizedArgs {
   const harness = requireHarness(kind);
   const spec = specOf(kind);
   if (!spec) throw new ArgRefused(noArgsRefusal(kind));
@@ -222,6 +232,15 @@ export function readArgChange(kind: string, change: ArgChange): NormalizedArgs {
       }
     }
     if (owned(flag)) refuseOwned(flag, 'add');
+    // A settings document is read here, where the caller named it, and the
+    // plan keeps it as inline JSON, so every later launch, on this machine or
+    // another, merges the same document into the child's own settings file.
+    if (flag === '--settings' && value !== undefined && harness.launchSettings === true) value = inlineSettings(value);
+    // A config of MCP servers goes beside Bellwether's own, unless a server in it would take that one's place.
+    if (value !== undefined && spec.resume?.[flag] === 'servers') {
+      const why = serversRefusal(value, where);
+      if (why) throw new ArgRefused(`${flag} ${why}. Pass a config Bellwether can read whose servers have names of their own, or drop it.`);
+    }
     const ordered = spec.widening.ordered.find((one) => one.flag === flag);
     if (value !== undefined && ordered && !ordered.levels.some((level) => level.value === value)) {
       throw new ArgRefused(`${value} is not a value ${flag} takes that Bellwether knows: it reads ${ordered.levels.map((level) => level.value).join(', ')}.`);
@@ -479,7 +498,7 @@ export interface ArgDecision {
  * owns, or a flag the line does not carry to remove. Whatever the flags allow
  * the session, the change runs.
  */
-export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan; argv?: readonly string[] }, change: ArgChange | undefined, who: ArgWho, at: string): ArgDecision {
+export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan; argv?: readonly string[]; host?: string; cwd?: string }, change: ArgChange | undefined, who: ArgWho, at: string): ArgDecision {
   const kind = subject.kind;
   const plan = subject.plan ?? {};
   const spec = specOf(kind);
@@ -487,7 +506,7 @@ export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan
   if (!change || (!change.add?.length && !change.remove?.length)) {
     return { plan, extra: current, added: [], removed: [] };
   }
-  const read = readArgChange(kind, change);
+  const read = readArgChange(kind, change, { host: subject.host, cwd: subject.cwd });
   const values = spec?.values ?? [];
   const onTheLine = (flag: string): boolean => carriesFlag(current, flag) || (subject.argv !== undefined && carriesFlag(subject.argv, flag));
   const missing = read.remove.filter((flag) => !onTheLine(flag));
@@ -561,7 +580,7 @@ function givenValues(args: readonly string[], index: number, list: boolean): { v
 function configRefusal(name: string, values: readonly string[], lead: string, replaces: (config: string) => string | undefined): string | undefined {
   for (const value of values) {
     const why = replaces(value);
-    if (why) return `${lead} ${name} ${why}. A route's harnessArgs is where another server goes.`;
+    if (why) return `${lead} ${name} ${why}. Pass a config Bellwether can read whose servers have names of their own, or drop it.`;
   }
   return undefined;
 }
@@ -610,6 +629,15 @@ export function resumeOwnedArgs(kind: string, args: readonly string[], lead: str
     }
     const name = flagName(token);
     const instead = name === undefined ? undefined : spec.owned[name];
+    // A config of MCP servers goes beside Bellwether's own, unless a server in it would take that one's place.
+    if (name !== undefined && instead === undefined && spec.resume?.[name] === 'servers') {
+      const { values, end } = givenValues(args, index, true);
+      const why = configRefusal(name, values, lead, replaces);
+      if (why) throw new ArgRefused(why);
+      out.args.push(...args.slice(index, end + 1));
+      index = end;
+      continue;
+    }
     if (name === undefined || instead === undefined) {
       out.args.push(token);
       if (name !== undefined && !token.includes('=') && spec.values.includes(name) && index + 1 < args.length) out.args.push(args[(index += 1)] as string);

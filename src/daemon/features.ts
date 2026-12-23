@@ -615,13 +615,6 @@ const BASE: readonly Feature[] = [
     'watch-init.machines': "A daemon watch's `init`, and then a `machines` frame, list the other machines where the daemon holds child records.",
     'watch-preset.owner': 'A preset with `owner: "daemon"` gives its watch to the daemon, which starts it at each of its own starts and keeps it across a hand-over.',
   }, [PR_INBOX_SPAWNER]),
-  // A retirement ends the session that posted a card, so the person's answer
-  // would reach nobody. An older daemon ignores the argument, so
-  // the client refuses the call by name rather than retire and orphan silently.
-  ...brought('argument', 6, '0.1.28', {
-    'request_retirement.orphan_cards': 'A child retires while it still waits on a card it posted, and the reply gives each card it orphans.',
-    'agent_stop.orphan_cards': 'A parent closes a child that still waits on a card it posted, and the reply gives each card it orphans.',
-  }, [640]),
   // An adoption takes a pane from a parent session that no longer runs, and
   // the far machine names what it took. A daemon that predates the field
   // answers the adoption without it, and the reply then says nothing about a

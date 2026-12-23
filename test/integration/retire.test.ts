@@ -3,6 +3,7 @@
 // fake in test/fixtures/fake-git.ts, and the home is a scratch directory.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -1141,70 +1142,64 @@ test('a child on another machine that still runs is not adopted here, and the re
   await assert.rejects(requested(w, { children: 'adopted' }), /holds gc-a \(child gc-a\) on another machine, and an adoption moves records only between parents on one machine/);
 });
 
-// The person's answer to a card reaches the session that posted it, and a
-// retirement ends that session. The gate asks the inbox for the cards the
-// session still waits on, refuses while one is open, and takes the caller's
-// word, `orphan_cards`, to leave them.
-const OPEN_CARD = { cards: [{ id: '43f2ad814508348c', state: 'open', title: 'Ship the release?' }] };
+// A retirement never asks the person's inbox. Closing the cards of a session
+// that retired is the inbox's own business: Bellwether doesn't reach for an
+// inbox when it ends a session, even with one configured that holds a card the
+// session still waits on.
+async function openCardInbox(t: test.TestContext): Promise<{ asked: string[] }> {
+  const asked: string[] = [];
+  const server = http.createServer((request, response) => {
+    asked.push(request.url ?? '');
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ results: [{ card: { id: '43f2ad814508348c', title: 'Ship the release?' }, state: 'open' }] }));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as { port: number };
+  const before = { url: process.env['YOUR_ATTENTION_URL'], token: process.env['YOUR_ATTENTION_TOKEN'] };
+  process.env['YOUR_ATTENTION_URL'] = `http://127.0.0.1:${port}`;
+  process.env['YOUR_ATTENTION_TOKEN'] = 'secret';
+  t.after(async () => {
+    for (const [name, value] of [['YOUR_ATTENTION_URL', before.url], ['YOUR_ATTENTION_TOKEN', before.token]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await new Promise((done) => server.close(done));
+  });
+  return { asked };
+}
 
-test('request_retirement is refused while the session has an open card, and names it', async (t) => {
+test('request_retirement goes ahead while an inbox holds an open card, and never asks the inbox', async (t) => {
   const w = await world(t);
+  const inbox = await openCardInbox(t);
   w.git.merged.add(`${REPO}:feat/x`);
   const watcher = w.watcher();
   watcher.start();
   await w.herdr.waitFor('events.subscribe');
-  const asked: string[] = [];
-  const ctx: ToolContext = {
-    ...w.ctx(watcher),
-    openCards: async (agent) => {
-      asked.push(agent);
-      return OPEN_CARD;
-    },
-  };
-  await assert.rejects(runBellwetherTool(ctx, RETIRE_TOOL, {}, caller), /feat-x still has 1 open card it posted: 43f2ad814508348c \(open "Ship the release\?"\)\. Closing it now leaves the person's answer with no session to reach/);
-  assert.equal(w.child().retireRequestedAt, undefined, 'nothing was written');
-  assert.deepEqual(asked, ['claude:session-of-c-retire'], 'the gate asks for the cards of the session the record names');
-
-  // The caller's word leaves the card, and the reply says so.
-  const text = await runBellwetherTool(ctx, RETIRE_TOOL, { orphan_cards: true }, caller);
+  const text = await runBellwetherTool(w.ctx(watcher), RETIRE_TOOL, {}, caller);
   assert.match(text, /Retirement requested for feat-x: \/work\/x\/feat-x on branch feat\/x\./);
-  assert.match(text, /feat-x leaves 1 open card behind, which the person should close: 43f2ad814508348c/);
+  assert.doesNotMatch(text, /card/);
   assert.ok(w.child().retireRequestedAt);
+  assert.deepEqual(inbox.asked, [], 'nothing reached for the inbox');
 });
 
-test('agent_stop is refused while the child has an open card, and closes it with orphan_cards', async (t) => {
+test('agent_stop closes a child while an inbox holds an open card, and never asks the inbox', async (t) => {
   const w = await world(t);
+  const inbox = await openCardInbox(t);
   w.git.merged.add(`${REPO}:feat/x`);
   const watcher = w.watcher();
   watcher.start();
   await w.herdr.waitFor('events.subscribe');
-  const ctx: ToolContext = { ...w.ctx(watcher), openCards: async () => OPEN_CARD };
-  await assert.rejects(runBellwetherTool(ctx, 'agent_stop', { child: 'feat-x' }), /feat-x still has 1 open card it posted: 43f2ad814508348c/);
-  assert.equal(w.child().exitedAt, undefined, 'the child was not closed');
-  assert.equal(w.panes.has(PANE), true, 'its pane still runs');
-
   const closing = new HerdrClient({ socketPath: w.herdr.socketPath });
   const close = closing.tabClose.bind(closing);
   closing.tabClose = async (tabId) => {
     await close(tabId);
     w.panes.delete(PANE);
   };
-  const text = await runBellwetherTool({ ...ctx, client: closing, clientFor: async () => closing }, 'agent_stop', { child: 'feat-x', orphan_cards: true });
+  const text = await runBellwetherTool({ ...w.ctx(watcher), client: closing, clientFor: async () => closing }, 'agent_stop', { child: 'feat-x' });
   assert.match(text, /^Closed feat-x\./);
-  assert.match(text, /feat-x leaves 1 open card behind, which the person should close: 43f2ad814508348c/);
+  assert.doesNotMatch(text, /card/);
   assert.ok(w.child().exitedAt);
-});
-
-test('an inbox that cannot be asked does not block a retirement, and the reply says the cards were not checked', async (t) => {
-  const w = await world(t);
-  w.git.merged.add(`${REPO}:feat/x`);
-  const watcher = w.watcher();
-  watcher.start();
-  await w.herdr.waitFor('events.subscribe');
-  const ctx: ToolContext = { ...w.ctx(watcher), openCards: async () => ({ unknown: 'the inbox at http://inbox answered 500' }) };
-  const text = await runBellwetherTool(ctx, RETIRE_TOOL, {}, caller);
-  assert.match(text, /Retirement requested for feat-x/);
-  assert.match(text, /feat-x's cards were not checked: the inbox at http:\/\/inbox answered 500\./);
+  assert.deepEqual(inbox.asked, [], 'nothing reached for the inbox');
 });
 
 // A session that owns running workflows names what becomes of them when it

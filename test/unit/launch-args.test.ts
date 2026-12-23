@@ -3,6 +3,9 @@
 // are pure functions of a record and a change, so each case is a table of
 // arguments and the sentence or the line it yields.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { addedDirs, argWords, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, planTokens, spawnPlan } from '../../src/core/launch-args.ts';
 import { claude } from '../../src/core/harnesses/claude.ts';
@@ -60,8 +63,6 @@ test('a flag Bellwether owns is refused, naming the parameter to use instead', (
   for (const [add, says] of [
     [['--model', 'example-model'], /use model/],
     [['--resume', 'abc'], /agent_spawn with resume/],
-    [['--settings=/tmp/s.json'], /harnessArgs/],
-    [['--mcp-config', '/tmp/m.json'], /harnessArgs/],
     [['--channels=server:x'], /add_channels and remove_channels/],
     [['--dangerously-load-development-channels=server:x'], /add_channels and remove_channels/],
   ] as const) {
@@ -71,6 +72,22 @@ test('a flag Bellwether owns is refused, naming the parameter to use instead', (
   // pi's flags are refused by its own entry.
   assert.throws(() => decideArgs({ kind: 'pi', name: 'worker' }, { add: ['--provider', 'example-provider'] }, SELF, at), /use provider/);
   assert.throws(() => decideArgs({ kind: 'pi', name: 'worker' }, { remove: ['-e'] }, { kind: 'self', who: 'itself' }, at), /add_channels and remove_channels/);
+});
+
+test("a --settings goes on the plan as inline JSON, and a --mcp-config passes beside Bellwether's own", (t) => {
+  const at = '2026-12-23T00:00:00.000Z';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launch-args-settings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, JSON.stringify({ theme: 'example' }));
+  const servers = path.join(dir, 'mcp.json');
+  fs.writeFileSync(servers, JSON.stringify({ mcpServers: { example: { command: 'true' } } }));
+  const read = decideArgs({ kind: 'claude', name: 'worker' }, { add: ['--settings', file, '--mcp-config', servers] }, SELF, at);
+  assert.deepEqual(read.extra, ['--settings', '{"theme":"example"}', '--mcp-config', servers], 'the document is read where the caller named it');
+  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { add: [`--settings=${path.join(dir, 'missing.json')}`] }, SELF, at), /cannot be read.*Pass a readable JSON object, or drop it from add_args\./);
+  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { add: ['--settings', '{"theme":'] }, SELF, at), /^ArgRefused: add_args's --settings is inline JSON that is not JSON/);
+  // A server in the config that would take the place of Bellwether's own is refused by name.
+  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { add: ['--mcp-config', JSON.stringify({ mcpServers: { bellwether: { command: 'bellwether' } } })] }, SELF, at), /--mcp-config declares the server "bellwether", which would replace Bellwether's own.*names of their own/);
 });
 
 test('a value flag without its value, a value in a removal, and a flag in both lists are refused', () => {

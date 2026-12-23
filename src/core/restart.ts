@@ -68,7 +68,8 @@ import { freedEntry, freedNotice, peerLaunchNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
-import { addedDirs, ArgRefused, argWords, decideArgs, planTokens, type ArgDecision, type ArgWho } from './launch-args.ts';
+import { callerSettings, withCallerSettings } from './caller-settings.ts';
+import { addedDirs, ArgRefused, argWords, decideArgs, planTokens, spawnArgsRefusal, type ArgDecision, type ArgWho } from './launch-args.ts';
 import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
@@ -823,7 +824,7 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     decisions: (decisions) => recordDecisions(parentId, child.id, decisions),
     // The same start files a spawn and a resume give it: a Claude Code
     // child's own MCP configuration, and the extension a pi child loads.
-    startFiles: (entry, model) => childStartFiles(parent, entry, undefined, undefined, hooks.piExtension, model, routeSettings(launch.config, launch.route, entry.kind)),
+    startFiles: (entry, model, documents) => childStartFiles(parent, entry, undefined, undefined, hooks.piExtension, model, withCallerSettings(routeSettings(launch.config, launch.route, entry.kind), documents)),
   };
   return restartInPlace(client, store, child, session, launch, hooks, decided);
 }
@@ -875,8 +876,8 @@ interface RestartStore {
   parent: ParentRecord;
   update(change: (entry: ChildRecord) => void): void;
   decisions(decisions: readonly DialogDecision[]): void;
-  /** The files the child starts with, and the variables its tab adds. */
-  startFiles(child: ChildRecord, model?: string): Promise<ChildFiles>;
+  /** The files the child starts with, and the variables its tab adds, with the settings documents its launch arguments carry merged into its own settings file. */
+  startFiles(child: ChildRecord, model: string | undefined, documents: readonly string[]): Promise<ChildFiles>;
 }
 
 /**
@@ -892,6 +893,9 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   // without a list of its own reads that machine's user list (issue #561).
   const launching = options.channels ?? restartChannels(child, undefined);
   const argumentPlan = options.argumentPlan ?? { plan: child.argPlan ?? {}, extra: planTokens(child.kind, child.argPlan), words: '' };
+  // A --settings among the arguments merges into the child's own settings
+  // file, because Claude Code keeps the last one on its line and no other.
+  const lineArgs = callerSettings(child.kind, argumentPlan.extra, `${child.name} was not restarted, and nothing was closed:`);
   let waitedMs: number | undefined;
   if (options.wait && child.paneId) {
     const wait = await waitForTurnEnd(client, child.name, { paneId: child.paneId, tabId: child.tabId }, { timeoutMs: options.waitTimeoutMs ?? hooks.waitTimeoutMs ?? RESTART_WAIT_MS, signal: hooks.signal });
@@ -909,7 +913,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   // here leaves it running where it was.
   let files: ChildFiles;
   try {
-    files = await store.startFiles(child, launch.harnessModel);
+    files = await store.startFiles(child, launch.harnessModel, lineArgs.documents);
   } catch (error) {
     // A refusal about the environment the child would start in is not a file
     // that could not be written: it names the variable and the file that sets
@@ -1075,7 +1079,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       // The watch opens before the start: the dialog appears with the harness.
       startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart', addsDirs: addedDirs(argumentPlan.extra).length > 0 });
     }
-    const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider, args: argumentPlan.extra }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
+    const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider, args: lineArgs.args }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
     const place = inPlace ? { inPlace: tabStart(child.cwd, env) } : {};
     await startHarness(client, { name: child.name, kind: child.kind, paneId: newPane, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, child.kind, harnessArgs), start: tabStart(child.cwd, env) } : {}) });
     if (startup) {
@@ -1222,9 +1226,9 @@ const SELF_ARG_WHO: ArgWho = { kind: 'self', who: 'itself' };
  * Decide a child's launch arguments, refusing what cannot work as a restart
  * with the child named, before anything closes (issue #884).
  */
-function childArgDecision(child: Pick<ChildRecord, 'kind' | 'name' | 'argPlan' | 'argv'>, change: ArgChange | undefined, who: ArgWho, at: string, knownLine = true): ArgDecision {
+function childArgDecision(child: Pick<ChildRecord, 'kind' | 'name' | 'argPlan' | 'argv'> & Partial<Pick<ChildRecord, 'host' | 'cwd'>>, change: ArgChange | undefined, who: ArgWho, at: string, knownLine = true): ArgDecision {
   try {
-    return decideArgs({ kind: child.kind, name: child.name, ...(child.argPlan ? { plan: child.argPlan } : {}), ...(knownLine && child.argv ? { argv: child.argv } : {}) }, change, who, at);
+    return decideArgs({ kind: child.kind, name: child.name, ...(child.argPlan ? { plan: child.argPlan } : {}), ...(knownLine && child.argv ? { argv: child.argv } : {}), ...(child.host ? { host: child.host } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) }, change, who, at);
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`${child.name} was not restarted: ${error.message}`);
     throw error;
@@ -1830,7 +1834,7 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
     decisions: (list) => void decisions.push(...list),
     // The files relay-register wrote at the spawn, written again here, so the
     // new tab gets this machine's paths and variables.
-    startFiles: async (child) => farChildFiles(child, routeSettings(launch.config, launch.route, child.kind)),
+    startFiles: async (child, _model, documents) => farChildFiles(child, withCallerSettings(routeSettings(launch.config, launch.route, child.kind), documents)),
   };
   const hooks = options.hooks ?? {};
   // The channels resolve here, on the machine that runs the child, as a route
@@ -2403,7 +2407,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const argWho = options.argWho ?? OTHER_ARG_WHO;
   let argsDecision: ArgDecision;
   try {
-    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}) }, change.args, argWho, new Date().toISOString());
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(record.host ? { host: record.host } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) }, change.args, argWho, new Date().toISOString());
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`session ${record.id} was not restarted: ${error.message}`);
     throw error;
@@ -3088,7 +3092,7 @@ export async function acceptRestartFromAfar(parentId: string, childId: string, r
   // A change of launch arguments is checked now, while the child can read why
   // (issue #884). The child's own command line rides in the request, since
   // only its machine's daemon heard its hello.
-  childArgDecision({ kind: child.kind, name: child.name, ...(child.argPlan ? { argPlan: child.argPlan } : {}), ...(request.argv ? { argv: request.argv } : {}) }, change?.args, SELF_ARG_WHO, at);
+  childArgDecision({ kind: child.kind, name: child.name, host: child.host, ...(child.argPlan ? { argPlan: child.argPlan } : {}), ...(request.argv ? { argv: request.argv } : {}) }, change?.args, SELF_ARG_WHO, at);
   let recorded = false;
   updateChild(parentId, childId, (entry) => {
     recorded = restartFromAfarRequested(entry, at, { paneId, until: new Date(now + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() }, receipt, change, request.nudge);
@@ -3139,7 +3143,7 @@ async function deferParentRestart(client: HerdrClient, record: ParentRecord, cal
   const at = new Date(now).toISOString();
   let argsDecision: ArgDecision;
   try {
-    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}) }, requested.args, SELF_ARG_WHO, at);
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}), ...(record.host ? { host: record.host } : {}), ...(record.cwd ? { cwd: record.cwd } : {}) }, requested.args, SELF_ARG_WHO, at);
   } catch (error) {
     if (error instanceof ArgRefused) throw new RestartRefused(`This session was not restarted: ${error.message}`);
     throw error;

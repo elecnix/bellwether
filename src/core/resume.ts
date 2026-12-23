@@ -271,9 +271,12 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The launch arguments: a child that resumes with its own record keeps the
   // plan it had and adds what this resume names, and a new child's plan is
   // what this resume was given (issue #884).
-  const argPlan = existing ? resumedPlan(kind, existing.argPlan, sorted.args) : spawnPlan(kind, sorted.args);
+  // A settings document the caller gave stays on the plan as inline JSON, so a later restart merges it again.
+  const planned = [...sorted.args, ...lifted.documents.map((document) => `--settings=${document}`)];
+  const argPlan = existing ? resumedPlan(kind, existing.argPlan, planned) : spawnPlan(kind, planned);
   if (argPlan && Object.keys(argPlan).length) child.argPlan = argPlan;
-  const launchArgsExtra = [...(existing ? planTokens(kind, argPlan) : sorted.args), ...sorted.applied];
+  const lineArgs = callerSettings(kind, existing ? planTokens(kind, argPlan) : planned, lead);
+  const launchArgsExtra = [...(lineArgs.args ?? []), ...sorted.applied];
   // The prompt gets a file of its own. A brief nothing shows the child read
   // goes ahead of it, so a child whose harness exited before reading its task
   // still gets it (issue #132).
@@ -356,7 +359,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   try {
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.
-    const route = withCallerSettings(routeSettings(launch.config, launch.route, kind), lifted.documents);
+    const route = withCallerSettings(routeSettings(launch.config, launch.route, kind), lineArgs.documents);
     const far = hostOf(child) !== LOCAL_HOST;
     const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n, far ? { ...(child.channelPlan ? { plan: child.channelPlan } : {}), ...(child.channels?.length ? { reported: child.channels } : {}) } : {});
     registered = there;

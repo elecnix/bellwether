@@ -74,7 +74,6 @@ import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.t
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { serveTreeOp } from '../core/child-tree.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
-import { cardAgent, cardGate, openCardsOf } from '../core/open-cards.ts';
 import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
 import { disposeNow, type DispositionAsk } from '../core/disposition.ts';
 import type { RosterChild } from '../core/roster.ts';
@@ -2166,8 +2165,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * the answer says whose child it is. A child this daemon holds a parent
    * record for is served locally, by the session's own tool.
    */
-  const orphanCards = (args: Record<string, unknown>): boolean => args['orphan_cards'] === true;
-
   const relayRetire = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
@@ -2198,15 +2195,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           disposed = { kind: disposition.kind, ...(disposition.kind === 'adopted' ? { to: disposition.to, toName: disposition.toName } : {}), ids: disposition.childIds };
         }
       }
-      // A retirement ends the session that posted the cards, so the person's
-      // answer would reach nobody: the gate names each card it still waits on,
-      // and `orphan_cards` is the caller's word to leave them.
-      const agent = cardAgent(record.kind, record.session);
-      const cards = agent ? cardGate(record.name, agent, await openCardsOf(agent), orphanCards(args)) : {};
-      if (cards.refusal) throw new Error(cards.refusal);
       await workflowTools.stopOwned(running.map((workflow) => workflow.id), reason ? `its owner retired: ${reason}` : 'its owner retired');
       const answer = [await outbox.retire(record, reason, worktree, disposed), stoppedLine(running), respawnLine(homeStore(), { childId, ...(record.session ? { session: record.session } : {}) })].filter(Boolean).join('\n');
-      return cards.note ? `${answer}\n${cards.note}` : answer;
+      return answer;
     } finally {
       release();
     }

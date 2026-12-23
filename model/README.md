@@ -1038,7 +1038,7 @@ Issue [#883](https://github.com/elecnix/bellwether/issues/883) sends the bare ha
 
 Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart add arguments to a session's launch line and remove flags from it, and keeps the plan on the record so every later restart and resume launches the same line. `LaunchArgs.tla` models the plan, one flag, and a request from the session itself, its parent or another session. Bellwether doesn't judge what the flag allows, so every request waits only on the session's turn: the operator's card that a self-restart once waited on, and the parent's own line that once limited what it could give, are gone. `ForgetPlan` makes a restart launch without what the plan added, and `GateSelf` holds a self-restart's add before its turn, as the card did.
 
-The verdicts speak for the change on top of commit `a5c20d8a`.
+The verdicts speak for the change on top of commit `15b8807a`.
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |

@@ -155,6 +155,58 @@ test('the arguments an agent_spawn gave survive a restart, and a restart adds an
   assert.match(list, /worker: launch args: added --permission-mode default; removed --add-dir\./);
 });
 
+/** The one settings document a Claude Code line names, read back, and how many --settings the line carries. */
+function lineSettings(line: readonly string[]): { count: number; document: Record<string, unknown> } {
+  const named = line.filter((arg) => arg === '--settings' || arg.startsWith('--settings='));
+  const value = named[0] === '--settings' ? line[line.indexOf('--settings') + 1] : named[0]?.slice('--settings='.length);
+  return { count: named.length, document: value ? (JSON.parse(value.startsWith('{') ? value : fs.readFileSync(value, 'utf8')) as Record<string, unknown>) : {} };
+}
+
+test("a restart merges a --settings into the child's own settings file and passes a --mcp-config beside Bellwether's own", async (t) => {
+  isolate(t, 'bellwether-restart-args-settings-');
+  let fake: FakeHerdr | undefined;
+  const started = await startFakeHerdr({
+    respond: (request) => {
+      if (harnessStart(request) !== undefined) setTimeout(() => fake?.send({ event: 'pane_agent_status_changed', data: { pane_id: 'w1:p1', agent_status: 'idle' } }), 20);
+      return undefined;
+    },
+  });
+  fake = started;
+  t.after(() => started.stop());
+  const client = new HerdrClient({ socketPath: started.socketPath });
+  const record = saveParent(emptyParent('claude-code', 'restart-args-settings', '/work', { workspaceId: 'w1', host: 'local' }));
+  const { child } = await spawnChild(client, record, { kind: 'claude', name: 'worker', cwd: '/work/repo', args: ['--settings', JSON.stringify({ theme: 'example-spawn' })] });
+  const first = lineSettings(harnessStarts(started)[0]?.args ?? []);
+  assert.equal(first.count, 1, 'the spawn line names one settings document');
+  assert.equal(first.document['theme'], 'example-spawn');
+
+  // A restart with no change keeps what the spawn's document set.
+  const rig = await herdr(t);
+  upsertChild(record.id, { ...(readParent(record.id)?.children[0] ?? child), paneId: 'w1:p3', tabId: 'w1:t3', lastStatus: 'idle', session: { kind: 'id', value: 'sess-1' } });
+  live(rig.world, { pane_id: 'w1:p3' });
+  await context(record.id, rig).tool('agent_restart', { target: 'worker' });
+  const replayed = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  const again = lineSettings(replayed);
+  assert.equal(again.count, 1, `one --settings on the restarted line: ${replayed.join(' ')}`);
+  assert.equal(again.document['theme'], 'example-spawn', 'the spawn\'s document survives the restart');
+  assert.ok(again.document['hooks'], "Bellwether's own hooks stay in the file");
+
+  // A restart that adds a document of its own and another MCP configuration.
+  live(rig.world, { pane_id: 'w1:p3' });
+  const servers = path.join(os.tmpdir(), 'example-mcp.json');
+  fs.writeFileSync(servers, JSON.stringify({ mcpServers: { example: { command: 'true' } } }));
+  const reply = await context(record.id, rig).tool('agent_restart', { target: 'worker', add_args: ['--settings', JSON.stringify({ theme: 'example-restart', verbose: true }), '--mcp-config', servers] });
+  assert.match(reply, /The launch arguments changed: added --settings/, reply);
+  const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  const merged = lineSettings(line);
+  assert.equal(merged.count, 1, `one --settings on the line: ${line.join(' ')}`);
+  assert.equal(merged.document['theme'], 'example-restart');
+  assert.equal(merged.document['verbose'], true);
+  assert.ok(merged.document['hooks'], "Bellwether's own hooks stay in the file");
+  assert.ok(line.some((arg) => arg.startsWith('--mcp-config=') && arg.endsWith('.json') && arg !== `--mcp-config=${servers}`), `Bellwether's own server stays: ${line.join(' ')}`);
+  assert.ok(line.includes(servers), `the caller's configuration goes beside it: ${line.join(' ')}`);
+});
+
 test('a parent gives its child a flag its own launch line does not carry, and the record says who asked', async (t) => {
   isolate(t, 'bellwether-restart-args-parent-');
   const rig = await herdr(t);

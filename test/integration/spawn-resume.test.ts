@@ -381,14 +381,14 @@ test('a resume puts a caller\'s --mcp-config beside Bellwether\'s own, in every 
       const line = rig.line();
       assert.ok(line.join(' ').includes(args.join(' ')), line.join(' '));
       assert.ok(line.some((arg) => arg.startsWith('--mcp-config=') && arg.includes('child-worker')), 'Bellwether\'s own stays on the line');
-      assert.equal(children(rig.id)[0]?.argPlan?.spawn?.length ?? 0, 0, 'and it is for this launch, as a spawn\'s is');
+      assert.ok(children(rig.id)[0]?.argPlan?.spawn?.join(' ').includes(args.join(' ')), 'the plan keeps it, so a later restart carries it again');
     });
   }
 });
 
 test('a resume refuses, before anything is written, a flag that would break the launch, and names what to use', async (t) => {
   const cases: [string[], RegExp][] = [
-    [['--mcp-config', 'extra.json', 'bellwether.json'], /--mcp-config .*server "bellwether".*harnessArgs/],
+    [['--mcp-config', 'extra.json', 'bellwether.json'], /--mcp-config .*server "bellwether".*names of their own/],
     [['--mcp-config=missing.json'], /--mcp-config .*cannot read missing\.json/],
     [['--resume', 'other'], /--resume is Bellwether's own.*resume/],
     [['--resume=other'], /--resume is Bellwether's own/],

@@ -1,6 +1,6 @@
 // A stand-in for the inbox a widening card goes to (issue #884): an HTTP server
-// that answers `GET /v1/cards/<id>` for the daemon's read-back, and a
-// `your-attention` command whose `post`, `watch` and `ack` talk to it. A case
+// that takes the daemon's post and answers its read-back, and a
+// `your-attention` command whose `watch` and `ack` talk to it. A case
 // changes a card or answers it through `card()` and `answer()`, and `wake()`
 // prints an answer line on the watch stream, whatever the server holds.
 import fs from 'node:fs';
@@ -22,6 +22,14 @@ export interface FakeCardInbox {
   answer(id: string, choice: string, comment?: string): void;
   /** Replace the answer the read-back returns. */
   stored(id: string, answer: Record<string, unknown>): void;
+  /** Close the card as triage does, and tell the watch. */
+  sendBack(id: string, reason: string): void;
+  /** Close the card with no word on the stream, as a dismissal does. */
+  dismiss(id: string): void;
+  /** Lock the inbox until a request opens it with `key`. */
+  seal(key: string): void;
+  /** The acknowledged return notices, as `card@at`. */
+  noticed: string[];
   /** Print one line on the watch stream. */
   wake(line: unknown): void;
   /** How the read-back fails from now on. */
@@ -33,12 +41,9 @@ export interface FakeCardInbox {
 const SCRIPT = `#!/usr/bin/env node
 const http = require('node:http');
 const [command, ...rest] = process.argv.slice(2);
-const flag = (name) => rest.flatMap((value, at) => (value === name ? [rest[at + 1]] : []));
 const base = process.env.FAKE_INBOX_URL;
 const send = async (path, body) => (await fetch(base + path, { method: 'POST', body: JSON.stringify(body) })).text();
-if (command === 'post') {
-  send('/fake/post', { agent: flag('--agent')[0], title: flag('--title')[0], text: flag('--text')[0], options: flag('--option'), priority: flag('--priority')[0] }).then((id) => console.log(id));
-} else if (command === 'ack') {
+if (command === 'ack') {
   send('/fake/ack', { id: rest[0] });
 } else if (command === 'watch') {
   http.get(base + '/fake/watch', (res) => res.pipe(process.stdout));
@@ -50,6 +55,8 @@ export async function fakeCardInbox(dir: string): Promise<FakeCardInbox> {
   const watchers = new Set<http.ServerResponse>();
   const backlog: string[] = [];
   const acked: string[] = [];
+  const noticed: string[] = [];
+  let sealed: string | undefined;
   const token = 'fake-agent-token';
   let broken: 'status' | 'hang' | 'garbage' | undefined;
   const wake = (line: unknown): void => {
@@ -69,16 +76,30 @@ export async function fakeCardInbox(dir: string): Promise<FakeCardInbox> {
         for (const line of backlog) res.write(line);
         return;
       }
-      if (url === '/fake/post') {
-        const sent = JSON.parse(body) as { agent: string; title: string; text: string; options: string[]; priority: string };
-        const id = `card-${cards.size + 1}`;
-        const options = sent.options.map((label, i) => ({ id: `o${i + 1}`, label }));
-        cards.set(id, { card: { id, agent: sent.agent, kind: 'ask', deliver: 'stream', replies: [], createdAt: Date.now(), updatedAt: Date.now(), title: sent.title, text: sent.text, options, priority: sent.priority, version: 1 } });
-        return void res.end(id);
-      }
       if (url === '/fake/ack') {
         acked.push((JSON.parse(body) as { id: string }).id);
         return void res.end('ok');
+      }
+      const authorized = req.headers.authorization === `Bearer ${token}`;
+      if (url === '/v1/key/open' && authorized) {
+        if ((JSON.parse(body) as { key: string }).key === sealed) sealed = undefined;
+        res.writeHead(sealed === undefined ? 204 : 403);
+        return void res.end();
+      }
+      if (sealed !== undefined) {
+        res.writeHead(428);
+        return void res.end('{"need":"key"}');
+      }
+      if (url === '/v1/cards' && req.method === 'POST' && authorized) {
+        const sent = JSON.parse(body) as Record<string, unknown>;
+        const id = `card-${cards.size + 1}`;
+        cards.set(id, { card: { ...sent, id, kind: 'ask', deliver: 'stream', replies: [], createdAt: Date.now(), updatedAt: Date.now(), version: 1 } });
+        return void res.end(JSON.stringify({ id }));
+      }
+      const notice = /^\/v1\/cards\/([^/?]+)\/ack$/.exec(url)?.[1];
+      if (notice && authorized) {
+        noticed.push(`${notice}@${(JSON.parse(body) as { at: number }).at}`);
+        return void res.end('{}');
       }
       const id = /^\/v1\/cards\/([^/?]+)$/.exec(url)?.[1];
       const held = id ? cards.get(id) : undefined;
@@ -112,6 +133,13 @@ export async function fakeCardInbox(dir: string): Promise<FakeCardInbox> {
       wake({ type: 'answer', card: held(id).card, answer: held(id).answer });
     },
     stored: (id, answer) => (held(id).answer = answer),
+    sendBack: (id, reason) => {
+      held(id).card['closed'] = { kind: 'returned', outcome: reason, at: 5 };
+      wake({ type: 'returned', card: held(id).card, reason, at: 5 });
+    },
+    dismiss: (id) => (held(id).card['closed'] = { kind: 'dismissed', outcome: 'Nothing was sent to the agent.', at: 5 }),
+    seal: (key) => (sealed = key),
+    noticed,
     wake,
     breakReads: (how) => (broken = how),
     acked,

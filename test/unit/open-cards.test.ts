@@ -93,6 +93,21 @@ test('a machine that serves its own inbox is found by its server file and its ag
   assert.deepEqual(place(), { url: 'http://client.example', token: 'client-token' });
 });
 
+test('the retirement gate finds open cards on a machine that serves its inbox and on one that joined another', async (t) => {
+  const { url, asked } = await inbox(t, () => ({ body: { results: [{ card: { id: 'aaaabbbbccccdddd' }, state: 'open' }] } }));
+  for (const [layout, files] of [
+    ['serves', { 'server.json': JSON.stringify({ url }), 'agent-token': 'served-token\n' }],
+    ['joined', { 'client.json': JSON.stringify({ url, token: 'paired-token', id: 'c1' }) }],
+  ] as const) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), `bellwether-inbox-${layout}-`));
+    for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(home, name), content);
+    const before = asked.length;
+    const answer = await openCardsOf('claude:s', { place: cardPlace({ YOUR_ATTENTION_HOME: home }, '/nowhere') });
+    assert.deepEqual(answer, { cards: [{ id: 'aaaabbbbccccdddd', state: 'open' }] }, layout);
+    assert.equal(asked.length, before + 1, layout);
+  }
+});
+
 test('the gate refuses while a card waits, and passes with the caller\'s word and a note', () => {
   const answer: CardAnswer = { cards: [{ id: '43f2ad814508348c', state: 'open', title: 'Ship it?' }] };
   const refusal = cardGate('feat-x', 'claude:s', answer, false);

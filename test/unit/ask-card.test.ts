@@ -14,7 +14,7 @@ const ASK: ArgCardAsk = { agent: 'bellwether:claude:sess-1', title: 'worker asks
 interface Rig {
   inbox: FakeCardInbox;
   card: string;
-  wait: (options?: { commandMs?: number; until?: string }) => Promise<ArgCardAnswer>;
+  wait: (options?: { commandMs?: number; until?: string; rereadMs?: number }) => Promise<ArgCardAnswer>;
 }
 
 async function posted(t: TestContext): Promise<Rig> {
@@ -61,7 +61,7 @@ test('a card patched and patched back declines, because of its version', async (
 });
 
 test('a card whose content differs at the posted version declines', async (t) => {
-  for (const [field, value] of [['agent', 'bellwether:claude:other'], ['kind', 'system'], ['title', 'other'], ['text', 'other'], ['priority', 'later'], ['deliver', 'none'], ['options', [{ id: 'o1', label: 'Approve' }, { id: 'o2', label: 'Also approve' }]]] as const) {
+  for (const [field, value] of [['agent', 'bellwether:claude:other'], ['kind', 'system'], ['title', 'other'], ['text', 'other'], ['priority', 'later'], ['deliver', 'none'], ['recommendation', 'Approve it.'], ['options', [{ id: 'o1', label: 'Approve' }, { id: 'o2', label: 'Also approve' }]]] as const) {
     await t.test(field, async (sub) => {
       const rig = await posted(sub);
       rig.inbox.card(rig.card)[field] = value;
@@ -90,7 +90,7 @@ test('what the inbox or its owner sets leaves an approval standing', async (t) =
 });
 
 test('a card that carries what only a poster sets declines', async (t) => {
-  for (const field of ['body', 'html', 'recommendation', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed', 'dialog', 'from', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'secrets', 'template', 'widgets']) {
+  for (const field of ['body', 'html', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed', 'dialog', 'from', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'secrets', 'template', 'widgets']) {
     await t.test(field, async (sub) => {
       const rig = await posted(sub);
       rig.inbox.card(rig.card)[field] = 'added';
@@ -121,6 +121,45 @@ test('the answer as a 0.2.15 inbox stores it after a click on its page grants or
       assert.equal((await rig.wait()).kind, kind);
     });
   }
+});
+
+test('the card goes out recommending a decline, and one that recommends the approval declines', async (t) => {
+  const rig = await posted(t);
+  const card = rig.inbox.card(rig.card);
+  assert.equal(card['recommendation'], 'Approve only if you asked this agent for wider permissions.');
+  const options = card['options'] as { label: string; recommended?: boolean }[];
+  assert.deepEqual(options.filter((option) => option.recommended).map((option) => option.label), ['Decline']);
+  card['options'] = options.map(({ recommended: _, ...option }) => (option.label === 'Approve' ? { ...option, recommended: true } : option));
+  rig.inbox.answer(rig.card, 'o1');
+  assert.equal((await rig.wait()).kind, 'unverified');
+});
+
+test('a card that triage returns declines at once, with its reason, and the notice is acknowledged', async (t) => {
+  const rig = await posted(t);
+  const waiting = rig.wait();
+  rig.inbox.sendBack(rig.card, 'Say what happens today.');
+  assert.deepEqual(await waiting, { kind: 'withdrawn', card: rig.card, returned: true, reason: 'Say what happens today.' });
+  assert.deepEqual(rig.inbox.noticed, [`${rig.card}@5`]);
+});
+
+test('a card closed without an answer declines, though no event says so', async (t) => {
+  const rig = await posted(t);
+  const waiting = rig.wait({ rereadMs: 50 });
+  rig.inbox.dismiss(rig.card);
+  assert.deepEqual(await waiting, { kind: 'withdrawn', card: rig.card, returned: false });
+});
+
+test('a sealed inbox that is locked opens with the key of its pairing', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-ask-card-'));
+  const inbox = await fakeCardInbox(dir);
+  t.after(() => inbox.close());
+  fs.writeFileSync(path.join(dir, 'client.json'), JSON.stringify({ url: inbox.url, token: inbox.token, key: 'example-key' }));
+  const env: NodeJS.ProcessEnv = { ...inbox.env, YOUR_ATTENTION_HOME: dir };
+  delete env['YOUR_ATTENTION_URL'];
+  delete env['YOUR_ATTENTION_TOKEN'];
+  inbox.seal('example-key');
+  const said = await postCard(ASK, { env });
+  assert.ok('card' in said, JSON.stringify(said));
 });
 
 test('the answer comes from the card read back, never from the event', async (t) => {
@@ -156,7 +195,7 @@ test('a record with no version or hash, as an earlier daemon wrote, grants nothi
 });
 
 test('only an answer line for this card wakes the wait, and only the Approve option approves', () => {
-  assert.equal(wakesFor(JSON.stringify({ type: 'answer', card: { id: 'c1' } }), 'c1'), true);
+  for (const type of ['answer', 'returned']) assert.equal(wakesFor(JSON.stringify({ type, card: { id: 'c1' } }), 'c1'), true, type);
   for (const line of [JSON.stringify({ type: 'closed', card: { id: 'c1' } }), JSON.stringify({ type: 'answer', card: { id: 'c2' } }), JSON.stringify({ type: 'answer' }), '[]', 'not json', '']) assert.equal(wakesFor(line, 'c1'), false, line);
   assert.equal(answerApproves('Approve'), true);
   assert.equal(answerApproves(['o1']), true);

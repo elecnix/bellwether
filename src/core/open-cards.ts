@@ -32,6 +32,18 @@ export type CardAnswer = { cards: WaitingCard[] } | { unknown: string };
 export interface CardPlace {
   url: string;
   token: string;
+  /** The key of a sealed inbox, which opens it when it answers 428. Only a pairing file holds one. */
+  key?: string;
+}
+
+/** A request to the inbox. A locked sealed inbox answers 428, so it is opened with the pairing's key and asked once more. */
+export async function inboxFetch(place: CardPlace, route: string, init: RequestInit = {}, doFetch: typeof fetch = fetch): Promise<Response> {
+  const headers = { authorization: `Bearer ${place.token}`, ...(init.body ? { 'content-type': 'application/json' } : {}) };
+  const send = () => doFetch(`${place.url}${route}`, { ...init, headers });
+  const answer = await send();
+  if (answer.status !== 428 || !place.key) return answer;
+  await (await doFetch(`${place.url}/v1/key/open`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ key: place.key }), ...(init.signal ? { signal: init.signal } : {}) })).body?.cancel();
+  return send();
 }
 
 /** How long a lookup may take before the gate gives up on it and says so. */
@@ -64,11 +76,14 @@ export function cardPlace(env: NodeJS.ProcessEnv = process.env, home: string = o
   };
   const both = (url: unknown, token: unknown): CardPlace | undefined =>
     typeof url === 'string' && url.trim() && typeof token === 'string' && token.trim() ? { url: url.trim().replace(/\/+$/, ''), token: token.trim() } : undefined;
-  return (
+  const found =
     both(env['YOUR_ATTENTION_URL'], env['YOUR_ATTENTION_TOKEN']) ??
     both(field('client.json', 'url'), field('client.json', 'token')) ??
-    both(field('server.json', 'url'), read('agent-token'))
-  );
+    both(field('server.json', 'url'), read('agent-token'));
+  // The key goes only to the address its pairing names.
+  const key = field('client.json', 'key');
+  const paired = both(field('client.json', 'url'), 'any');
+  return found && typeof key === 'string' && paired?.url === found.url ? { ...found, key } : found;
 }
 
 /** The cards a session still waits on, from one paged search of the inbox. */
@@ -82,10 +97,7 @@ export async function openCardsOf(
   const doFetch = options.fetch ?? fetch;
   const query = `/v1/search?q=*&agent=${encodeURIComponent(agent)}&format=page&limit=100`;
   try {
-    const answer = await doFetch(`${place.url}${query}`, {
-      headers: { authorization: `Bearer ${place.token}` },
-      signal: AbortSignal.timeout(options.timeoutMs ?? CARD_TIMEOUT_MS),
-    });
+    const answer = await inboxFetch(place, query, { signal: AbortSignal.timeout(options.timeoutMs ?? CARD_TIMEOUT_MS) }, doFetch);
     if (!answer.ok) return { unknown: `the inbox at ${place.url} answered ${answer.status}` };
     const body: unknown = await answer.json();
     const results = typeof body === 'object' && body !== null && Array.isArray((body as { results?: unknown }).results) ? ((body as { results: unknown[] }).results as Record<string, unknown>[]) : [];

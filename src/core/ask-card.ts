@@ -4,12 +4,13 @@
 // and waits for the person's answer. An approval takes the restart, a declined
 // card leaves the session as it was and tells it why.
 //
-// The cards go through the inbox's own command, `your-attention`, so the
-// daemon keeps no inbox client of its own: that command holds the token and
-// the key of a sealed inbox, opens the inbox on a 428, and keeps its stream
-// reconnecting. `post` makes the card, `watch` streams the answers to cards
-// posted under a Bellwether agent id of its own, and `ack` marks the answer
-// read once the grant is on the record. The card's agent id is
+// The daemon posts the card through the inbox's API, because the command
+// cannot mark a recommendation, with the token and the key `cardPlace` finds.
+// The inbox's own command, `your-attention`, keeps the stream reconnecting:
+// `watch` streams the answers to cards posted under a Bellwether agent id of
+// its own, and the returns triage sends, and `ack` marks the answer read once
+// the grant is on the record. A card closed with no event, as a dismissal
+// leaves it, is found by reading the card again. The card's agent id is
 // `bellwether:<harness>:<session>`: the session's own inbox channel holds the
 // same token, and an answer addressed to the session would reach that channel
 // too, whose acknowledgment could take it before this daemon saw it.
@@ -28,7 +29,8 @@
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { cardAgent, cardPlace } from './open-cards.ts';
+import os from 'node:os';
+import { cardAgent, cardPlace, inboxFetch } from './open-cards.ts';
 import { executables, installCandidates, pathCandidates } from './binaries.ts';
 import type { RestartCard } from './types.ts';
 
@@ -61,6 +63,8 @@ export type ArgCardAnswer =
   | { kind: 'declined'; card: string; at: string; comment?: string }
   | { kind: 'expired'; card: string }
   | { kind: 'cancelled'; card: string }
+  /** The card left the operator's queue unanswered: triage returned it, or something else closed it. */
+  | { kind: 'withdrawn'; card: string; returned: boolean; reason?: string }
   /** An answer arrived, and the card could not be shown to be the one posted. `why` is for the daemon's log. */
   | { kind: 'unverified'; card: string; why: string }
   | { kind: 'unavailable'; reason: string };
@@ -75,6 +79,8 @@ export interface ArgCardOptions {
   until?: string;
   /** How long a post, a read-back or an ack may take. */
   commandMs?: number;
+  /** How often a waiting card is read again, for a close that sends no event. */
+  rereadMs?: number;
 }
 
 function run(bin: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ stdout: string; error?: string }> {
@@ -118,6 +124,17 @@ export interface ArgCardAsk {
   text: string;
 }
 
+/** Why the card recommends a decline: Bellwether never recommends the wider grant. */
+const RECOMMENDATION = 'Approve only if you asked this agent for wider permissions.';
+
+/** The two options, as the card goes out with them and as it must read back. */
+function cardOptions(): Record<string, unknown>[] {
+  return [
+    { id: 'o1', label: APPROVE, description: 'Bellwether restarts this agent with the flags above.' },
+    { id: 'o2', label: DECLINE, description: 'The agent stays as it is, and hears that you declined.', recommended: true },
+  ];
+}
+
 /** The priority the card goes out at. Only a post or a revision sets a card's priority, so it is compared. */
 const PRIORITY = 'now';
 
@@ -125,7 +142,7 @@ const PRIORITY = 'now';
 const POSTED_VERSION = 1;
 
 /** What the operator reads or approves and the daemon sets or knows: the hash covers these. */
-const COMPARED = ['agent', 'kind', 'title', 'text', 'options', 'priority', 'deliver'] as const;
+const COMPARED = ['agent', 'kind', 'title', 'text', 'recommendation', 'options', 'priority', 'deliver'] as const;
 
 /**
  * Ignored: what the inbox or its owner writes, what a read adds, and the
@@ -140,7 +157,7 @@ const IGNORED = [
 
 /** What the daemon never sets and a poster could, which changes what the operator sees or answers: the card must not carry it. */
 const ABSENT = [
-  'body', 'html', 'recommendation', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed',
+  'body', 'html', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed',
   'dialog', 'from', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'asked', 'template', 'widgets', 'responses',
   'secret', 'secrets', 'secretMaxAge', 'privileged', 'otp', 'otpHolder', 'broadcast', 'requireCard', 'subscription', 'proposedBy',
 ] as const;
@@ -158,9 +175,8 @@ function cardHash(card: Record<string, unknown>): string {
 
 /** What the request keeps about the card it posted, for the read-back to match. */
 export function postedCard(card: string, ask: ArgCardAsk): Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'> {
-  const options = [APPROVE, DECLINE].map((label, i) => ({ id: `o${i + 1}`, label }));
   // `kind` and `deliver` are what the inbox gives a card that names neither.
-  return { card, version: POSTED_VERSION, hash: cardHash({ ...ask, kind: 'ask', options, priority: PRIORITY, deliver: 'stream' }), unset: [...ABSENT] };
+  return { card, version: POSTED_VERSION, hash: cardHash({ ...ask, kind: 'ask', recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, deliver: 'stream' }), unset: [...ABSENT] };
 }
 
 /** Post the card and return its id, or why the inbox could not be reached. */
@@ -168,10 +184,19 @@ export async function postCard(ask: ArgCardAsk, options: ArgCardOptions = {}): P
   const env = options.env ?? process.env;
   const bin = options.bin ?? inboxCommand(env);
   if (!bin || !inboxReachable(env)) return { unavailable: !inboxReachable(env) ? 'this machine has no your-attention inbox configured' : `${INBOX_COMMAND} is not installed on it` };
-  const posted = await run(bin, ['post', '--agent', ask.agent, '--title', ask.title, '--text', ask.text, '--option', APPROVE, '--option', DECLINE, '--priority', PRIORITY], env, options.commandMs ?? 30_000);
-  const card = posted.stdout.trim().split('\n').at(-1)?.trim() ?? '';
-  if (posted.error || !card) return { unavailable: `${INBOX_COMMAND} post failed: ${posted.error ?? 'it printed no card id'}` };
-  return { card };
+  const place = cardPlace(env) as NonNullable<ReturnType<typeof cardPlace>>;
+  try {
+    const reply = await inboxFetch(place, '/v1/cards', {
+      method: 'POST',
+      body: JSON.stringify({ ...ask, recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, origin: { harness: 'cli', host: os.hostname() } }),
+      signal: AbortSignal.timeout(options.commandMs ?? 30_000),
+    });
+    const said = object(await reply.json().catch(() => undefined));
+    if (!reply.ok || typeof said['id'] !== 'string') return { unavailable: `the inbox answered ${reply.status}${typeof said['error'] === 'string' ? `: ${said['error']}` : ''}` };
+    return { card: said['id'] };
+  } catch (error) {
+    return { unavailable: `the inbox could not be reached (${(error as Error).message})` };
+  }
 }
 
 /** Wait for one card's answer on the inbox stream of the agent that posted it, and judge the card read back. */
@@ -193,11 +218,11 @@ function object(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/** Whether one line of the inbox stream says this card was answered. It says nothing about what the answer was. */
+/** Whether one line of the inbox stream says this card was answered or returned. It says nothing about what happened. */
 export function wakesFor(line: string, card: string): boolean {
   try {
     const event = object(JSON.parse(line));
-    return event['type'] === 'answer' && object(event['card'])['id'] === card;
+    return (event['type'] === 'answer' || event['type'] === 'returned') && object(event['card'])['id'] === card;
   } catch {
     return false;
   }
@@ -209,6 +234,12 @@ function judgeCard(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unse
   const answer = object(object(read)['answer']);
   const unverified = (why: string): ArgCardAnswer => ({ kind: 'unverified', card: posted.card, why });
   if (card['id'] !== posted.card) return unverified('the read-back holds another card');
+  const closed = object(card['closed']);
+  if (card['closed'] && (closed['kind'] === 'returned' || !Object.keys(answer).length)) {
+    const returned = closed['kind'] === 'returned';
+    const reason = returned && typeof closed['outcome'] === 'string' ? closed['outcome'].replace(/\s+/g, ' ').trim().slice(0, 500) : '';
+    return { kind: 'withdrawn', card: posted.card, returned, ...(reason ? { reason } : {}) };
+  }
   if (card['version'] !== posted.version) return unverified(`the card is at version ${String(card['version'])}, and version ${String(posted.version)} was posted`);
   if (cardHash(card) !== posted.hash) return unverified('the card does not hold what was posted');
   const carried = Object.keys(card).filter((field) => card[field] !== null);
@@ -223,23 +254,36 @@ function judgeCard(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unse
   return { kind: 'declined', card: posted.card, at, ...(comment ? { comment } : {}) };
 }
 
-/** Read the card back from the inbox, with the token it was posted with, and judge it. */
-async function readBack(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'>, env: NodeJS.ProcessEnv, options: ArgCardOptions): Promise<ArgCardAnswer> {
-  const unverified = (why: string): ArgCardAnswer => ({ kind: 'unverified', card: posted.card, why });
+/** The card and its answer as the inbox holds them, or why they could not be read. */
+async function readCard(card: string, env: NodeJS.ProcessEnv, options: ArgCardOptions): Promise<{ read: unknown } | { why: string }> {
   const place = cardPlace(env);
-  if (!place) return unverified('this machine has no inbox configured');
+  if (!place) return { why: 'this machine has no inbox configured' };
   const timeout = AbortSignal.timeout(options.commandMs ?? 30_000);
   try {
-    const reply = await fetch(`${place.url}/v1/cards/${encodeURIComponent(posted.card)}`, {
-      headers: { authorization: `Bearer ${place.token}` },
-      signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
-    });
-    if (!reply.ok) return unverified(`the inbox answered ${reply.status}`);
-    return judgeCard(posted, await reply.json());
+    const reply = await inboxFetch(place, `/v1/cards/${encodeURIComponent(card)}`, { signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout });
+    if (!reply.ok) return { why: `the inbox answered ${reply.status}` };
+    return { read: await reply.json() };
   } catch (error) {
-    if (options.signal?.aborted) return { kind: 'cancelled', card: posted.card };
-    return unverified(`the card could not be read back (${(error as Error).message})`);
+    return { why: `the card could not be read back (${(error as Error).message})` };
   }
+}
+
+/** Judge a card read back, and acknowledge the notice of a return so the inbox stops sending it. */
+async function judgeRead(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'>, read: unknown, env: NodeJS.ProcessEnv): Promise<ArgCardAnswer> {
+  const judged = judgeCard(posted, read);
+  const place = cardPlace(env);
+  if (judged.kind === 'withdrawn' && judged.returned && place) {
+    const at = object(object(object(read)['card'])['closed'])['at'];
+    await inboxFetch(place, `/v1/cards/${encodeURIComponent(posted.card)}/ack`, { method: 'POST', body: JSON.stringify({ notice: 'returned', at }), signal: AbortSignal.timeout(5_000) }).then((reply) => reply.body?.cancel(), () => undefined);
+  }
+  return judged;
+}
+
+/** Read the card back after a wake, with the token it was posted with, and judge it. */
+async function readBack(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'>, env: NodeJS.ProcessEnv, options: ArgCardOptions): Promise<ArgCardAnswer> {
+  const got = await readCard(posted.card, env, options);
+  if ('read' in got) return judgeRead(posted, got.read, env);
+  return options.signal?.aborted ? { kind: 'cancelled', card: posted.card } : { kind: 'unverified', card: posted.card, why: got.why };
 }
 
 /**
@@ -257,12 +301,21 @@ function watchCard(bin: string, agent: string, posted: Pick<RestartCard, 'card' 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearInterval(reread);
       options.signal?.removeEventListener('abort', cancelled);
       child.kill('SIGTERM');
       resolve(answer);
     };
     const cancelled = (): void => stop({ kind: 'cancelled', card });
-    const child = spawn(bin, ['watch', '--agent', agent, '--type', 'answer'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(bin, ['watch', '--agent', agent, '--type', 'answer,returned'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    // A dismissal or an expiry sends the stream nothing. A card still waiting, or a read that fails, changes nothing.
+    const reread = setInterval(() => {
+      void readCard(card, env, options).then((got) => {
+        if (settled || !('read' in got)) return;
+        if (object(object(got.read)['card'])['closed'] || object(got.read)['answer']) stop(judgeRead(posted, got.read, env));
+      });
+    }, options.rereadMs ?? 60_000);
+    reread.unref?.();
     const left = untilMs - Date.now();
     const timer = setTimeout(() => stop({ kind: 'expired', card }), Number.isFinite(left) ? Math.max(0, left) : 2 ** 31 - 1);
     timer.unref?.();
@@ -301,29 +354,51 @@ export async function ackCard(card: string, options: ArgCardOptions = {}): Promi
   return done.error ? `${INBOX_COMMAND} ack failed: ${done.error}` : undefined;
 }
 
-/** The card's title, which names the session that asks. */
+/** The card's title, which says what the session cannot do today and what it asks for. */
 export function wideningTitle(name: string): string {
-  return `${name} asks to restart with wider permissions`;
+  return `${name} must ask you first today, and wants to restart with wider permissions`;
 }
 
-/** The card's text: the flags to add, the line the session runs with now, and what the answer does. */
+/** What a widening flag lets an agent do without asking, in words a person reads. */
+const EFFECTS: Record<string, string> = {
+  '--dangerously-skip-permissions': 'run any command and change any file',
+  '--allow-dangerously-skip-permissions': 'turn off its own permission questions',
+  '--permission-mode': 'decide on its own to do things it now asks you about',
+  '--add-dir': 'read and change files in that directory',
+  '--allowedTools': 'use those tools',
+};
+
+/** A launch line with one flag and its values to a line, each cut to a length a card draws without scrolling. */
+function flagLines(args: readonly string[], limit = Number.POSITIVE_INFINITY): string[] {
+  const lines: string[] = [];
+  for (const arg of args) {
+    if (arg.startsWith('-') || !lines.length) lines.push(arg);
+    else lines[lines.length - 1] += ` ${arg}`;
+  }
+  return lines.map((line) => (line.length > limit ? `${line.slice(0, limit - 1)}…` : line));
+}
+
+/** The card's text: what the session cannot do today, the flags to add, the line it runs with now, and what each answer does. */
 export function wideningText(name: string, added: readonly string[], current: readonly string[], widenings: readonly string[]): string {
-  const flags = added.join(' ');
   return [
-    `**${name}** asked to restart itself with **${flags}**, which widens what it may do without asking (${widenings.join(', ')}).`,
+    `Today the agent **${name}** must ask you before it goes past its launch line. It asks to restart itself with the flags below, so that it no longer has to.`,
+    '',
+    'Without asking you, it could then:',
+    '',
+    ...widenings.map((widening) => `- ${EFFECTS[widening.split(' ')[0] ?? ''] ?? 'do more'} (\`${widening}\`)`),
+    '',
+    'The flags it asks to add:',
+    '',
+    '```',
+    ...flagLines(added),
+    '```',
     '',
     'Its launch line now:',
     '',
     '```',
-    current.length ? current.join(' ') : '(no extra arguments)',
+    ...(current.length ? flagLines(current, 90) : ['(no extra arguments)']),
     '```',
     '',
-    `After the restart it would run with:`,
-    '',
-    '```',
-    `${current.join(' ')} ${flags}`.trim(),
-    '```',
-    '',
-    '**Approve** restarts it on the same session with those arguments, once its turn ends. **Decline** leaves it as it was and tells it you declined.',
+    '**Approve** restarts it on the same session with those flags, once its turn ends. **Decline** leaves it as it is and tells it that you declined.',
   ].join('\n');
 }

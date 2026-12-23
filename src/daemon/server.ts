@@ -3711,9 +3711,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         // Every channel the session's command line loaded, which its own
         // restarts rebuild, so no channel is lost (issue #517).
+        // A child's record sits in its parent's registry, so it takes the list there too (issue #910).
         if (hello.channels) {
-          if (hello.childId) updateChild(session.parentId, hello.childId, (child) => { child.channels = [...hello.channels as string[]]; });
-          else mutateParent(session.parentId, (parentRecord) => { parentRecord.channels = [...hello.channels as string[]]; });
+          const channels = [...hello.channels];
+          mutateParent(session.parentId, (parentRecord) => { parentRecord.channels = channels; });
+          const held = hello.childId ? localParentOf(hello.childId) : undefined;
+          if (hello.childId && held) updateChild(held.parent.id, hello.childId, (child) => { child.channels = channels; });
         }
         // The harness's command line, as its adapter read it, which says which
         // arguments the session runs with now (issue #884).

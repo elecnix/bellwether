@@ -25,6 +25,7 @@ import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { givenArgsRefusal, givenSettingsRefusal, spawnPlan } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
+import { ownSettings, routeSettingsRefusal } from './own-settings.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
@@ -499,6 +500,8 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
     if (refusal) throw new Error(refusal);
   }
   const launchVia = resolved.route ? { route: resolved.route, config: placedConfig(resolved, options.name) } : undefined;
+  const routed = launchVia ? routeSettingsRefusal(`${options.name} was not started:`, parent, options.kind, launchVia.config, launchVia.route, host) : undefined;
+  if (routed) throw new Error(routed);
   const inheritNote = inherited ? `The route came from this session: a bare pi child takes this session's provider and model, and the launcher of route ${routeLabel(resolved.route ?? inherited)} supplies the key that pair reads.` : undefined;
   const harnessHooks = hooks.harness ?? {};
   // On a route the tier picks the model, so the check sees the model the harness itself gets.
@@ -528,7 +531,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   // A --settings in the caller's args merges into the child's own settings
   // file rather than replacing it on the line (issue #837).
   const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
-  const settled = givenSettingsRefusal(`${given.name} was not started:`, ownLine(parent), given.kind, lifted.documents);
+  const settled = givenSettingsRefusal(`${given.name} was not started:`, ownLine(parent), given.kind, lifted.documents, () => ownSettings(parent));
   if (settled) throw new Error(settled);
   const options: SpawnOptions = { ...given, args: lifted.args };
   const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);

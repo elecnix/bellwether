@@ -7,6 +7,7 @@ import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
 import { givenArgsRefusal, givenSettingsRefusal, planTokens, spawnBase, spawnPlan } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
+import { ownSettings, routeSettingsRefusal } from './own-settings.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
@@ -204,7 +205,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const lifted = kind ? callerSettings(kind, given.args, `${existing?.name ?? target.name ?? 'The session'} was not resumed:`) : { args: given.args, documents: [] };
   const options: ResumeOptions = { ...given, args: lifted.args };
   if (!kind) throw new Error(`A session no child of this parent ran needs a kind, ${agentKinds().filter((name) => harnessFor(name)?.resume).join(' or ')}, to resume it.`);
-  const settled = givenSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, ownLine(parent), kind, lifted.documents);
+  const settled = givenSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, ownLine(parent), kind, lifted.documents, () => ownSettings(parent));
   if (settled) throw new Error(settled);
   // A harness with no resume flag fails here, before anything is written.
   resumeArgs(kind, { value: '', kind: 'id' });
@@ -218,6 +219,11 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
   const argsRefused = launch.route ? routedArgsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, launch.route.name, kind, options.args) : undefined;
   if (argsRefused) throw new Error(argsRefused);
+  // A route this resume brings is judged as a spawn's is. A child keeps the one it already runs on.
+  if (launch.route && launch.route.name !== existing?.route?.name) {
+    const routed = routeSettingsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, parent, kind, launch.config, launch.route, existing?.host ?? target.host ?? LOCAL_HOST);
+    if (routed) throw new Error(routed);
+  }
   // The args this resume adds follow the rule a spawn's do.
   if (options.args?.length) {
     const lead = `${existing?.name ?? target.name ?? 'The session'} was not resumed:`;

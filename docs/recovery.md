@@ -83,6 +83,25 @@ If the operator declines, the session stays as it was and Bellwether tells it wh
 
 Spawning and resuming follow this limit too, for their `args`, on this machine or another, whether the caller is the top session or a child. Bellwether compares the line with those arguments against the line without them, and refuses whatever the spawning session's own line doesn't allow. The refusal lists every flag that widens, and it arrives before any record, brief or tab exists. That session's line is the command line its adapter reported, or else what Bellwether's record would launch. Where neither exists, Bellwether treats the line as bare. Pi has no flag that widens a session, so a pi parent limits nothing. A repeated flag counts by its last value, which matches how Claude Code reads its own command line. Neither a scheduled job nor a workflow step can pass `args` at all, so this limit never stops one.
 
+**Settings keys you may give a child.**
+
+Both a caller's `--settings` document and a route's pass through an allow list ([#909](https://github.com/elecnix/bellwether/issues/909)). Bellwether refuses a Claude Code setting that nobody has looked at. Any session may set these:
+
+| Key | Why it is harmless |
+| --- | --- |
+| `$schema` | Editors read it to validate the file. |
+| `model`, `effortLevel`, `alwaysThinkingEnabled` | Model choice and reasoning depth. |
+| `showThinkingSummaries`, `theme`, `verbose`, `spinnerTipsEnabled`, `showTurnDuration`, `prefersReducedMotion` | Screen display only. |
+| `language` | Reply language. |
+| `includeCoAuthoredBy`, `attribution` | Wording of commit and pull request trailers. |
+| `autoCompactEnabled` | Automatic summaries of a long conversation. |
+| `permissions.deny`, `permissions.ask` | Each rule takes something away or asks first. |
+| `permissions.disableBypassPermissionsMode` | `"disable"` removes a mode. |
+
+Tighter sandbox values pass too. Any other key passes only within your own session's settings: a list by its entries, and anything else when it is identical. That includes `apiKeyHelper`, `statusLine`, `env`, `enabledPlugins` and hooks, which run commands or change what runs. You give the child nothing new by handing it your own value, though a relative path in a command resolves in the child's directory. `modelPicker` and `modelOverrides` stay off the list, because nothing shows yet that they run nothing. Bellwether's own settings for a child aren't a caller's document, so this list never applies to them.
+
+Routes with such a key work from a session whose own settings contain the same value, such as a session started on that route. When you resume a child on the route it already runs on, Bellwether doesn't judge that route again.
+
 Narrowing, such as adding `--permission-mode plan` or removing `--dangerously-skip-permissions`, runs without a card. Each change goes on the record with who made it and when. `bellwether doctor` prints a `warn` line for each live session whose line now includes a flag that widens it and that a restart added, with who granted it and when, and lists a request that waits on a card among its request lines.
 
 The proof that a person answered is the inbox's own rule. Only the owner role can post an answer, and a close that an agent makes leaves the answer record unchanged and emits only a page change event. The grant is only as strong as the custody of the owner token. A session that could read an owner token could answer as the owner, the same limit every inbox approval has.

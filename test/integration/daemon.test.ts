@@ -17,7 +17,7 @@ import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { canConnect, startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import type { CallerIdentity, ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import type { InboxMessage } from '../../src/daemon/protocol.ts';
-import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { parentId as registryId } from '../../src/core/paths.ts';
 
 interface FakeService extends ParentService {
@@ -644,6 +644,22 @@ test("a child's hello keeps its command line on its own record, which limits wha
   saveParent(emptyParent('pi', 'child-with-a-line', '/tmp', { host: 'machine' }));
   const client = await DaemonClient.connect({ ...parent('child-with-a-line'), childId: 'kid-line', argv }, { home: space.home, spawn: false });
   assert.deepEqual(readParent(registryId('pi', 'child-with-a-line'))?.argv, argv);
+  await client.close();
+  await daemon.close();
+  space.cleanup();
+});
+
+test("a child's hello keeps its channels on the record that holds it, so a restart loses none (issue #910)", async () => {
+  const space = workspace();
+  const fake = fakeFactory();
+  const daemon = await startDaemon({ socketPath: space.socket, factory: fake.factory });
+  const holder = saveParent(emptyParent('pi', 'holder-of-channels', '/tmp', { host: 'machine' }));
+  const at = new Date().toISOString();
+  upsertChild(holder.id, { id: 'kid-channels', name: 'kid', kind: 'claude', harness: 'claude-code', paneId: 'w1:p5', host: 'local', origin: 'spawn', startedAt: at, lastStatus: 'idle', statusChangedAt: at, lastBusyAt: at, depth: 1 });
+  saveParent(emptyParent('pi', 'child-with-channels', '/tmp', { host: 'machine' }));
+  const channels = ['server:bellwether', 'plugin:example@example-market'];
+  const client = await DaemonClient.connect({ ...parent('child-with-channels'), childId: 'kid-channels', channels }, { home: space.home, spawn: false });
+  assert.deepEqual(readParent(holder.id)?.children[0]?.channels, channels);
   await client.close();
   await daemon.close();
   space.cleanup();

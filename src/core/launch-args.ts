@@ -22,8 +22,11 @@
 // its child's line only as far as its own line already runs. Narrowing needs
 // no card.
 import { argValue } from './args.ts';
+import type { SettingsDocument } from './claude-hooks.ts';
 import { requireHarness } from './harnesses/index.ts';
 import type { HarnessArguments } from './harnesses/types.ts';
+import type { OwnSettings } from './own-settings.ts';
+import { guardedKeys, settingAt, widenedKeys } from './settings-widening.ts';
 import type { ArgChange, ArgChangeRecord, ArgPlan } from './types.ts';
 
 /** A refusal an argument change earns, in the sentence a caller reads. */
@@ -393,37 +396,47 @@ export function givenArgsRefusal(lead: string, spawner: { kind: string; line?: r
   return `${lead} args would widen what it may do without asking (${wideningBetween(childKind, before, after).join(', ')}), and ${why}. Drop it from args, spawn from a session whose own line carries it, or ask the operator.`;
 }
 
-/** The value at a dotted key of a settings document. */
-function settingAt(document: unknown, key: string): unknown {
-  return key.split('.').reduce<unknown>((value, part) => (value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined), document);
-}
-
 /**
  * Why a spawn or a resume may not merge these settings documents, each inline
  * JSON from the caller's `args`, or undefined when none widens. A permission
  * mode is judged against the spawning session's own line, as the flag is. A
  * rule, a directory or a skipped prompt has to come as its flag, where the
- * flag check applies.
+ * flag check applies. Every other key passes only as src/core/own-settings.ts
+ * lists, and `own` reads the spawning session's settings only for a document
+ * that needs them (issue #909). `what` names the document in the refusal.
  */
-export function givenSettingsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, documents: readonly string[]): string | undefined {
+export function givenSettingsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, documents: readonly string[], own: () => OwnSettings, what = 'the --settings document in args', flagged = true): string | undefined {
   const spec = specOf(childKind)?.settings;
   if (!spec) return undefined;
   const said = new Map<string, string>();
-  for (const text of documents) {
-    const document: unknown = JSON.parse(text);
+  const parsed = documents.map((text) => JSON.parse(text) as SettingsDocument);
+  // A spawner of a harness with no such settings, such as pi, limits none, as for the flags.
+  // A route has no flag to move a rule to, so its keys are judged against the spawner's settings like any other.
+  const empty = (value: unknown): boolean => value === undefined || value === false || value === null || (Array.isArray(value) && !value.length);
+  const byFlag = flagged ? spec.refused : [];
+  const handled = new Set([spec.mode.key, ...byFlag.map(({ key }) => key), ...spec.refused.filter(({ key }) => parsed.every((document) => empty(settingAt(document, key)))).map(({ key }) => key)]);
+  const guarded = specOf(spawner.kind)?.settings ? parsed.flatMap((document) => guardedKeys(document, handled)) : [];
+  const read = guarded.length ? own() : undefined;
+  if (read && 'unreadable' in read) {
+    return `${lead} ${what} sets ${[...new Set(guarded)].join(', ')}, and Bellwether can't read this session's own settings to compare: ${read.unreadable}. Fix that, or drop these keys from the document.`;
+  }
+  const beyond = read ? [...new Set(parsed.flatMap((document) => widenedKeys(read.settings, document, handled)))] : [];
+  for (const document of parsed) {
     const mode = settingAt(document, spec.mode.key);
     if (mode !== undefined && parentAllows(spawner, childKind, [], [spec.mode.flag, String(mode)])) {
       said.set(spec.mode.key, spec.mode.flag);
     }
-    for (const { key, flag } of spec.refused) {
-      const value = settingAt(document, key);
-      if (value === undefined || value === false || value === null || (Array.isArray(value) && !value.length)) continue;
-      said.set(key, flag);
+    for (const { key, flag } of byFlag) {
+      if (!empty(settingAt(document, key))) said.set(key, flag);
     }
   }
-  if (!said.size) return undefined;
-  const keys = [...said].map(([key, flag]) => `${key} (pass ${flag} in args instead)`);
-  return `${lead} the --settings document in args widens what it may do without asking, with ${keys.join(', ')}. A flag in args is checked against this session's own launch line. Drop these keys from the document.`;
+  if (!said.size && !beyond.length) return undefined;
+  const keys = [...[...said].map(([key, flag]) => `${key} (pass ${flag} in args instead)`), ...beyond];
+  const why = [
+    ...(said.size ? ["A flag in args is checked against this session's own launch line."] : []),
+    ...(beyond.length ? [`Bellwether passes on a key it knows to be harmless, or one that stays within this session's own settings, and ${beyond.join(', ')} is neither.`] : []),
+  ];
+  return `${lead} ${what} widens what it may do without asking, with ${keys.join(', ')}. ${why.join(' ')} Drop these keys from the document.`;
 }
 
 /** How the caller stands to the session a change is made for. */

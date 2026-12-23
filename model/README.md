@@ -1058,6 +1058,6 @@ A far child's self-compaction crosses as a relay report that names `compact`, as
 | `NeverTypesInATurn` | Breaks on `Ask, Deliver, Take, Type`, with `CheckStatus` off | **Holds**, 112 distinct states | **The gate reads herdr's status.** The wait ending is not enough, because another turn can start before the act types. |
 | `NeverTypesOverADraft` | Breaks on `Ask, Deliver, TurnEnds, Drafts, Take, Type`, with `CheckDraft` off | **Holds**, 112 distinct states | **The gate reads the input box.** A draft stalls the request with nothing typed. |
 | `AtMostOnce` | Breaks with `Claim` off (two acts on one request), with `Resume` off (a new daemon types an acted request again), and with `Dedupe` off (a redelivery) | **Holds**, 112 distinct states | **One take, one keystroke.** The act takes the request first, an act a daemon lost ends as stalled, and the record keeps the receipt. |
-| `ReportedOnProof` | Breaks on `Ask, Deliver, TurnEnds, Take, Type, Answer`, with `Proof` off | **Holds**, 112 distinct states | **Only the boundary answers.** A push or a keystroke that returned proves nothing (commit 4d72f409). |
+| `ReportedOnProof` | Breaks on `Ask, Deliver, TurnEnds, Take, Type, Answer`, with `Proof` off | **Holds**, 112 distinct states | **Only the boundary answers.** A push or a keystroke that returned proves nothing (commit ca4d4c9c). |
 
 `Compact.cfg` runs the four invariants together, and each `Compact-<Invariant>.cfg` runs one alone. The calibrations are the six `Compact<Name>-<Invariant>.cfg` files, run through `model/run-all.sh`.

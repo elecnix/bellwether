@@ -68,7 +68,7 @@ import { freedEntry, freedNotice, peerLaunchNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
-import { ArgRefused, argWords, decideArgs, planTokens, type ArgDecision, type ArgWho } from './launch-args.ts';
+import { addedDirs, ArgRefused, argWords, decideArgs, planTokens, type ArgDecision, type ArgWho } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
 import { NO_INBOX_REFUSAL, ackCard, argCardAgent, postCard, postedCard, waitOnCard, wideningText, wideningTitle, type ArgCardAnswer } from './ask-card.ts';
 import { LaunchEnvRefused } from './channel-env.ts';
@@ -79,7 +79,7 @@ import { joinDuplicate } from './duplicates.ts';
 import { sameSession } from './pane-fate.ts';
 import { readRelayRecord, removeRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
-import { emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
+import { describeDecisions, takeUntoldDecisions, emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
 import { holdsSession, resumeArgs, sessionOf, type HarnessSession } from './resume.ts';
 import { clearRetirement } from './retire.ts';
 import { APPROVAL_BOUND_MS, RESTART_DEFER_MS, restartAnswered, restartApproved, restartArmed, restartAwaitingCard, restartDisarmed, restartFailedEnds, restartFromAfarRequested, restartPhase, restartRanSince, restartRequested, restartStalled, restartTaken, waitStatusSeen } from './requests.ts';
@@ -93,7 +93,7 @@ import { CONSULT_DELIVER_ENV, consultEnvironment, knowledgeKey } from './knowled
 import { learnLaunch } from './knowledge-lineage.ts';
 import { peerBookHolding, sessionAddresses } from './peers.ts';
 import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfAnyArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
-import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
+import { watchStartup, type ApprovedDirs, type StartupWatch } from './startup-dialogs.ts';
 import { claudeTranscriptPath, sessionFrom } from './transcript.ts';
 import { readAppended } from './transcript-cursor.ts';
 import { PLUGIN_FAILURE_WINDOW_MS, pluginCacheWindow, skippedServers, type PluginFailure } from './plugin-cache.ts';
@@ -642,6 +642,8 @@ export interface RestartOptions {
    * known (issue #561).
    */
   channels?: ChannelOutcome;
+  /** The directories the operator approved for a restart that carries no change of its own, as one for a parent on another machine does. */
+  approvedDirs?: ApprovedDirs;
   /** The words the session reads once it comes back. Absent, the restart sends no nudge. */
   nudge?: string;
   /** When the reply to the call that asked must go, in epoch ms. A nudge still waiting then goes on without it. Absent for a deferred act, which has no reply to give. */
@@ -1070,7 +1072,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
         holdEvents(entry, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
       });
       // The watch opens before the start: the dialog appears with the harness.
-      startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart' });
+      startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart', approved: options.approvedDirs ?? approvedDirs(options.change?.args, child.cwd), addsDirs: addedDirs(argumentPlan.extra).length > 0 });
     }
     const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider, args: argumentPlan.extra }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
     const place = inPlace ? { inPlace: tabStart(child.cwd, env) } : {};
@@ -1115,6 +1117,16 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   logRestart({ outcome: 'restarted', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: session.value, ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
   const landed = opened?.workspaceId ?? workspaceId;
   return { target: 'child', id: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: session.value, kind: child.kind, command: commandWords(child.kind, resume, launch), route: routeMove(child.route, launch), ...channelOutcome(launching, child.kind), ...(argumentPlan.words ? { argChange: argumentPlan.words } : {}), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
+}
+
+/**
+ * The directories the operator approved on the card for this restart, or
+ * undefined when the restart has no card. A directory an earlier restart or a
+ * spawn put on the line is not among them.
+ */
+export function approvedDirs(change: RestartArgChange | undefined, cwd: string | undefined): ApprovedDirs | undefined {
+  const dirs = addedDirs(change?.add ?? []);
+  return change?.approval && dirs.length ? { card: change.approval.card, dirs, ...(cwd ? { cwd } : {}) } : undefined;
 }
 
 /** Put on a record that a restart closed the child's pane and could not start it again. */
@@ -1283,6 +1295,12 @@ export interface RelayRestartChild {
   depth: number;
   maxDepth?: number;
   reads?: string[];
+  /**
+   * The directories the operator approved on the card for this restart, so that
+   * machine answers Claude Code's question about them Yes. A daemon there that
+   * predates the field answers No and says so.
+   */
+  approvedDirs?: ApprovedDirs;
   /** Whether the parent holds the child by adoption, so a kept pane stays one the person opened (issue #419). */
   adopted?: boolean;
   session: { kind: string; value: string };
@@ -1494,6 +1512,8 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       ...(child.model ? { model: { provider: child.model.provider, id: child.model.id } } : {}),
       ...(child.bareModel ? { bareModel: child.bareModel } : {}),
       change: { via: change.via, model: change.model, keyFile: change.keyFile, provider: change.provider },
+      // A relative directory is that machine's to resolve, against the child's folder there.
+      ...(approvedDirs(change.args, undefined) ? { approvedDirs: approvedDirs(change.args, undefined) } : {}),
       // Only what the caller asked to change crosses. The list and the plan an
       // earlier launch kept are that machine's to read, because it is where
       // the child runs and where an entry has to be able to load (issue #574).
@@ -1877,7 +1897,7 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
   }
   try {
     const outcome = await withChildLock(childId, `${wanted.name} (child ${childId})`, `restart of ${wanted.name} for a parent on another machine`, () =>
-      restartInPlace(client, store, held, session, launch, hooks, { wait: options.waitTimeoutMs !== undefined, ...(options.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.waitTimeoutMs }), ...(decided ? { channels: decided } : {}) }), undefined, undefined, { action: 'restarted' });
+      restartInPlace(client, store, held, session, launch, hooks, { wait: options.waitTimeoutMs !== undefined, ...(options.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.waitTimeoutMs }), ...(decided ? { channels: decided } : {}), ...(wanted.approvedDirs ? { approvedDirs: { ...wanted.approvedDirs, ...(cwd ? { cwd } : {}) } } : {}) }), undefined, undefined, { action: 'restarted' });
     const record: RelayRestartRecord = {
       paneId: held.paneId,
       ...(held.route ? { route: held.route } : {}),
@@ -2559,7 +2579,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       });
     }
     // The channel flag always asks its question, and the new pane is the daemon's own to answer.
-    if (plan.kind === 'claude') startup = await watchStartup(client, newPane, undefined, { timeoutMs: hooks.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, redrawMs: hooks.redrawMs });
+    if (plan.kind === 'claude') startup = await watchStartup(client, newPane, undefined, { timeoutMs: hooks.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, redrawMs: hooks.redrawMs, approved: approvedDirs(change.args, record.cwd), addsDirs: addedDirs(argumentPlan.extra).length > 0 });
     // A kept pane's line carries what its tab would have carried, and clears
     // the route variables this launch does not set, so a session that left a
     // route no longer reports one.
@@ -2570,6 +2590,15 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     if (startup) {
       await startup.answer();
       startup.close();
+      // A session has no child record to keep a decision on, so it reads in its notice which directory it did not get.
+      const without = startup.decisions.filter((decision) => decision.dialog === 'add-dir');
+      if (without.length) {
+        const words = describeDecisions('this session', without);
+        mutateParent(record.id, (parentRecord) => {
+          const before = parentRecord.restartNotice;
+          parentRecord.restartNotice = before && !before.toldAt ? { ...before, text: `${before.text}\n${words}` } : { at: new Date().toISOString(), text: words };
+        });
+      }
     }
   } catch (error) {
     startup?.close();
@@ -2911,7 +2940,9 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
     const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}), ...nudging, argWho });
     const where = outcome.samePane ? `kept ${paneWords(outcome)} and started ${outcome.kind} there` : `closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
-    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.argChange ?? ''}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.modelNote ? `\n${outcome.modelNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    const { taken } = takeUntoldDecisions(resolved.parent.id, resolved.child.id);
+    const decided = taken.length ? `\n${describeDecisions(outcome.name, taken)}` : '';
+    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.argChange ?? ''}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.modelNote ? `\n${outcome.modelNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}${decided}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (resolved.kind === 'parent') {
     // A session restarts itself under a change as a child does: the request is

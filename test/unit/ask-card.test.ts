@@ -241,7 +241,7 @@ test('the recommendation in the text gives the observed fact and names Decline',
 });
 
 test('a name that reads as an issue number stays out of the title and the first paragraph, and is given below', () => {
-  for (const name of ['bug-1204', 'fix-#871', 'fix #12', '#7', 'pr-200-review']) {
+  for (const name of ['bug-1204', 'fix-#871', 'fix #12', '#7', 'pr-200-review', 'issue-12', 'worker-2']) {
     const title = wideningTitle(name, 'claude');
     assert.match(title, /^A Claude Code session must ask you/, name);
     const text = wideningText(name, ['--verbose'], [], ['--verbose'], { paneId: 'w1:p3', kind: 'claude' });
@@ -252,8 +252,8 @@ test('a name that reads as an issue number stays out of the title and the first 
   }
 });
 
-test('a name with no # and no three digits in a row is used as it is', () => {
-  for (const name of ['worker', 'bw-card-clear', 'cc-azure-panda-81']) {
+test('a name with no digit and no # is used as it is', () => {
+  for (const name of ['worker', 'bw-card-clear']) {
     assert.ok(wideningTitle(name, 'claude').startsWith(`${name} must ask you`), name);
     const text = wideningText(name, ['--verbose'], [], ['--verbose'], { kind: 'claude' });
     assert.ok(text.split('\n')[0]?.includes(`the agent **${name}**`), name);

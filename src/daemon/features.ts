@@ -65,6 +65,7 @@ const PR_AGENT_COMPACT = 906;
 /** The pull request that carries the bare model across a restart of a child on another machine (issue #883). */
 const PR_FAR_RESTART_BARE_MODEL = 887;
 const PR_CLAIM_NESTING = 894;
+const PR_APPROVAL_CARD = 916;
 /** The pull request that finds a resume target in a child record or its transcript (issue #861). Set when it opens. */
 const PR_RESUME_TRANSCRIPT = 865;
 /** The pull request that has a restart nudge the session it brought back. */
@@ -819,6 +820,11 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.45', {
     'hello.harnessPid': "A session's hello specifies its harness's process, so a daemon keeps a child's claim on its id when the session changed in place, as after a /clear, and refuses it from a run nested under the child's harness.",
   }, [PR_CLAIM_NESTING]),
+  // A restart of a far child carries the directories the operator approved on its card. A daemon that predates the
+  // field answers Claude Code's question No, and the reply says which directory the child did not get.
+  ...brought('argument', 6, '0.1.47', {
+    'relay-restart.approvedDirs': 'A directory the operator approved on a card for a child on another machine is added there, and nothing else is.',
+  }, [PR_APPROVAL_CARD]),
   // A session compacts itself, or its parent compacts a child (agent_compact). A daemon that predates the tool
   // answers unknown_tool, so the client refuses the call by name with the release that brings it.
   ...brought('tool', 6, '0.1.47', {

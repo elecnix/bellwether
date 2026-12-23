@@ -32,6 +32,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { cardAgent, cardPlace, inboxFetch } from './open-cards.ts';
 import { executables, installCandidates, pathCandidates } from './binaries.ts';
+import { addedDirs } from './launch-args.ts';
 import { harnessNamed } from './harnesses/index.ts';
 import { herdrLink } from './spawn.ts';
 import type { RestartCard } from './types.ts';
@@ -372,9 +373,9 @@ export function wideningTitle(name: string, kind = ''): string {
   return `${who} must ask you first today, and wants to restart with wider permissions`;
 }
 
-/** Whether a name reads as an issue number, such as `fix-#871` or `bug-1204`, in a title or an opening paragraph. */
+/** Whether a name may read as an issue number in a title or an opening paragraph: any name with a digit or a `#`. */
 function readsAsNumber(name: string): boolean {
-  return /#|\d{3}/.test(name);
+  return /[#\d]/.test(name);
 }
 
 /** The harness as a person calls it, or plain words for one the registry does not know. */
@@ -392,7 +393,6 @@ const EFFECTS: Record<string, string> = {
   '--dangerously-skip-permissions': 'run any command and change any file',
   '--allow-dangerously-skip-permissions': 'turn off its own permission questions',
   '--permission-mode': 'decide on its own to do things it now asks you about',
-  '--add-dir': 'read and change files in that directory',
   '--allowedTools': 'use those tools',
 };
 
@@ -422,7 +422,8 @@ export function wideningText(name: string, added: readonly string[], current: re
     '',
     'Without asking you, it could then:',
     '',
-    ...widenings.map((widening) => `- ${EFFECTS[widening.split(' ')[0] ?? ''] ?? 'do more'} (\`${widening}\`)`),
+    ...widenings.flatMap((widening) => (widening.startsWith('--add-dir ') ? [] : [`- ${EFFECTS[widening.split(' ')[0] ?? ''] ?? 'do more'} (\`${widening}\`)`])),
+    ...addedDirs(added).map((dir) => `- work in the directory \`${dir}\`: read, change and run what is in it. Claude Code asks whether to trust it, and your approval answers yes for exactly this directory and this restart.`),
     '',
     'The flags it asks to add:',
     '',

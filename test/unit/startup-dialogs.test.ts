@@ -2,9 +2,12 @@
 // screen shows, and which key moves toward the accepting option. The last
 // cases read screens copied from a real Claude Code 2.1.332 pane.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { answerKey, CLAUDE_STARTUP, confirms, detectDialog, dialogPath, dialogQuestion, keyToward, optionBlock } from '../../src/core/startup-dialogs.ts';
-import { CHANNEL_ACCEPT_SELECTED, CHANNEL_EXIT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, DANGEROUS_RM_QUESTION, OUTSIDE_READ_QUESTION, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, UNKNOWN_STARTUP_QUESTION } from '../fixtures/claude-screens.ts';
+import { answerKey, CLAUDE_STARTUP, confirms, detectDialog, dialogPath, dialogQuestion, keyToward, optionBlock, dialogDirectory, directoryApproved } from '../../src/core/startup-dialogs.ts';
+import { CHANNEL_ACCEPT_SELECTED, CHANNEL_EXIT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, DANGEROUS_RM_QUESTION, OUTSIDE_READ_QUESTION, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, UNKNOWN_STARTUP_QUESTION, TRUST_FOLDER_357, TRUST_REPOSITORY_357, addedDirScreen } from '../fixtures/claude-screens.ts';
 
 const TRUST_ACCEPT = 'Yes, I trust this folder';
 const CHANNEL_ACCEPT = 'I am using this for local development';
@@ -150,9 +153,40 @@ test('a block with the marker on two options gets no key, not even its digit', (
 });
 
 test('every Claude Code dialog names a line its screen shows, so its options have an anchor', () => {
-  const screens: Record<string, string> = { trust: TRUST_NO_SELECTED, channel: CHANNEL_ACCEPT_SELECTED, 'outside-read': OUTSIDE_READ_QUESTION, 'dangerous-rm': DANGEROUS_RM_QUESTION };
+  const screens: Record<string, string> = { trust: TRUST_NO_SELECTED, channel: CHANNEL_ACCEPT_SELECTED, 'outside-read': OUTSIDE_READ_QUESTION, 'dangerous-rm': DANGEROUS_RM_QUESTION, 'add-dir': addedDirScreen('/srv/example-added') };
   for (const dialog of CLAUDE_STARTUP.dialogs) {
     const screen = screens[dialog.id] ?? '';
     assert.ok(optionBlock(screen, dialog.shows), `${dialog.id} has an option block under its own line`);
   }
+});
+
+test('Claude Code 2.1.357 words the trust question for a folder and for a worktree, and both are answered by label', () => {
+  const trust = CLAUDE_STARTUP.dialogs.find((dialog) => dialog.id === 'trust') as { shows: RegExp; accept: string | readonly string[] };
+  for (const [screen, label] of [[TRUST_FOLDER_357, 'Yes, I trust this folder'], [TRUST_REPOSITORY_357, 'Yes, I trust this repository']] as const) {
+    assert.equal(detectDialog(screen), 'trust', label);
+    assert.ok([trust.accept].flat().includes(label), label);
+    assert.equal(keyToward(screen, label, trust.shows), 'Down', label);
+    assert.equal(keyToward(screen.replace(' ❯ No, exit\n   Yes', '   No, exit\n ❯ Yes'), label, trust.shows), 'Enter', label);
+  }
+  // Trusting the home folder along with a repository is a wider grant, which no entry answers.
+  assert.equal(detectDialog(TRUST_REPOSITORY_357.replace('Trust this repository?', 'Trust this repository and your home folder?')), undefined);
+});
+
+test('the question about an added directory names it, and only the approved directory is answered Yes', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-add-dir-')));
+  fs.mkdirSync(path.join(dir, 'a'));
+  fs.symlinkSync(path.join(dir, 'a'), path.join(dir, 'link'));
+  const screen = addedDirScreen(path.join(dir, 'a'));
+  assert.equal(detectDialog(screen), 'add-dir');
+  assert.equal(dialogDirectory(screen), path.join(dir, 'a'));
+  const approved = (...dirs: string[]): boolean => directoryApproved(path.join(dir, 'a'), { card: 'card-1', dirs, cwd: dir });
+  assert.equal(approved(path.join(dir, 'a')), true);
+  assert.equal(approved('a'), true, 'a relative path is resolved against the folder');
+  assert.equal(approved(path.join(dir, 'link')), true, 'and a link to what it points at');
+  assert.equal(approved(dir), false, 'the folder above is another directory');
+  assert.equal(approved(path.join(dir, 'a', 'b')), false);
+  assert.equal(directoryApproved(path.join(dir, 'a'), undefined), false);
+  // A path the screen wraps reads as something else, which nothing approved.
+  const wrapped = screen.replace(path.join(dir, 'a'), `${dir}\n /a`);
+  assert.equal(dialogDirectory(wrapped), path.join(dir, 'a'));
 });

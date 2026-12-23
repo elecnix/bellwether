@@ -140,6 +140,20 @@ function flagValues(tokens: readonly string[], flag: string, split: boolean): st
   return found;
 }
 
+/** Every directory a line's `--add-dir` names, which takes one or several, in either form. */
+export function addedDirs(tokens: readonly string[]): string[] {
+  const found: string[] = [];
+  let taking = false;
+  for (const token of tokens) {
+    if (token === '--') break;
+    if (token.startsWith('-')) {
+      taking = token === '--add-dir';
+      if (token.startsWith('--add-dir=')) found.push(token.slice('--add-dir='.length));
+    } else if (taking) found.push(token);
+  }
+  return found.filter(Boolean);
+}
+
 /** Whether a line carries a flag, in either form, with or without a value. */
 export function carriesFlag(tokens: readonly string[], flag: string): boolean {
   return tokens.some((token) => token === flag || token.startsWith(`${flag}=`));
@@ -506,6 +520,10 @@ export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan
   const before = subject.argv ?? current;
   const after = [...withoutFlags(before, new Set([...removed, ...addedFlags]), values), ...added];
   const widenings = wideningBetween(kind, before, after);
+  // A directory already on the line is still asked about at every start, and only a
+  // card answers Yes, so a session that names one for itself gets a card for it.
+  const dirs = addedDirs(read.add.flatMap((one) => one.tokens));
+  if (who.kind !== 'parent' && dirs.length && !widenings.some((one) => one.startsWith('--add-dir '))) widenings.push(`--add-dir ${dirs.join(', ')}`);
   if (widenings.length && !who.approved) {
     if (who.kind === 'parent') {
       const refused = who.parent ? parentAllows(who.parent, kind, before, after) : undefined;

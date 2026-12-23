@@ -5,7 +5,7 @@
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
-import { givenArgsRefusal, givenSettingsRefusal, planTokens, spawnBase, spawnPlan } from './launch-args.ts';
+import { addedDirs, givenArgsRefusal, givenSettingsRefusal, planTokens, spawnBase, spawnPlan } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
 import { ownSettings, routeSettingsRefusal } from './own-settings.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
@@ -429,7 +429,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     if (dialogs) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume' });
+      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume', addsDirs: addedDirs(planTokens(kind, child.argPlan)).length > 0 });
     }
     upsertChild(parent.id, child);
 

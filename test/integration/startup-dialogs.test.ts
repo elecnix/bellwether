@@ -12,16 +12,18 @@ import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
+import { watchStartup } from '../../src/core/startup-dialogs.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import { startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, harnessStart } from '../fixtures/fake-herdr.ts';
-import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt } from '../fixtures/claude-screens.ts';
+import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, addedDirScreen } from '../fixtures/claude-screens.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
 const PANE = 'w1:p1';
 const SESSION = '2ec67aeb-f5b3-4cdc-bedf-eab67f3462ab';
 
-type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited';
+type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited' | 'dir-no' | 'dir-yes';
+const ADDED = '/srv/example-added';
 
 const TEXT: Record<Screen, string> = {
   'trust-no': TRUST_NO_SELECTED,
@@ -31,6 +33,8 @@ const TEXT: Record<Screen, string> = {
   prompt: CLAUDE_PROMPT,
   permission: PERMISSION_QUESTION,
   exited: '$ ',
+  'dir-no': addedDirScreen(ADDED),
+  'dir-yes': addedDirScreen(ADDED, true),
 };
 
 /**
@@ -93,6 +97,8 @@ class ClaudePane {
     if (this.screen === 'trust-no' && key === 'Down') this.screen = 'trust-yes';
     else if (this.screen === 'trust-no' && key === 'Enter') this.screen = 'exited';
     else if (this.screen === 'trust-yes' && key === 'Enter') this.screen = 'channel';
+    else if (this.screen === 'dir-no' && key === 'Down') this.screen = 'dir-yes';
+    else if ((this.screen === 'dir-no' || this.screen === 'dir-yes') && key === 'Enter') this.screen = 'channel';
     // The channel question takes the digit of an option wherever its cursor is.
     else if (this.screen === 'channel' && key === 'Down') this.screen = 'channel-exit';
     else if (this.screen === 'channel-exit' && key === 'Up') this.screen = 'channel';
@@ -397,5 +403,40 @@ test('the startup hold ends as activity, so the inactivity clock starts when the
     assert.ok(Date.parse(record.lastBusyAt) - Date.parse(record.startedAt) >= 100, 'the activity time moved past the spawn time');
   } finally {
     await r.stop();
+  }
+});
+
+test('a spawn that adds a directory is asked about it, takes the selected No, and says which directory it did not get', async () => {
+  const pane = new ClaudePane('dir-no');
+  const r = await rig(pane);
+  try {
+    // The parent holds the directory on its own line, which never stands for the operator's approval.
+    r.parent.argv = ['--add-dir', ADDED];
+    saveParent(r.parent);
+    const { child, decisions } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000, args: ['--add-dir', ADDED] });
+    assert.equal(pane.screen, 'prompt');
+    // Enter on the selected No: no arrow ever moved onto Yes.
+    assert.deepEqual(pane.keys, [{ key: 'Enter', on: 'dir-no' }, { key: '1', on: 'channel' }]);
+    assert.deepEqual(decisions?.map(({ dialog, outcome, path }) => ({ dialog, outcome, path })), [{ dialog: 'add-dir', outcome: 'declined', path: ADDED }]);
+    assert.equal(readParent(r.parent.id)?.children.find((entry) => entry.id === child.id)?.decisions?.length, 1);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('the operator\'s card for this start and this directory answers Yes, and a card for another directory does not', async () => {
+  for (const [dirs, keys, outcome] of [[[ADDED], ['Down', 'Enter', '1'], 'accepted'], [['/srv/other'], ['Enter', '1'], 'declined']] as const) {
+    const pane = new ClaudePane('dir-no');
+    const r = await rig(pane);
+    try {
+      const watch = await watchStartup(r.client, PANE, undefined, { redrawMs: 10, timeoutMs: 5_000, approved: { card: 'card-1', dirs }, addsDirs: true });
+      pane.setStatus('blocked');
+      await watch.answer();
+      watch.close();
+      assert.deepEqual(pane.keys.map(({ key }) => key), keys);
+      assert.deepEqual(watch.decisions.map((decision) => [decision.outcome, decision.path]), [[outcome, ADDED]]);
+    } finally {
+      await r.stop();
+    }
   }
 });

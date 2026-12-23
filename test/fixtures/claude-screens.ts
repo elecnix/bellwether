@@ -172,3 +172,52 @@ export function backgroundWorkQuestion(tasks: number, options: { detachFirst?: b
   const choices = labels.map((label, index) => (index === 0 ? ` ❯ ${index + 1}. ${label}` : `   ${index + 1}. ${label}`));
   return [' Background work is running', '', ' The following will stop when you exit:', ...rows, '', ...choices].join('\n');
 }
+
+// Claude Code 2.1.357, captured from a real pane at 110 columns: the folder-trust
+// question for a folder, the one for a worktree, and the question about a
+// directory --add-dir names that the session has not trusted.
+export const TRUST_FOLDER_357 = `──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /var/tmp/bw-dlg/repo
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+`;
+
+export const TRUST_REPOSITORY_357 = `──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ /var/tmp/bw-dlg/repo
+ Opened from /var/tmp/bw-dlg/wt
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel
+`;
+
+export const addedDirScreen = (dir: string, yes = false): string => `──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Adding a new directory:
+
+ ${dir}
+
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+
+ Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can
+ run commands, and so can the git settings of its repository. Your answer holds for this session. Starting
+ Claude Code in this directory and trusting it there lasts, and covers its whole repository or everything
+ below it.
+
+ Learn more
+
+ ${yes ? '  No, start without it\n ❯ Yes, add it' : '❯ No, start without it\n   Yes, add it'}
+
+ enter to confirm · esc to exit
+`;

@@ -124,6 +124,7 @@ export function describeDecisions(name: string, decisions: readonly DialogDecisi
     .map((decision) => {
       seen.push(decision);
       const keys = `keys ${decision.keys.join(', ')}`;
+      if (decision.dialog === 'add-dir' && decision.outcome === 'declined') return `${name} did not get the directory ${decision.path ?? 'its launch line added'}: Bellwether answered ${decision.name} with "${decision.answer}" (${keys}), and it ${decision.decided}. To get it, ${name} asks for itself with agent_restart add_args ["--add-dir", "${decision.path ?? '<dir>'}"], which posts a card for the operator.`;
       if (decision.outcome !== 'declined') return `Bellwether answered ${decision.name} for ${name}, "${decision.question}", with "${decision.answer}" (${keys}): it ${decision.decided}.`;
       if (!decision.path) return `Bellwether declined for ${name}: ${decision.name}, "${decision.question}", answered "${decision.answer}" (${keys}). It ${decision.decided}. The child was told No and goes on without it; tell it another way with agent_send.`;
       const times = seen.filter((entry) => entry.outcome === 'declined' && entry.path === decision.path).length;

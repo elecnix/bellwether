@@ -229,6 +229,11 @@ test('a route on another machine hands claude one settings document, which that 
   // Claude Code, so neither side is dropped.
   const credential = { apiKeyHelper: '/usr/local/bin/example-far-token', modelOverrides: { 'claude-opus-5': 'example-fast[1m]' } };
   const w = await homes(t, { farRoutes: { 'example-router': { ...FAR_ROUTER, harnessArgs: { claude: ['--settings', JSON.stringify(credential)] } } } });
+  // The spawning session runs with the same credential, which is what lets it hand the route's to a child (issue #909).
+  const own = path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'settings.json');
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, JSON.stringify(credential));
+  t.after(() => fs.rmSync(own, { force: true }));
   const holder = parent();
   const ops = remoteOps(machines);
   const { child } = await spawnChild(w.client, holder, { kind: 'claude', name: 'credentialed', host: 'child-box', via: 'example-router', model: 'example-fast' }, undefined, {

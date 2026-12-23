@@ -124,7 +124,7 @@ test("a settings document that widens nothing passes, a mode no wider than the s
   isolate(t, 'bellwether-spawn-widening-settings-ok-');
   const { client } = await herdr(t);
   const record = session('settings-allowed', { argv: ['claude', '--permission-mode', 'acceptEdits'] });
-  const document = JSON.stringify({ permissions: { defaultMode: 'acceptEdits', deny: ['Bash'], allow: [], additionalDirectories: [] }, skipDangerousModePermissionPrompt: false, env: { EXAMPLE: '1' } });
+  const document = JSON.stringify({ permissions: { defaultMode: 'acceptEdits', deny: ['Bash'], allow: [], additionalDirectories: [] }, skipDangerousModePermissionPrompt: false, effortLevel: 'high' });
   const { child } = await spawnChild(client, record, spawn(['--settings', document]));
   assert.equal(child.name, 'worker');
 });

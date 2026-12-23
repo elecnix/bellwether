@@ -401,40 +401,42 @@ export function givenArgsRefusal(lead: string, spawner: { kind: string; line?: r
  * JSON from the caller's `args`, or undefined when none widens. A permission
  * mode is judged against the spawning session's own line, as the flag is. A
  * rule, a directory or a skipped prompt has to come as its flag, where the
- * flag check applies. The sandbox, autoMode and hooks have no flag, so each is
- * compared with the spawning session's own settings, which `own` reads only
- * for a document that holds one of them (issue #909).
+ * flag check applies. Every other key passes only as src/core/own-settings.ts
+ * lists, and `own` reads the spawning session's settings only for a document
+ * that needs them (issue #909). `what` names the document in the refusal.
  */
-export function givenSettingsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, documents: readonly string[], own: () => OwnSettings): string | undefined {
+export function givenSettingsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, documents: readonly string[], own: () => OwnSettings, what = 'the --settings document in args', flagged = true): string | undefined {
   const spec = specOf(childKind)?.settings;
   if (!spec) return undefined;
   const said = new Map<string, string>();
   const parsed = documents.map((text) => JSON.parse(text) as SettingsDocument);
   // A spawner of a harness with no such settings, such as pi, limits none, as for the flags.
-  const guarded = specOf(spawner.kind)?.settings ? parsed.flatMap(guardedKeys) : [];
+  // A route has no flag to move a rule to, so its keys are judged against the spawner's settings like any other.
+  const empty = (value: unknown): boolean => value === undefined || value === false || value === null || (Array.isArray(value) && !value.length);
+  const byFlag = flagged ? spec.refused : [];
+  const handled = new Set([spec.mode.key, ...byFlag.map(({ key }) => key), ...spec.refused.filter(({ key }) => parsed.every((document) => empty(settingAt(document, key)))).map(({ key }) => key)]);
+  const guarded = specOf(spawner.kind)?.settings ? parsed.flatMap((document) => guardedKeys(document, handled)) : [];
   const read = guarded.length ? own() : undefined;
   if (read && 'unreadable' in read) {
-    return `${lead} the --settings document in args sets ${[...new Set(guarded)].join(', ')}, and Bellwether can't read this session's own settings to compare: ${read.unreadable}. Fix that, or drop these keys from the document.`;
+    return `${lead} ${what} sets ${[...new Set(guarded)].join(', ')}, and Bellwether can't read this session's own settings to compare: ${read.unreadable}. Fix that, or drop these keys from the document.`;
   }
-  const beyond = read ? [...new Set(parsed.flatMap((document) => widenedKeys(read.settings, document)))] : [];
+  const beyond = read ? [...new Set(parsed.flatMap((document) => widenedKeys(read.settings, document, handled)))] : [];
   for (const document of parsed) {
     const mode = settingAt(document, spec.mode.key);
     if (mode !== undefined && parentAllows(spawner, childKind, [], [spec.mode.flag, String(mode)])) {
       said.set(spec.mode.key, spec.mode.flag);
     }
-    for (const { key, flag } of spec.refused) {
-      const value = settingAt(document, key);
-      if (value === undefined || value === false || value === null || (Array.isArray(value) && !value.length)) continue;
-      said.set(key, flag);
+    for (const { key, flag } of byFlag) {
+      if (!empty(settingAt(document, key))) said.set(key, flag);
     }
   }
   if (!said.size && !beyond.length) return undefined;
   const keys = [...[...said].map(([key, flag]) => `${key} (pass ${flag} in args instead)`), ...beyond];
   const why = [
     ...(said.size ? ["A flag in args is checked against this session's own launch line."] : []),
-    ...(beyond.length ? [`This session's own settings don't carry what ${beyond.join(', ')} would give.`] : []),
+    ...(beyond.length ? [`Bellwether passes on a key it knows to be harmless, or one that stays within this session's own settings, and ${beyond.join(', ')} is neither.`] : []),
   ];
-  return `${lead} the --settings document in args widens what it may do without asking, with ${keys.join(', ')}. ${why.join(' ')} Drop these keys from the document.`;
+  return `${lead} ${what} widens what it may do without asking, with ${keys.join(', ')}. ${why.join(' ')} Drop these keys from the document.`;
 }
 
 /** How the caller stands to the session a change is made for. */

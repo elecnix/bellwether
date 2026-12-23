@@ -1,8 +1,9 @@
-// The keys of a caller's --settings document that no flag stands for: the
-// sandbox, autoMode and hooks (issue #909). Each is compared with what the
-// spawning session's own settings say (src/core/own-settings.ts). The rule
-// fails closed: a sandbox key passes only when it tightens whatever the
-// spawner has, or adds nothing to it.
+// What a settings document from a caller's --settings or a route gives a
+// child beyond the spawning session's own settings (issue #909). The rule is
+// an allow list, so a Claude Code setting added later is refused until someone
+// looks at it: a key passes when it is on the harmless list, when it only
+// tightens, or when its value stays within the spawner's own. The header of
+// src/core/own-settings.ts gives each key on the list and its reason.
 import { isDeepStrictEqual } from 'node:util';
 import type { SettingsDocument } from './claude-hooks.ts';
 
@@ -27,31 +28,68 @@ function isObject(value: unknown): value is SettingsDocument {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** The top-level keys that run nothing and grant nothing, so any session may set them. */
+export const HARMLESS_SETTINGS: readonly string[] = ['$schema', 'model', 'effortLevel', 'alwaysThinkingEnabled', 'showThinkingSummaries', 'language', 'theme', 'verbose', 'spinnerTipsEnabled', 'showTurnDuration', 'prefersReducedMotion', 'includeCoAuthoredBy', 'attribution', 'autoCompactEnabled'];
+
+/** Permission keys that only tighten: each rule here denies or asks. */
+const TIGHTENING_PERMISSIONS: readonly string[] = ['deny', 'ask'];
+
 /** The value at a dotted key of a settings document. */
 export function settingAt(document: unknown, key: string): unknown {
-  return key.split('.').reduce<unknown>((value, part) => (isObject(value) ? value[part] : undefined), document);
+  return at(document, key.split('.'));
 }
 
-/** Every key under `value` that holds no further object, as a dotted path from `key`. */
-function leaves(key: string, value: unknown): [string, unknown][] {
+/** The value at a path, whose parts may hold dots, as a plugin's id can. */
+function at(document: unknown, path: readonly string[]): unknown {
+  return path.reduce<unknown>((value, part) => (isObject(value) ? value[part] : undefined), document);
+}
+
+/** Every value under `value` that holds no further object, each with its path. */
+function leaves(path: readonly string[], value: unknown): [string[], unknown][] {
   if (value === undefined) return [];
-  return isObject(value) ? Object.entries(value).flatMap(([name, held]) => leaves(`${key}.${name}`, held)) : [[key, value]];
+  return isObject(value) ? Object.entries(value).flatMap(([name, held]) => leaves([...path, name], held)) : [[[...path], value]];
 }
 
-/** The keys of a document this module judges, whatever they hold. */
-export function guardedKeys(document: SettingsDocument): string[] {
-  const hooks = isObject(document['hooks']) ? Object.keys(document['hooks']).map((event) => `hooks.${event}`) : document['hooks'] === undefined ? [] : ['hooks'];
-  return [...leaves('sandbox', document['sandbox']).map(([key]) => key), ...leaves('autoMode', document['autoMode']).map(([key]) => key), ...hooks, ...(document['disableAllHooks'] === undefined ? [] : ['disableAllHooks'])];
+/**
+ * The values of a document that need the spawner's own settings to judge,
+ * each with its path: all but the harmless and the tightening ones, and the
+ * keys in `handled`, which the flag check judges.
+ */
+function judged(document: SettingsDocument, handled: ReadonlySet<string>): [string[], unknown][] {
+  const found: [string[], unknown][] = [];
+  for (const [key, value] of Object.entries(document)) {
+    if (HARMLESS_SETTINGS.includes(key) || handled.has(key)) continue;
+    if (key === 'hooks') {
+      found.push(...(isObject(value) ? Object.entries(value).map(([event, groups]): [string[], unknown] => [[key, event], groups]) : [[[key], value] as [string[], unknown]]));
+      continue;
+    }
+    for (const [path, held] of leaves([key], value)) {
+      const name = path.join('.');
+      if (handled.has(name)) continue;
+      if (key === 'permissions' && TIGHTENING_PERMISSIONS.includes(path[1] ?? '')) continue;
+      if (name === 'permissions.disableBypassPermissionsMode' && held === 'disable') continue;
+      found.push([path, held]);
+    }
+  }
+  return found;
+}
+
+/** The names of the keys `widenedKeys` would read the spawner's settings for. */
+export function guardedKeys(document: SettingsDocument, handled: ReadonlySet<string>): string[] {
+  return judged(document, handled).map(([path]) => path.join('.'));
+}
+
+/** Whether a value adds anything to what `own` holds: a list by its entries, anything else by being equal. */
+function beyondOwn(value: unknown, own: unknown): boolean {
+  if (Array.isArray(value)) return value.some((entry) => !(Array.isArray(own) && own.some((held) => isDeepStrictEqual(held, entry))));
+  return !isDeepStrictEqual(value, own);
 }
 
 function sandboxWidens(key: string, value: unknown, own: unknown): boolean {
   const tight = TIGHTENS_AT[key];
   if (tight !== undefined && value === tight) return false;
-  if (Array.isArray(value)) {
-    if (DENY_LISTS.includes(key)) return false;
-    return value.some((entry) => !(Array.isArray(own) && own.some((held) => isDeepStrictEqual(held, entry))));
-  }
-  return !isDeepStrictEqual(value, own);
+  if (Array.isArray(value) && DENY_LISTS.includes(key)) return false;
+  return beyondOwn(value, own);
 }
 
 /** One hook with the matcher it runs on, for each hook of one event, or undefined when the event isn't the shape Claude Code reads. */
@@ -66,23 +104,24 @@ function hooksOf(groups: unknown): [string, unknown][] | undefined {
   return found;
 }
 
-/** The guarded keys of `document` that give a session more than `own` does. */
-export function widenedKeys(own: SettingsDocument, document: SettingsDocument): string[] {
-  const found = leaves('sandbox', document['sandbox'])
-    .filter(([key, value]) => sandboxWidens(key, value, settingAt(own, key)))
-    .map(([key]) => key);
-  for (const [key, value] of leaves('autoMode', document['autoMode'])) {
-    if (!isDeepStrictEqual(value, settingAt(own, key))) found.push(key);
-  }
-  const hooks = document['hooks'];
-  if (hooks !== undefined && !isObject(hooks)) found.push('hooks');
-  for (const [event, groups] of Object.entries(isObject(hooks) ? hooks : {})) {
-    const held = hooksOf(settingAt(own, `hooks.${event}`)) ?? [];
-    const given = hooksOf(groups);
-    if (!given || given.some((one) => !held.some((other) => isDeepStrictEqual(one, other)))) found.push(`hooks.${event}`);
-  }
-  // Turning every hook off drops the guards the spawner runs under.
-  const off = document['disableAllHooks'];
-  if (off !== undefined && off !== false && own['disableAllHooks'] !== true) found.push('disableAllHooks');
-  return found;
+function hooksWiden(groups: unknown, own: unknown): boolean {
+  const held = hooksOf(own) ?? [];
+  const given = hooksOf(groups);
+  return !given || given.some((one) => !held.some((other) => isDeepStrictEqual(one, other)));
+}
+
+/** The keys of `document` that give a session more than `own` does. */
+export function widenedKeys(own: SettingsDocument, document: SettingsDocument, handled: ReadonlySet<string>): string[] {
+  return judged(document, handled)
+    .filter(([path, value]) => {
+      const name = path.join('.');
+      const held = at(own, path);
+      if (path[0] === 'sandbox') return sandboxWidens(name, value, held);
+      if (path[0] === 'autoMode') return !isDeepStrictEqual(value, held);
+      if (path[0] === 'hooks') return path.length === 1 || hooksWiden(value, held);
+      // Turning every hook off drops the guards the spawner runs under.
+      if (name === 'disableAllHooks') return value !== false && held !== true;
+      return beyondOwn(value, held);
+    })
+    .map(([path]) => path.join('.'));
 }

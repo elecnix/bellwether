@@ -154,6 +154,10 @@ test('the launch environment refuses the spawn, and the refusal says so in words
 test("a route's settings document folds into Bellwether's own file, and a variable there refuses the spawn by that file", async (t) => {
   const route = { routes: { ...ROUTES.routes, 'example-router': { ...ROUTES.routes['example-router'], harnessArgs: { claude: ['--settings', JSON.stringify({ env: { DISABLE_TELEMETRY: '1' } })] } } } };
   const space = await rig(t, route);
+  // The spawning session runs with the same variable, so the route gives its child nothing new (issue #909) and this check is what refuses.
+  const spawner = readParent(space.parentId);
+  assert.ok(spawner);
+  saveParent({ ...spawner, argv: ['claude', '--settings', JSON.stringify({ env: { DISABLE_TELEMETRY: '1' } })] });
   const cwd = project(space, 'repo', {});
   await assert.rejects(space.tool('agent_spawn', { kind: 'claude', name: 'routed', cwd, prompt: 'Do the thing.', via: 'example-router' }), (error: Error) => {
     assert.match(error.message, /Bellwether will not start Claude Code for routed: DISABLE_TELEMETRY is set in .*claude-settings[/\\][\w-]+\.json/);

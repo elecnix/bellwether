@@ -61,7 +61,7 @@ const PR_DEPTH_FORWARD = 845;
 /** The pull request that lets a child on another machine restart itself (issue #880). */
 const PR_FAR_SELF_RESTART = 884;
 /** The pull request that adds agent_compact and bellwether compact. */
-const PR_AGENT_COMPACT = 0;
+const PR_AGENT_COMPACT = 906;
 /** The pull request that carries the bare model across a restart of a child on another machine (issue #883). */
 const PR_FAR_RESTART_BARE_MODEL = 887;
 const PR_CLAIM_NESTING = 894;

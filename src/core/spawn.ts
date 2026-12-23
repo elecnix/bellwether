@@ -24,7 +24,7 @@ import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { serversRefusal } from './tool-source.ts';
-import { asksLate, auditArgs, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
+import { joinArgs, asksLate, auditArgs, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
 import { writeDaemonLog } from './daemon-record.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
@@ -545,7 +545,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const launched = listed ? launchChannels({ kind: options.kind, list: listed.list, config: listed.config, ...(options.cwd ? { cwd: options.cwd } : {}), ...(channelChange ? { change: channelChange } : {}) }) : undefined;
   let channels = launched?.channels ?? [];
   // The caller's own arguments, which every later restart and resume carries again (issue #884).
-  const argPlan = spawnPlan(options.kind, [...(options.args ?? []), ...lifted.documents.map((document) => `--settings=${document}`)]);
+  const argPlan = spawnPlan(options.kind, joinArgs(options.args ?? [], lifted.documents.map((document) => `--settings=${document}`)));
   const child: ChildRecord = {
     ...(launched && Object.keys(launched.plan).length ? { channelPlan: launched.plan } : {}),
     ...(argPlan ? { argPlan } : {}),

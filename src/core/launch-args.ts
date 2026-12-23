@@ -141,6 +141,39 @@ function uncountedValue(tokens: readonly string[], flags: ReadonlySet<string>, s
   return undefined;
 }
 
+/** Refuse, by name, to take one of these flags off tokens when its values cannot be counted. */
+function refuseUncounted(tokens: readonly string[], flags: ReadonlySet<string>, spec: FlagValues, words: { lead?: string; where: string; instead: string }): void {
+  const found = uncountedValue(tokens, flags, spec);
+  if (!found) return;
+  throw new ArgRefused(`${words.lead ? `${words.lead} ` : ''}${found.flag} is followed by ${JSON.stringify(found.word)} ${words.where}, and Bellwether does not know whether that word is its value, so taking ${found.flag} off could leave the word behind as a prompt. ${words.instead}`);
+}
+
+/** These flags of one line, each with all its values, and nothing else of the line. */
+function onlyFlags(tokens: readonly string[], flags: ReadonlySet<string>, spec: FlagValues): string[] {
+  const out: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] as string;
+    if (token === '--') break;
+    const name = flagName(token);
+    if (name === undefined) continue;
+    const end = flagEnd(tokens, index, spec);
+    if (flags.has(name)) out.push(...tokens.slice(index, end + 1));
+    index = end;
+  }
+  return out;
+}
+
+/** Two lines as one: the flags of both, then the `--` that ends them and the words after it, so no flag lands among those words. */
+export function joinArgs(first: readonly string[], second: readonly string[]): string[] {
+  const split = (tokens: readonly string[]): { flags: readonly string[]; words: readonly string[] } => {
+    const at = tokens.indexOf('--');
+    return at < 0 ? { flags: tokens, words: [] } : { flags: tokens.slice(0, at), words: tokens.slice(at + 1) };
+  };
+  const [one, two] = [split(first), split(second)];
+  const words = [...one.words, ...two.words];
+  return [...one.flags, ...two.flags, ...(words.length ? ['--', ...words] : [])];
+}
+
 /**
  * A line's arguments for the daemon log, with each inline JSON document a
  * caller supplied replaced by its byte length and a hash. A settings document
@@ -194,7 +227,7 @@ export function planTokens(kind: string, plan: ArgPlan | undefined): string[] {
   const removed = plan.removed ?? [];
   const replaced = new Set(added.map(flagName).filter((name): name is string => name !== undefined));
   const dropped = new Set([...removed, ...replaced]);
-  return [...withoutFlags(spawn, dropped, spec), ...added];
+  return joinArgs(withoutFlags(spawn, dropped, spec), added);
 }
 
 /** A --settings value as inline JSON, or the refusal that says why it cannot be read. */
@@ -339,10 +372,7 @@ export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan
     throw new ArgRefused(`${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not on ${subject.name}'s launch line, so a restart has nothing to remove. Add the flag to change it, or drop the removal.`);
   }
   const addedFlags = new Set(read.add.map((one) => one.flag));
-  const uncounted = uncountedValue(current, new Set([...addedFlags, ...read.remove]), spec);
-  if (uncounted) {
-    throw new ArgRefused(`${uncounted.flag} is followed by ${JSON.stringify(uncounted.word)} on ${subject.name}'s launch line, and Bellwether does not know whether that word is its value, so a restart that took ${uncounted.flag} off could leave the word behind as a prompt. Start the session again with the arguments it should have.`);
-  }
+  refuseUncounted(current, new Set([...addedFlags, ...read.remove]), spec, { where: `on ${subject.name}'s launch line`, instead: 'Start the session again with the arguments it should have.' });
   const removed = [...new Set([...(plan.removed ?? []), ...read.remove])].filter((flag) => !addedFlags.has(flag));
   // A flag added again replaces what the plan added before, so the line holds it once,
   // and a flag removed now goes from what an earlier restart added as well as from the spawn's.
@@ -494,9 +524,11 @@ export function resumeOwnedArgs(kind: string, args: readonly string[], lead: str
 /**
  * The plan of a child that resumes with more arguments. A flag that an earlier
  * restart removed comes back, and one that a restart added goes after that
- * restart's value, so the plan never filters out what this resume names.
+ * restart's value, so the plan never filters out what this resume names. Both
+ * take a flag off a line, so one whose values cannot be counted is refused, in
+ * a sentence that begins with `lead`.
  */
-export function resumedPlan(kind: string, previous: ArgPlan | undefined, args: readonly string[]): ArgPlan | undefined {
+export function resumedPlan(kind: string, previous: ArgPlan | undefined, args: readonly string[], lead: string): ArgPlan | undefined {
   const given = spawnBase(kind, args);
   if (!given.length) return previous;
   const spec = specOf(kind) ?? { values: [] };
@@ -504,8 +536,10 @@ export function resumedPlan(kind: string, previous: ArgPlan | undefined, args: r
   const added = previous?.added ?? [];
   const inAdded = new Set(added.map(flagName).filter((name): name is string => name !== undefined && names.has(name)));
   const back = new Set((previous?.removed ?? []).filter((name) => names.has(name)));
-  const after = inAdded.size ? withoutFlags(given, new Set([...names].filter((name) => !inAdded.has(name))), spec) : [];
-  const spawn = [...withoutFlags(previous?.spawn ?? [], back, spec), ...withoutFlags(given, inAdded, spec)];
+  refuseUncounted(given, inAdded, spec, { lead, where: 'in args', instead: 'Pass the flag and its value as one --flag=value entry, or drop it from args.' });
+  refuseUncounted(previous?.spawn ?? [], back, spec, { lead, where: 'in the arguments its spawn gave', instead: 'Drop the flag from args.' });
+  const after = onlyFlags(given, inAdded, spec);
+  const spawn = joinArgs(withoutFlags(previous?.spawn ?? [], back, spec), withoutFlags(given, inAdded, spec));
   const removed = (previous?.removed ?? []).filter((name) => !back.has(name));
   const plan: ArgPlan = { ...(previous ?? {}), spawn, ...(added.length || after.length ? { added: [...added, ...after] } : {}) };
   if (removed.length) plan.removed = removed;

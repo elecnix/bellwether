@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { addedDirs, argWords, asksLate, auditArgs, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, planTokens, spawnPlan } from '../../src/core/launch-args.ts';
+import { addedDirs, argWords, asksLate, auditArgs, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, planTokens, resumedPlan, spawnPlan } from '../../src/core/launch-args.ts';
 import { claude } from '../../src/core/harnesses/claude.ts';
 import type { ArgPlan } from '../../src/core/types.ts';
 
@@ -45,6 +45,33 @@ test('a removal names a flag and takes its value with it, in both forms', () => 
   const equalsForm: ArgPlan = { spawn: ['--add-dir=/tmp/a', '--verbose'] };
   const off = decideArgs({ kind: 'claude', name: 'worker', plan: equalsForm }, { remove: ['--add-dir'] }, SELF, at);
   assert.deepEqual(off.extra, ['--verbose']);
+});
+
+test('a removal takes off a flag an earlier restart added', () => {
+  const at = '2026-12-23T00:00:00.000Z';
+  for (const add of [['--dangerously-skip-permissions'], ['--add-dir', '/work/a'], ['--add-dir=/work/a']]) {
+    const flag = (add[0] as string).split('=')[0] as string;
+    const granted = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--verbose'] } }, { add: [...add, '--max-turns', '5'] }, SELF, at);
+    const off = decideArgs({ kind: 'claude', name: 'worker', plan: granted.plan }, { remove: [flag] }, SELF, at);
+    assert.deepEqual(off.extra, ['--verbose', '--max-turns', '5'], `${add.join(' ')} is off the line, and the other added flag stays`);
+    assert.deepEqual(off.plan.added, ['--max-turns', '5'], `${add.join(' ')} is off the plan`);
+  }
+});
+
+test('a removal of a flag a restart changed does not bring the value of the spawn back', () => {
+  const at = '2026-12-23T00:00:00.000Z';
+  const changed = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--permission-mode', 'plan', '--verbose'] } }, { add: ['--permission-mode', 'acceptEdits'] }, SELF, at);
+  const off = decideArgs({ kind: 'claude', name: 'worker', plan: changed.plan }, { remove: ['--permission-mode'] }, SELF, at);
+  assert.deepEqual(off.extra, ['--verbose']);
+  assert.equal(off.plan.added, undefined);
+});
+
+test('a resume does not bring back a flag that a restart added and another removed', () => {
+  const at = '2026-12-23T00:00:00.000Z';
+  const granted = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--verbose'] } }, { add: ['--dangerously-skip-permissions'] }, SELF, at);
+  const off = decideArgs({ kind: 'claude', name: 'worker', plan: granted.plan }, { remove: ['--dangerously-skip-permissions'] }, SELF, at);
+  assert.deepEqual(planTokens('claude', resumedPlan('claude', off.plan, [])), ['--verbose'], 'a resume that names no argument');
+  assert.deepEqual(planTokens('claude', resumedPlan('claude', off.plan, ['--max-turns', '5'])), ['--verbose', '--max-turns', '5'], 'a resume that names another flag');
 });
 
 test('a removal of a flag the line does not carry is refused with a sentence', () => {

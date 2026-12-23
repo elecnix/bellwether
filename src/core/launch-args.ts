@@ -322,8 +322,9 @@ export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan
   }
   const addedFlags = new Set(read.add.map((one) => one.flag));
   const removed = [...new Set([...(plan.removed ?? []), ...read.remove])].filter((flag) => !addedFlags.has(flag));
-  // A flag added again replaces what the plan added before, so the line holds it once.
-  const added = [...withoutFlags(plan.added ?? [], addedFlags, values), ...read.add.flatMap((one) => one.tokens)];
+  // A flag added again replaces what the plan added before, so the line holds it once,
+  // and a flag removed now goes from what an earlier restart added as well as from the spawn's.
+  const added = [...withoutFlags(plan.added ?? [], new Set([...addedFlags, ...read.remove]), values), ...read.add.flatMap((one) => one.tokens)];
   const next: ArgPlan = { ...plan };
   if (plan.spawn?.length) next.spawn = plan.spawn;
   if (added.length) next.added = added;

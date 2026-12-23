@@ -87,8 +87,8 @@ const PR_CHANNELS = 567;
 
 /** The pull request that let another tool push knowledge entries through the daemon (issue #501). */
 const PR_KNOWLEDGE_PUT = 901;
-/** The pull request that lets a restart add and remove launch arguments (issue #884). Set when it opens. */
-const PR_RESTART_ARGS = 0;
+/** The pull request that lets a restart add and remove launch arguments (issue #884). */
+const PR_RESTART_ARGS = 903;
 
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;

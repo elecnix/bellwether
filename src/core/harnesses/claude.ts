@@ -14,7 +14,7 @@ import { claudeReach } from '../claude-reach.ts';
 import { modelFlag } from './shared.ts';
 import { policyAllows, readChannelPolicy, type ChannelPolicy } from '../channel-policy.ts';
 import { flagClientRefusal } from '../channel-env.ts';
-import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
+import type { AdapterFacts, ChannelForm, HarnessArguments, HarnessEntry } from './types.ts';
 import { CLAUDE } from './kinds.ts';
 
 /** The channel entry that loads the child's own server, so its events reach the session. */
@@ -134,6 +134,49 @@ const claudeChannels: ChannelForm = {
 };
 
 /**
+ * Claude Code's own arguments, for a restart that adds or removes some (issue
+ * #884). The modes of `--permission-mode` run from `plan`, which asks the most,
+ * to `bypassPermissions`, which asks nothing. `--allow-dangerously-skip-permissions`
+ * lets a session turn bypass on from its own permissions screen, so it widens
+ * too.
+ */
+const claudeArguments: HarnessArguments = {
+  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--disallowedTools', '--tools', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  owned: {
+    '--resume': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '--continue': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '--session-id': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '--mcp-config': "Bellwether writes the child's own server configuration there, and another server arrives through the route's harnessArgs",
+    '--settings': "Bellwether writes the child's own settings file there, and a route hands a settings document through its harnessArgs",
+    '--channels': 'use add_channels and remove_channels',
+    '--dangerously-load-development-channels': 'use add_channels and remove_channels',
+    '--model': 'use model',
+  },
+  baseRank: 1,
+  widening: {
+    flags: [
+      { flag: '--dangerously-skip-permissions', rank: 5 },
+      { flag: '--allow-dangerously-skip-permissions', rank: 4 },
+    ],
+    ordered: [
+      {
+        flag: '--permission-mode',
+        default: 'default',
+        levels: [
+          { value: 'plan', rank: 0 },
+          { value: 'default', rank: 1 },
+          { value: 'acceptEdits', rank: 2 },
+          { value: 'dontAsk', rank: 3 },
+          { value: 'auto', rank: 4 },
+          { value: 'bypassPermissions', rank: 5 },
+        ],
+      },
+    ],
+    lists: ['--add-dir', '--allowedTools'],
+  },
+};
+
+/**
  * The first Bellwether adapter whose Claude Code server carries channel
  * messages in a session Bellwether did not start (issue #195, release 0.1.9).
  * An older server says hello without `message` in `accepts`, so the daemon
@@ -225,6 +268,8 @@ export const claude: HarnessEntry = {
   // Server and plugin entries, which a restart adds or removes for one child
   // and the user's list brings to every session (issue #561).
   channels: claudeChannels,
+  // Arguments a restart adds or removes for one session (issue #884).
+  arguments: claudeArguments,
   // A session Bellwether starts or restarts loads the person's inbox channel
   // beside Bellwether's own whenever this machine has the plugin on, so no
   // caller has to remember the flag and no launch comes back online and mute

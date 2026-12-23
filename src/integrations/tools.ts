@@ -27,6 +27,7 @@ import { archivedByAgentName } from '../core/exited.ts';
 import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
 import { checkChannelChange, describeChannels } from '../core/channels.ts';
+import { checkArgChange, describeLaunchArgs } from '../core/launch-args.ts';
 import { adoptPane, adoptTarget, adoptedReach, type AdoptTarget } from '../core/adopt.ts';
 import type { HolderCheck } from '../core/dead-holder.ts';
 // A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
@@ -630,7 +631,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   if (name === RESTART_TOOL) {
     // Routed by the caller's identity and the records this daemon holds.
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
-    const change = { via: optionalString(args['via']), model: optionalString(args['model']), keyFile: optionalString(args['key_file']), provider: optionalString(args['provider']), reads: checkReads(args['reads']), ...(channels ? { channels } : {}) };
+    const argChange = checkArgChange(args['add_args'], args['remove_args']);
+    const change = { via: optionalString(args['via']), model: optionalString(args['model']), keyFile: optionalString(args['key_file']), provider: optionalString(args['provider']), reads: checkReads(args['reads']), ...(channels ? { channels } : {}), ...(argChange ? { args: argChange } : {}) };
     // Checked before the target is read, so a contradiction closes nothing.
     const nudge = checkNudge(args['nudge'], args['nudge_text']);
     const named = restartNamed(args);
@@ -952,6 +954,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const adapters = describeNoAdapter(record.children);
     const watch = describeWatch(record.children);
     const channels = describeChannels(record.children);
+    const launchArgs = describeLaunchArgs(record.children);
     // A child that adopted or spawned children of its own holds them in a registry of its own, which this machine keeps (issue #575).
     const grandchildren = describeGrandchildren(record.children, routeOf);
     const counted = countLines([...record.children.filter((child) => !child.exitedAt), ...grandchildren.live].map((child) => ({ machine: hostOf(child), route: routeOf(child) })));
@@ -963,7 +966,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       const which = live ? `the live child, ${reaches.id} in pane ${reaches.paneId}` : `the newest, ${reaches.id} in pane ${reaches.paneId}`;
       return `${shareName}: ${records.length} records share this name${live ? '' : ', none of them live'}. A call by the name reaches ${which}. Name a pane or an id to reach another.`;
     });
-    return [header, ...record.children.map((child) => describeChild(child, routeOf(child), ctx.watcher, ctx.relayState, view, shared)), ...(counted.length ? ['', 'Routes by machine:', ...counted] : []), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.rows.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\troute\tstate\tpane\tdepth\tcwd', ...grandchildren.rows] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which the watch field of agent_patch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    return [header, ...record.children.map((child) => describeChild(child, routeOf(child), ctx.watcher, ctx.relayState, view, shared)), ...(counted.length ? ['', 'Routes by machine:', ...counted] : []), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.rows.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\troute\tstate\tpane\tdepth\tcwd', ...grandchildren.rows] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which the watch field of agent_patch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(launchArgs.length ? ['', 'Launch arguments a restart changed from what each child was spawned with:', ...launchArgs] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === GIVE_TOOL || name === RETURN_TOOL) {

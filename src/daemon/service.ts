@@ -57,6 +57,8 @@ export interface ParentService {
   teleport?(childId: string): void;
   /** Start the wait for a restart a child on another machine asked for, which the record now holds (issue #880). */
   restart?(childId: string): void;
+  /** The hooks this service restarts with, which a request a far child relayed asks its card and its wait of (issue #884). */
+  restartHooks?(): RestartHooks;
   /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
   forget?(childId: string): void;
   /**
@@ -224,6 +226,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     herdrFor: clientFor,
     ...(relayRestart ? { relay: (host, ask) => relayRestart(host, ask) } : {}),
     ...(deps.noticeTold ? { noticeTold: deps.noticeTold } : {}),
+    ...(deps.notifySelf ? { notifySelf: deps.notifySelf } : {}),
     ...(deps.sessionWaitMs !== undefined ? { sessionWaitMs: deps.sessionWaitMs } : {}),
     ...(deps.sessionHello ? { sessionHello: deps.sessionHello } : {}),
     reset: (childId) => watcher.reset(childId),
@@ -338,6 +341,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     restart: (childId) => {
       armRestartFromAfar(record.id, childId, restart);
     },
+    restartHooks: () => restart,
     depthAnswered: () => settleForwardedDepth(context),
     followPane,
     forget: (childId) => {

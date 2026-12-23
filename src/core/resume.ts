@@ -5,6 +5,7 @@
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
+import { planTokens, spawnBase, spawnPlan } from './launch-args.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
@@ -247,13 +248,23 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
         depth: parent.depth + 1,
         inactiveMs: resolveInactiveMs(undefined),
       };
+  // The launch arguments: a child that resumes with its own record keeps the
+  // plan it had and adds what this resume names, and a new child's plan is
+  // what this resume was given (issue #884).
+  const argPlan = existing
+    ? options.args?.length
+      ? { ...(existing.argPlan ?? {}), spawn: [...(existing.argPlan?.spawn ?? []), ...spawnBase(kind, options.args)] }
+      : existing.argPlan
+    : spawnPlan(kind, options.args);
+  if (argPlan && Object.keys(argPlan).length) child.argPlan = argPlan;
+  const launchArgsExtra = existing ? planTokens(kind, argPlan) : (options.args ?? []);
   // The prompt gets a file of its own. A brief nothing shows the child read
   // goes ahead of it, so a child whose harness exited before reading its task
   // still gets it (issue #132).
   const next = nextBrief(child, options.prompt || undefined, now);
   const previousBriefs = child.briefs?.map((brief) => ({ ...brief }));
   const knownBriefs = briefsOf(child).map((brief) => ({ ...brief }));
-  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model } : undefined;
+  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model, argPlan: existing.argPlan } : undefined;
   // A resume that fails puts the run before it back, field for field, as an exited one.
   const previousRun = existing ? snapshotRun(existing, { exitedAt: existing.exitedAt ?? now }) : undefined;
   // The record says how this run starts, so a later resume or restart replays
@@ -306,6 +317,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       else delete entry.route;
       if (previous.model) entry.model = previous.model;
       else delete entry.model;
+      if (previous.argPlan) entry.argPlan = previous.argPlan;
+      else delete entry.argPlan;
       briefsRestored(entry, previousBriefs);
     });
   };
@@ -405,7 +418,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     upsertChild(parent.id, child);
 
     // 3. Start the harness on the session.
-    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}), ...(admitted ? { admitted } : {}) });
+    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: launchArgsExtra }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}), ...(admitted ? { admitted } : {}) });
     const place = keptPane ? { inPlace: tabStart(child.cwd, env) } : {};
     await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs), start: tabStart(child.cwd, env) } : {}) }, signal);
   } catch (error) {

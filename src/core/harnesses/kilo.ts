@@ -7,7 +7,7 @@
 import { LOCAL_HOST } from '../machine.ts';
 import { briefSentence, modelFlag, noTranscript } from './shared.ts';
 import { findKiloSession, kiloBriefLine, kiloDbPath, kiloLastMessage, kiloSessionState, probeKilo, requireKilo, writeKiloMcpConfig } from './kilo-store.ts';
-import type { HarnessEntry } from './types.ts';
+import type { HarnessArguments, HarnessEntry } from './types.ts';
 import type { ChildRecord } from '../types.ts';
 import { KILO } from './kinds.ts';
 
@@ -16,6 +16,16 @@ function storeOf(child: Pick<ChildRecord, 'store' | 'host'>): string | undefined
   if ((child.host ?? LOCAL_HOST) !== LOCAL_HOST) return undefined;
   return child.store ?? kiloDbPath();
 }
+
+const kiloArguments: HarnessArguments = {
+  values: ['--model', '--session', '--prompt'],
+  owned: {
+    '--model': 'use model',
+    '--session': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+  },
+  baseRank: 0,
+  widening: { flags: [], ordered: [], lists: [] },
+};
 
 export const kilo: HarnessEntry = {
   ...KILO,
@@ -79,6 +89,7 @@ export const kilo: HarnessEntry = {
   },
   // `kilo --session <id>` reopens a session that exists.
   resume: { args: (session) => ['--session', session.value] },
+  arguments: kiloArguments,
   // herdr's own rule for kilo reads "Permission required" on the screen as
   // blocked. kilo keeps a pending permission in memory, not in its store, and
   // detectModal does not name its row of buttons.

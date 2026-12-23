@@ -34,6 +34,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ChildList.tla` | The child list of a child that crosses machines (issue #817): the start at the destination, the source's release, the destination's take, a failed step that gives the list back, and a daemon that stops at any step |
 | `MovedParent.tla` | A parent's far child after the parent moved to another machine (issue #819): the release, a daemon that keeps collecting for the id it no longer serves, the owner statement in its subscribe and in each answer, a serving daemon connected for a child-list update only, a refusal and a take in either order, and a tombstone that answers nothing |
 | `FarSelfRestart.tla` | A child on another machine restarts itself through its parent's daemon (issue #880): the relay outbox entry and its lost acknowledgement, the request recorded with its receipt, a second delivery of the same receipt, the wait on the far pane, the parent's daemon stopping mid-wait or mid-act, and the one restart |
+| `LaunchArgs.tla` | Launch arguments a restart adds, removes or replays (issue #884): the plan the record keeps, the widening flag, the operator's card a self-restart waits on, a parent's own line that limits what it may give, and the launches that follow |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
@@ -1029,3 +1030,18 @@ The parent's record keeps the receipt it took, so a request delivered twice is a
 `FarSelfRestart.cfg` runs the four invariants together, and each `FarSelfRestart-<Invariant>.cfg` runs one alone. The calibrations are `FarSelfRestartNoDedupe-OneRestart.cfg` and `FarSelfRestartNoWait-RestartWaitsTurn.cfg`, each run through `model/check.sh`.
 
 Issue [#883](https://github.com/elecnix/bellwether/issues/883) sends the bare harness model the child's last launch named with the `relay-restart` request and the answer, and records it in the write that already records the restart. It alters no interleaving: the field travels inside the same request and answer, changes nothing until the act starts the harness, and no variable or transition of `FarSelfRestart.tla` or `Lifecycle.tla` changes.
+
+
+### Launch arguments on a restart
+
+Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart add arguments to a session's launch line and remove flags from it, and keeps the plan on the record so every later restart and resume launches the same line. `LaunchArgs.tla` models the plan, one widening flag, the operator's your-attention card that a self-restart waits on, and a parent whose own line limits what it may give its child. `SkipCard` turns off the card for a self widening request, `ForgetPlan` makes a restart launch without what the plan added, and `ParentUnchecked` lets a parent without the flag give it.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `PlanSurvives` | Breaks in 12 states on `AskParentAdd, Take, RunAddForget`, with `ForgetPlan` on | **Holds**, 40 distinct states | **Every restart and resume launches the plan's line.** A restart that rebuilt the line without the caller's arguments, as Bellwether did before this change, drops what the plan added. |
+| `WidenHasGrant` | No calibration of its own; breaks with `SkipCard` on, which `SelfWaitsApproval` covers | **Holds**, 40 distinct states | **A widened line runs only with a grant.** |
+| `SelfWaitsApproval` | Breaks in 9 states on `SelfAddNoCard, Take, RunAdd`, with `SkipCard` on | **Holds**, 40 distinct states | **A self-restart's added flag takes effect only after the operator approved on the card.** |
+| `ParentWithinOwnLine` | Breaks in 12 states on `AskParentAdd, Take, RunAdd`, with `ParentUnchecked` on | **Holds**, 40 distinct states | **A parent gives its child only a flag its own launch line carries.** |
+| `AnsweredRan` | No calibration | **Holds**, 40 distinct states | **The record answers what ran.** |
+
+The model assumes that the card's approval is a person's answer. Only the inbox's owner role can post an answer, so the grant is only as strong as the custody of the owner token. `LaunchArgs.cfg` runs the five invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg` and `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg`, each run through `model/check.sh`.

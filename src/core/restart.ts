@@ -68,6 +68,8 @@ import { freedEntry, freedNotice, peerLaunchNotice } from './free.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
+import { ArgRefused, argWords, decideArgs, planTokens, type ArgDecision, type ArgWho } from './launch-args.ts';
+import { NO_INBOX_REFUSAL, ackCard, argCardAgent, postCard, waitOnCard, wideningText, wideningTitle, type ArgCardAnswer } from './ask-card.ts';
 import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
@@ -79,7 +81,7 @@ import { childOfCaller } from './report.ts';
 import { emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
 import { holdsSession, resumeArgs, sessionOf, type HarnessSession } from './resume.ts';
 import { clearRetirement } from './retire.ts';
-import { RESTART_DEFER_MS, restartAnswered, restartArmed, restartDisarmed, restartFailedEnds, restartFromAfarRequested, restartPhase, restartRanSince, restartRequested, restartStalled, restartTaken, waitStatusSeen } from './requests.ts';
+import { APPROVAL_BOUND_MS, RESTART_DEFER_MS, restartAnswered, restartApproved, restartArmed, restartAwaitingCard, restartDisarmed, restartFailedEnds, restartFromAfarRequested, restartPhase, restartRanSince, restartRequested, restartStalled, restartTaken, waitStatusSeen } from './requests.ts';
 import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed, paneOpened, releaseEvents, reportPending, runFailedToRestart, runStarts, type Place } from './incarnation.ts';
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
@@ -97,7 +99,7 @@ import { PLUGIN_FAILURE_WINDOW_MS, pluginCacheWindow, skippedServers, type Plugi
 import { harnessFor, harnessNamed, requireHarness, resolveTranscript, panelessRefusal } from './harnesses/index.ts';
 import { agentNameFor } from './agent-name.ts';
 import type { ChildFiles } from './harnesses/types.ts';
-import { REGISTRY_SCHEMA, type CallerIdentity, type ChannelChange, type ChannelMissing, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
+import { REGISTRY_SCHEMA, type ArgChange, type ArgPlan, type CallerIdentity, type ChannelChange, type ChannelMissing, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartArgChange, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { RESTART_TOOL } from './tool-names.ts';
@@ -235,6 +237,16 @@ export interface RestartHooks {
   sessionHello?: (parentId: string, signal: AbortSignal) => Promise<boolean>;
   /** Where Claude Code keeps its per-server MCP logs. Tests point it at a scratch directory. */
   mcpLogRoot?: string;
+  /** Post a your-attention card for a widening self-restart (issue #884). Absent, the inbox command posts it. */
+  postCard?: (ask: { agent: string; title: string; text: string }, options: { until?: string }) => Promise<{ card: string } | { unavailable: string }>;
+  /** Wait for the operator's answer on a card. Absent, the inbox command watches for it. */
+  waitOnCard?: (agent: string, card: string, options: { until?: string; signal?: AbortSignal }) => Promise<ArgCardAnswer>;
+  /** Mark a card's answer read once the grant is on the record. Absent, the inbox command acks it. */
+  ackCard?: (card: string) => Promise<string | undefined>;
+  /** How long a widening self-restart waits on its card. Tests shorten it. */
+  approvalTimeoutMs?: number;
+  /** Push a notice into the session of this parent record while it stays connected. The daemon supplies it. */
+  notifySelf?: (parentId: string, text: string) => boolean;
 }
 
 /** What a restart produced, for the reply and the log line. */
@@ -281,6 +293,8 @@ export interface RestartOutcome {
   channels?: string[];
   /** What the restart changed about those entries, in the words its reply uses. */
   channelChange?: string;
+  /** What the restart changed about the launch arguments, in the words its reply uses (issue #884). */
+  argChange?: string;
   /** Every line of the machine's channel config this launch skipped, for the reply (issue #572). */
   channelNote?: string;
   /** What the restart left out of the launch, when the machine that holds the child predates a field (issue #883). */
@@ -364,7 +378,7 @@ async function agentAfterStart(client: HerdrClient, kind: string, paneId: string
   }
 }
 
-const RESTART_ARGS: ReadonlySet<string> = new Set(['target', 'child', 'wait_seconds', 'via', 'model', 'key_file', 'provider', 'reads', 'add_channels', 'remove_channels', 'nudge', 'nudge_text']);
+const RESTART_ARGS: ReadonlySet<string> = new Set(['target', 'child', 'wait_seconds', 'via', 'model', 'key_file', 'provider', 'reads', 'add_channels', 'remove_channels', 'add_args', 'remove_args', 'nudge', 'nudge_text']);
 
 /**
  * What a call names. An argument that fails to name anything never means "this
@@ -641,6 +655,10 @@ export interface RestartOptions {
   waitForPlugins?: boolean;
   /** Set on the one start again after Claude Code skipped Bellwether's server for a cached failure: when that window ends, and what the first start saw. */
   channelRetry?: { notBefore: number; firstPane: string; error: string };
+  /** How the caller stands to the target, for an argument change that widens (issue #884). Absent, another session, which may not widen. */
+  argWho?: ArgWho;
+  /** The launch arguments already decided for this act: the plan the record keeps, the tokens the line carries and the reply's words. */
+  argumentPlan?: { plan: ArgPlan; extra: string[]; words: string };
 }
 
 /**
@@ -766,7 +784,16 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
       hooks.log?.(`restart: ${child.name} keeps the route its pane runs under, ${kept.name}${kept.tier ? `:${kept.tier}` : ''}`);
     }
   }
-  const decided: RestartOptions = far ? options : { ...options, change, channels: restartChannels(child, change.channels) };
+  // The launch arguments, decided before the old pane closes, like the
+  // channels: a flag Bellwether owns, a removal the line does not carry, or a
+  // widening the caller may not grant leaves the child running (issue #884).
+  const argWho = options.argWho ?? OTHER_ARG_WHO;
+  const argDecision = childArgDecision(child, change.args, argWho, new Date().toISOString(), !far);
+  if (argDecision.needsApproval) {
+    throw cannotWiden(`${child.name} (child ${child.id})`, argWho.kind === 'self' ? 'the restart asks to widen its own permissions' : 'this caller may not widen its permissions');
+  }
+  const argumentPlan = { plan: argDecision.plan, extra: argDecision.extra, words: argWords(argDecision) };
+  const decided: RestartOptions = far ? { ...options, argumentPlan } : { ...options, change, channels: restartChannels(child, change.channels), argumentPlan };
   // A new read set goes on the record before the start files are written, which list it.
   if (change.reads !== undefined) {
     const entry = requireHarness(child.kind);
@@ -865,6 +892,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   // old pane closed. A restart on a child's machine for a parent elsewhere
   // without a list of its own reads that machine's user list (issue #561).
   const launching = options.channels ?? restartChannels(child, undefined);
+  const argumentPlan = options.argumentPlan ?? { plan: child.argPlan ?? {}, extra: planTokens(child.kind, child.argPlan), words: '' };
   let waitedMs: number | undefined;
   if (options.wait && child.paneId) {
     const wait = await waitForTurnEnd(client, child.name, { paneId: child.paneId, tabId: child.tabId }, { timeoutMs: options.waitTimeoutMs ?? hooks.waitTimeoutMs ?? RESTART_WAIT_MS, signal: hooks.signal });
@@ -1043,7 +1071,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       // The watch opens before the start: the dialog appears with the harness.
       startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart' });
     }
-    const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
+    const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider, args: argumentPlan.extra }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
     const place = inPlace ? { inPlace: tabStart(child.cwd, env) } : {};
     await startHarness(client, { name: child.name, kind: child.kind, paneId: newPane, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, child.kind, harnessArgs), start: tabStart(child.cwd, env) } : {}) });
     if (startup) {
@@ -1077,7 +1105,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   // started, as a resume does (issue #256).
   const staysAdopted = inPlace && adopted;
   store.update((entry) => {
-    markRestarted(entry, { session: reported ?? { kind: session.kind, value: session.value }, ...(status ? { status } : {}), launch, change: options.change ?? {}, staysAdopted, channels: launching.plan });
+    markRestarted(entry, { session: reported ?? { kind: session.kind, value: session.value }, ...(status ? { status } : {}), launch, change: options.change ?? {}, staysAdopted, channels: launching.plan, argPlan: argumentPlan.plan });
     const transcript = requireHarness(entry.kind).conversation.locate(entry.session?.value, entry.cwd).path;
     if (transcript) transcriptFound(entry, { path: transcript });
   });
@@ -1085,7 +1113,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   hooks.log?.(`restart ${child.name}: ${inPlace ? `kept pane ${oldPane}` : `closed ${oldPane}, opened ${newPane}`} on session ${session.value}, ${!agent.named ? 'herdr has named no session for the new pane yet' : matched ? 'the session matched' : 'herdr reported another session'}`);
   logRestart({ outcome: 'restarted', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(inPlace ? { keptPane: true } : {}), session: session.value, ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(closeError ? { closeError } : {}) });
   const landed = opened?.workspaceId ?? workspaceId;
-  return { target: 'child', id: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: session.value, kind: child.kind, command: commandWords(child.kind, resume, launch), route: routeMove(child.route, launch), ...channelOutcome(launching, child.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
+  return { target: 'child', id: child.id, name: child.name, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: session.value, kind: child.kind, command: commandWords(child.kind, resume, launch), route: routeMove(child.route, launch), ...channelOutcome(launching, child.kind), ...(argumentPlan.words ? { argChange: argumentPlan.words } : {}), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
 }
 
 /** Put on a record that a restart closed the child's pane and could not start it again. */
@@ -1096,7 +1124,7 @@ function markRestartFailed(entry: ChildRecord, failure: RestartFailure): void {
 }
 
 /** Put on a record that the child runs again on its session, after a restart on whichever machine it runs on. */
-function markRestarted(entry: ChildRecord, back: { session: ChildSession; status?: ChildRecord['lastStatus']; launch: NextLaunch; /** What the caller asked to change about how the child starts, kept with the launch on the record. */ change?: RouteChange; /** What a restart on another machine says it started, which overrides what this daemon could decide. */ settled?: NextLaunch; where?: Place; /** Set when the child keeps an adopted pane, so it stays one the parent did not start. */ staysAdopted?: boolean; /** What this launch decided about the child's channels, kept for the next launch (issue #561). */ channels?: ChannelPlan }): void {
+function markRestarted(entry: ChildRecord, back: { session: ChildSession; status?: ChildRecord['lastStatus']; launch: NextLaunch; /** What the caller asked to change about how the child starts, kept with the launch on the record. */ change?: RouteChange; /** What a restart on another machine says it started, which overrides what this daemon could decide. */ settled?: NextLaunch; where?: Place; /** Set when the child keeps an adopted pane, so it stays one the parent did not start. */ staysAdopted?: boolean; /** What this launch decided about the child's channels, kept for the next launch (issue #561). */ channels?: ChannelPlan; /** The launch arguments the child runs with after this restart (issue #884). */ argPlan?: ArgPlan }): void {
   const at = new Date().toISOString();
   if (back.status && entry.lastStatus !== back.status) statusChanged(entry, at);
   busyAt(entry, at);
@@ -1112,6 +1140,9 @@ function markRestarted(entry: ChildRecord, back: { session: ChildSession; status
   // restart reads instead of guessing (issue #561).
   if (back.channels && Object.keys(back.channels).length) entry.channelPlan = back.channels;
   else if (back.channels) delete entry.channelPlan;
+  // The arguments the launch carried: the spawn's, less what a restart took
+  // off, plus what one added (issue #884).
+  keepArgPlan(entry, back.argPlan);
   // A child brought back did not ask for this run to end its worktree.
   clearRetirement(entry);
 }
@@ -1143,6 +1174,91 @@ function restartChannels(child: ChildRecord, change: ChannelChange | undefined):
     if (error instanceof ChannelRefused) throw new RestartRefused(`${child.name} (child ${child.id}) was not restarted: ${error.message}`);
     throw error;
   }
+}
+
+/** The harness kind of a parent session's record, or undefined for a workflow's or a record with no session. */
+export function parentSessionKind(record: ParentRecord): string | undefined {
+  try {
+    return parentSessionPlan(record).kind;
+  } catch {
+    return undefined;
+  }
+}
+
+/** How a direct call stands to the target, when the caller named none: another session, which may not widen a line (issue #884). */
+const OTHER_ARG_WHO: ArgWho = { kind: 'other', who: 'another session' };
+
+/** A parent session's standing when it restarts its own child: the parent's own line limits how far it may widen the child's. */
+export function parentArgWho(parent: ParentRecord): ArgWho {
+  const kind = parentSessionPlan(parent).kind;
+  const line = parent.argv ?? planTokens(kind, parent.argPlan);
+  return { kind: 'parent', who: 'its parent', parent: { kind, line } };
+}
+
+/** The standing of a session's own deferred restart, once the operator's approval, if one was needed, is on the change. */
+function selfArgWho(change: RouteChange | undefined): ArgWho {
+  const approval = change?.args?.approval;
+  return { kind: 'self', who: 'itself', ...(approval ? { approved: approval } : {}) };
+}
+
+/**
+ * Decide a child's launch arguments, refusing what cannot work as a restart
+ * with the child named, before anything closes (issue #884).
+ */
+function childArgDecision(child: Pick<ChildRecord, 'kind' | 'name' | 'argPlan' | 'argv'>, change: ArgChange | undefined, who: ArgWho, at: string, knownLine = true): ArgDecision {
+  try {
+    return decideArgs({ kind: child.kind, name: child.name, ...(child.argPlan ? { plan: child.argPlan } : {}), ...(knownLine && child.argv ? { argv: child.argv } : {}) }, change, who, at);
+  } catch (error) {
+    if (error instanceof ArgRefused) throw new RestartRefused(`${child.name} was not restarted: ${error.message}`);
+    throw error;
+  }
+}
+
+/** The refusal a direct call earns when a widening reaches a session without its own card or its own parent. */
+function cannotWiden(name: string, why: string): RestartRefused {
+  return new RestartRefused(`${name} was not restarted, and nothing was closed: ${why}. Only the session itself, which waits on the operator's card, or its parent within its own launch line, may widen its permissions.`);
+}
+
+/** Put a decided argument plan on a record that carries one, or drop what the record had when the plan is empty. */
+function keepArgPlan(entry: { argPlan?: ArgPlan }, plan: ArgPlan | undefined): void {
+  if (!plan) return;
+  const keys = [plan.spawn?.length, plan.added?.length, plan.removed?.length, plan.changes?.length];
+  if (keys.some(Boolean)) entry.argPlan = plan;
+  else delete entry.argPlan;
+}
+
+/** The card a widening self-restart posts, or the refusal that says the operator cannot be asked. */
+async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], until: string, hooks: RestartHooks): Promise<string> {
+  const agent = argCardAgent(kind, session);
+  if (!agent) throw new RestartRefused(`${name} has no recorded session, so Bellwether cannot post a card for the operator to approve the widening. Nothing was closed.`);
+  const ask = { agent, title: wideningTitle(name), text: wideningText(name, added, decision.current, decision.widenings) };
+  const posted = await (hooks.postCard ? hooks.postCard(ask, { until }) : postCard(ask, { until }));
+  if ('unavailable' in posted) throw new RestartRefused(`${name} asks to widen its own permissions, and ${NO_INBOX_REFUSAL} (${posted.unavailable})`);
+  return posted.card;
+}
+
+/** The bound a new card carries. */
+function cardUntil(hooks: RestartHooks, now = Date.now()): string {
+  return new Date(now + (hooks.approvalTimeoutMs ?? APPROVAL_BOUND_MS)).toISOString();
+}
+
+/** Wait on a card's answer, or on the inbox command to watch for it. */
+function waitForCard(agent: string, card: string, until: string, hooks: RestartHooks): Promise<ArgCardAnswer> {
+  return hooks.waitOnCard ? hooks.waitOnCard(agent, card, { until, ...(hooks.signal ? { signal: hooks.signal } : {}) }) : waitOnCard(agent, card, { until, ...(hooks.signal ? { signal: hooks.signal } : {}) });
+}
+
+/** Mark a card's answer read once the grant or the refusal is on the record. */
+async function ackCardAnswer(card: string, hooks: RestartHooks): Promise<void> {
+  const said = await (hooks.ackCard ? hooks.ackCard(card) : ackCard(card)).catch((error: unknown) => String(error));
+  if (said) hooks.log?.(`arg card ${card}: ${said}`);
+}
+
+/** Why a card's answer ended the request without a restart, in the words the session reads. */
+function cardRefusalReason(card: string, until: string, answer: ArgCardAnswer, name: string): string {
+  if (answer.kind === 'declined') return `the operator declined the widening on your-attention card ${card}${answer.comment ? `: "${answer.comment}"` : ''}. ${name} stays as it was. Ask with other arguments, or let its parent grant it.`;
+  if (answer.kind === 'expired') return `the operator did not answer your-attention card ${card} by ${until}, so the widening did not run. ${name} stays as it was; ask again to post another card.`;
+  if (answer.kind === 'unavailable') return `Bellwether could not watch your-attention card ${card}: ${answer.reason}. ${name} stays as it was.`;
+  return `the wait on your-attention card ${card} was cancelled, so the widening did not run. ${name} stays as it was.`;
 }
 
 /**
@@ -1204,6 +1320,8 @@ export interface RelayRestartChild {
   machine?: string;
   /** What that launch decided about them, which the parent's record keeps once the answer says the child came back. */
   channelPlan?: ChannelPlan;
+  /** The launch arguments the parent's record will carry after this restart, which that machine launches with (issue #884). */
+  argPlan?: ArgPlan;
 }
 
 /** The fields of the child's record that a restart on its own machine hands back to the parent's registry. */
@@ -1226,6 +1344,8 @@ export interface RelayRestartRecord {
   toolSource?: ChildRecord['toolSource'];
   /** What the launch there decided about the child's channels, absent from a daemon that predates the field (issue #561). */
   channelPlan?: ChannelPlan;
+  /** The launch arguments the child starts with there, absent from a daemon that predates the field (issue #884). */
+  argPlan?: ArgPlan;
 }
 
 /**
@@ -1286,6 +1406,10 @@ export interface SelfRestartAsk {
   provider?: string;
   addChannels?: string[];
   removeChannels?: string[];
+  addArgs?: string[];
+  removeArgs?: string[];
+  /** The child's own command line there, as its adapter read it, for the judge of a widening (issue #884). */
+  argv?: string[];
   /** The words the session reads once it comes back, or false for none. Absent, the act sends the default. */
   nudge?: string | false;
 }
@@ -1293,8 +1417,9 @@ export interface SelfRestartAsk {
 /** The change of launch a far child's request asks for, or undefined when it asks for none. */
 function selfRestartChange(ask: SelfRestartAsk): ChildRecord['restartRoute'] | undefined {
   const channels: ChannelChange | undefined = ask.addChannels || ask.removeChannels ? { ...(ask.addChannels ? { add: ask.addChannels } : {}), ...(ask.removeChannels ? { remove: ask.removeChannels } : {}) } : undefined;
-  if (ask.via === undefined && ask.model === undefined && ask.keyFile === undefined && ask.provider === undefined && !channels) return undefined;
-  return { ...(ask.via !== undefined ? { via: ask.via } : {}), ...(ask.model !== undefined ? { model: ask.model } : {}), ...(ask.keyFile !== undefined ? { keyFile: ask.keyFile } : {}), ...(ask.provider !== undefined ? { provider: ask.provider } : {}), ...(channels ? { channels } : {}) };
+  const args: ArgChange | undefined = ask.addArgs || ask.removeArgs ? { ...(ask.addArgs ? { add: ask.addArgs } : {}), ...(ask.removeArgs ? { remove: ask.removeArgs } : {}) } : undefined;
+  if (ask.via === undefined && ask.model === undefined && ask.keyFile === undefined && ask.provider === undefined && !channels && !args) return undefined;
+  return { ...(ask.via !== undefined ? { via: ask.via } : {}), ...(ask.model !== undefined ? { model: ask.model } : {}), ...(ask.keyFile !== undefined ? { keyFile: ask.keyFile } : {}), ...(ask.provider !== undefined ? { provider: ask.provider } : {}), ...(channels ? { channels } : {}), ...(args ? { args } : {}) };
 }
 
 /**
@@ -1371,6 +1496,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       // the child runs and where an entry has to be able to load (issue #574).
       ...(change.channels ? { channelChange: change.channels, channelsAsked: true } : {}),
       ...(child.channelPlan ? { channelPlan: child.channelPlan } : {}),
+      ...(options.argumentPlan && Object.keys(options.argumentPlan.plan).length ? { argPlan: options.argumentPlan.plan } : {}),
       ...(child.channels?.length ? { reported: child.channels } : {}),
       machine: host,
     },
@@ -1421,7 +1547,9 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
     logRestart({ outcome: 'unknown', target: 'child', host, parent: parent.id, child: child.id, name: child.name, oldPane, session: session.value, requestId, error: message });
     throw new RestartRefused(`${child.name} runs on machine ${host}, and the connection to ${host} ended after the restart request went out and before its answer came back, so Bellwether does not know whether ${host} restarted it: ${message}. The daemon on ${host} keeps its answer, and this daemon takes it when the connection returns. Until then the record marks the outcome as unknown.`);
   }
-  return settleRemoteRestart(parent.id, child, host, session.value, requestedLaunch(child, change, child.channelPlan), answer, hooks, { undo: restore, refused });
+  const settled = settleRemoteRestart(parent.id, child, host, session.value, requestedLaunch(child, change, child.channelPlan), answer, hooks, { undo: restore, refused });
+  // The far daemon's act says what the launch line carries, and what the arguments changed is the parent's to say, since it decided them.
+  return options.argumentPlan?.words && !settled.argChange ? { ...settled, argChange: options.argumentPlan.words } : settled;
 }
 
 /**
@@ -1484,7 +1612,7 @@ function settleRemoteRestart(parentId: string, child: ChildRecord, host: string,
     // A remote child's transcript stays on its own machine's disk.
     const keptPane = record.paneId === child.paneId;
     // The plan that machine's launch decided, or the one this daemon asked for when it predates the field.
-    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, ...(settled ? { settled } : {}), where: { paneId: record.paneId, tabId: record.tabId || undefined }, ...(keptPane && heldByAdoption(child) ? { staysAdopted: true } : {}), ...(record.channelPlan || launch.channels?.plan ? { channels: record.channelPlan ?? launch.channels?.plan ?? {} } : {}) });
+    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, ...(settled ? { settled } : {}), where: { paneId: record.paneId, tabId: record.tabId || undefined }, ...(keptPane && heldByAdoption(child) ? { staysAdopted: true } : {}), ...(record.channelPlan || launch.channels?.plan ? { channels: record.channelPlan ?? launch.channels?.plan ?? {} } : {}), ...(record.argPlan ? { argPlan: record.argPlan } : {}) });
   });
   hooks.reset?.(child.id);
   hooks.log?.(`restart ${child.name} on machine ${host}: closed ${outcome.oldPane}, opened ${outcome.newPane} on session ${sessionValue}${how.learned ? ', learned from the answer kept there' : ''}`);
@@ -1694,6 +1822,8 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
     ...(wanted.reads?.length ? { reads: wanted.reads } : {}),
     // The model the parent's record keeps for a bare start runs here again, as a local restart replays it (issue #883).
     ...(wanted.bareModel ? { bareModel: wanted.bareModel } : {}),
+    // The launch arguments the parent's daemon decided, which this launch carries again (issue #884).
+    ...(wanted.argPlan ? { argPlan: wanted.argPlan } : {}),
   };
   const decisions: DialogDecision[] = [];
   // The parent's registry is on its own machine. The act reads only its id, for the child's environment.
@@ -1759,6 +1889,7 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
       lastStatus: held.lastStatus,
       ...(held.toolSource ? { toolSource: held.toolSource } : {}),
       ...(held.channelPlan ? { channelPlan: held.channelPlan } : {}),
+      ...(held.argPlan ? { argPlan: held.argPlan } : {}),
     };
     return { restarted: true, outcome, record, ...(decisions.length ? { decisions } : {}) };
   } catch (error) {
@@ -1937,10 +2068,10 @@ function parentChannels(record: ParentRecord, change: RouteChange | undefined): 
  * launch names, and the session it resumes. A harness whose launch takes no
  * channel gets none.
  */
-function parentArgs(record: ParentRecord, launch: NextLaunch, resume: string[], launched?: ChannelOutcome): string[] {
+function parentArgs(record: ParentRecord, launch: NextLaunch, resume: string[], launched?: ChannelOutcome, extra: string[] = []): string[] {
   const entry = requireHarness(parentSessionPlan(record).kind);
   const channels = (launched ?? parentChannels(record, undefined)).channels;
-  return entry.launchArgs({ model: launch.harnessModel, provider: launch.provider, resume, files: {}, ...(channels.length ? { channels } : {}) });
+  return entry.launchArgs({ model: launch.harnessModel, provider: launch.provider, ...(extra.length ? { extra } : {}), resume, files: {}, ...(channels.length ? { channels } : {}) });
 }
 
 /**
@@ -2289,7 +2420,20 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   if (envRefusal) throw new RestartRefused(`session ${record.id} was not restarted, and nothing was closed: ${envRefusal}`);
   // Every channel the new line names, decided before the pane closes (issue #561).
   const launched = parentChannels(record, change);
-  const args = parentArgs(record, launch, plan.resume, launched);
+  // The launch arguments, decided before the pane closes too (issue #884).
+  const argWho = options.argWho ?? OTHER_ARG_WHO;
+  let argsDecision: ArgDecision;
+  try {
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}) }, change.args, argWho, new Date().toISOString());
+  } catch (error) {
+    if (error instanceof ArgRefused) throw new RestartRefused(`session ${record.id} was not restarted: ${error.message}`);
+    throw error;
+  }
+  if (argsDecision.needsApproval) {
+    throw cannotWiden(`session ${record.id}`, argWho.kind === 'self' ? 'the restart asks to widen its own permissions' : 'this caller may not widen its permissions');
+  }
+  const argumentPlan = { plan: argsDecision.plan, extra: argsDecision.extra, words: argWords(argsDecision) };
+  const args = parentArgs(record, launch, plan.resume, launched, argumentPlan.extra);
   // What the launch changed, and the nudge after it, in one message, so the
   // session takes one turn on both.
   const changed = options.consult ? undefined : launchNotice(record, launch);
@@ -2455,6 +2599,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   mutateParent(record.id, (parentRecord) => {
     parentRecord.paneId = newPane;
     applyParentLaunch(parentRecord, launch, change);
+    keepArgPlan(parentRecord, argumentPlan.plan);
     // The record just took the pane the restart opened, so it owes herdr no follow (issue #479).
     delete parentRecord.paneFollowed;
     delete parentRecord.paneEnd;
@@ -2503,7 +2648,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     }
   }
   const landed = opened?.workspaceId ?? workspaceNow;
-  return { ...(pluginWait ? { pluginWait } : {}), ...(channel ? { channel } : {}), target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: plan.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(changed ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
+  return { ...(pluginWait ? { pluginWait } : {}), ...(channel ? { channel } : {}), target: 'parent', id: record.id, name: label, oldPane, newPane, ...(newTab ? { newTab } : {}), ...(landed ? { workspaceId: landed } : {}), session: plan.session, kind: plan.kind, command: change.via === undefined && !launch.route ? plan.resume.join(' ') : commandWords(plan.kind, args, launch), ...(changed ? { route: launchWords(launch) } : {}), ...channelOutcome(launched, plan.kind), ...(argumentPlan.words ? { argChange: argumentPlan.words } : {}), ...(agent.named ? { sessionMatched: matched } : { sessionReported: false }), ...(waitedMs !== undefined ? { waitedMs } : {}), ...(inPlace ? { samePane: true } : {}), ...(!inPlace && newTabReason ? { newTabReason } : {}) };
 }
 
 /**
@@ -2758,10 +2903,12 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
   const waitTimeoutMs = waitFor(waitSeconds, hooks);
   if (resolved.kind === 'child') {
     if (resolved.self) return deferChildRestart(client, ownParentId, resolved.parent, resolved.child, caller, hooks, changing ? change : undefined, nudge);
-    const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}), ...nudging });
+    // A parent may widen its own child's line, only as far as its own line runs (issue #884).
+    const argWho = resolved.parent.id === ownParentId ? parentArgWho(resolved.parent) : OTHER_ARG_WHO;
+    const outcome = await restartChild(client, resolved.parent.id, resolved.child.id, hooks, { wait: true, waitTimeoutMs, ...(changing ? { change } : {}), ...nudging, argWho });
     const where = outcome.samePane ? `kept ${paneWords(outcome)} and started ${outcome.kind} there` : `closed pane ${outcome.oldPane}, started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
-    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.modelNote ? `\n${outcome.modelNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name} (child ${outcome.id})${outcome.host ? ` on machine ${outcome.host}` : ''}: ${where} with ${outcome.command}.${why}${outcome.argChange ?? ''}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.routeNote ? `\n${outcome.routeNote}` : ''}${outcome.modelNote ? `\n${outcome.modelNote}` : ''}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
   if (resolved.kind === 'parent') {
     // A session restarts itself under a change as a child does: the request is
@@ -2771,9 +2918,9 @@ export async function runAgentRestart(client: HerdrClient, ownParentId: string, 
     const where = outcome.samePane ? `kept ${paneWords(outcome)}` : `${outcome.oldPane ? `closed pane ${outcome.oldPane}, ` : ''}started ${outcome.kind} in ${paneWords(outcome)}`;
     const why = outcome.newTabReason ? ` ${outcome.newTabReason}` : '';
     const started = outcome.samePane ? ` and started ${outcome.kind} there` : '';
-    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${channelWords(outcome)}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+    return `Restarted ${outcome.name}: ${where}${started} with ${outcome.command}, on the same session.${why}${outcome.argChange ?? ''}${outcome.channelChange ?? ''}${outcome.route ? ` ${outcome.route}` : ''} ${matchNote(outcome)}${waitNote(outcome)}${outcome.channelNote ? `\n${outcome.channelNote}` : ''}${channelWords(outcome)}${nudgeLine(nudge, outcome)}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
   }
-  if (changing) throw new RestartRefused(`via, model, key_file, provider, reads, add_channels and remove_channels change how a session starts, and pane ${resolved.pane.paneId} holds no session a Bellwether registry names. Drop them, or name a child or a parent session.`);
+  if (changing) throw new RestartRefused(`via, model, key_file, provider, reads, add_channels, remove_channels, add_args and remove_args change how a session starts, and pane ${resolved.pane.paneId} holds no session a Bellwether registry names. Drop them, or name a child or a parent session.`);
   const pane = resolved.pane;
   const outcome = await restartUnmanagedPane(client, pane, hooks, waitTimeoutMs);
   // No registry holds the session, so no adapter connection is known for it, and a pane Bellwether did not start takes no keys from it.
@@ -2872,12 +3019,18 @@ function boundFor(paneId: string, hooks: RestartHooks, now = Date.now()): { pane
   return { paneId, until: new Date(now + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() };
 }
 
+/** What a second call on a request that waits on the operator's card is told. */
+function cardWaitText(who: string, card: { card: string; until: string }): string {
+  return `${who} has a restart waiting on the operator's approval of a wider launch line: your-attention card ${card.card}, which the operator answers by ${card.until}. Bellwether restarts it once the operator approves and its turn ends.`;
+}
+
 /** Why a request found taken by an act whose daemon is gone ends (step 4 of docs/design-matrix.md). */
 const ACT_LOST_REASON = 'the daemon that ran the restart stopped before the act answered, so its outcome is the record as the act left it: agent_list shows whether the child runs. Call agent_restart again if it does not.';
 
 async function deferChildRestart(client: HerdrClient, ownParentId: string, parent: ParentRecord, childNow: ChildRecord, caller: CallerIdentity, hooks: RestartHooks, change: RouteChange | undefined, nudge: string | false): Promise<string> {
   const child = readParent(parent.id)?.children.find((entry) => entry.id === childNow.id) ?? childNow;
   if (child.restartRequestedAt && child.restartWait) return restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { held: hooks.held?.(), messages: messagesSince(child, child.restartRequestedAt), working: workingChildren(ownParentId) });
+  if (child.restartRequestedAt && child.restartCard) return cardWaitText(`${child.name} (child ${child.id})`, child.restartCard);
   // A request with no wait on its record has nothing that would ever end it (issue #220): a new call replaces it.
   const orphan = child.restartRequestedAt;
   if (!hooks.defer) throw new RestartRefused('This daemon cannot defer a restart, so it cannot restart the session that asked.');
@@ -2894,16 +3047,92 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   const paneId = caller.paneId ?? child.paneId;
   if (!paneId) throw new RestartRefused(`${child.name} (child ${child.id}) is in no pane the daemon can watch, so it cannot tell when this turn ends. Ask the parent to restart it with agent_restart.`);
   const now = Date.now();
+  const at = new Date(now).toISOString();
+  // A widening waits on the operator's card first, and the turn's wait comes
+  // after the approval (issue #884).
+  const argDecision = childArgDecision(child, change?.args, { kind: 'self', who: 'itself' }, at);
   let recorded = false;
+  if (argDecision.needsApproval) {
+    const until = cardUntil(hooks, now);
+    const card = await postWideningCard(child.kind, child.name, session.value, argDecision, change?.args?.add ?? [], until, hooks);
+    updateChild(parent.id, child.id, (entry) => {
+      recorded = restartAwaitingCard(entry, at, { card, since: at, until }, change, nudge);
+    });
+    if (!recorded) throw new RestartRefused(`${child.name} (child ${child.id}) has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.`);
+    hooks.defer(`child:${child.id}`, () => waitChildCardApproval(client, ownParentId, parent.id, child.id, hooks));
+    const flags = (change?.args?.add ?? []).join(' ');
+    return `Restart requested for ${child.name} (child ${child.id}), which asks to widen what it may do without asking (${argDecision.widenings.join(', ')}), so it waits on the operator. Bellwether asked the operator on your-attention card ${card} to approve adding ${flags} to its launch line; the line now is ${argDecision.current.length ? argDecision.current.join(' ') : '(no extra arguments)'}. Once the operator approves, the daemon restarts it on the same session once this turn ends, keeping the same child id, and Bellwether holds the events bound for this session until then. If the operator declines, or the card goes unanswered until ${until}, the session stays as it is and Bellwether tells you why.`;
+  }
   updateChild(parent.id, child.id, (entry) => {
-    recorded = restartRequested(entry, new Date(now).toISOString(), boundFor(paneId, hooks, now), change, nudge);
+    recorded = restartRequested(entry, at, boundFor(paneId, hooks, now), change, nudge);
   });
   if (!recorded) throw new RestartRefused(`${child.name} (child ${child.id}) has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.`);
   hooks.hold?.(true);
   hooks.defer(`child:${child.id}`, () => deferredChildRestart(client, ownParentId, parent.id, child.id, paneId, child.tabId, hooks));
   const moved = routeMove(child.route, launch);
   const channels = channelOutcome(launched, child.kind);
-  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon restarts it on the same session with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue. It keeps pane ${paneId} when the harness can leave it cleanly, and opens a new tab when it cannot.${moved ? ` ${moved}` : ''}${channels.channelChange ?? ''}${channels.channelNote ? `\n${channels.channelNote}` : ''} Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
+  const args = argWords(argDecision);
+  return `Restart requested for ${child.name} (child ${child.id}).${replaces(orphan)} Once this turn ends, the daemon restarts it on the same session with ${commandWords(child.kind, resume, launch)}, keeping the same child id, so its history and receipts continue. It keeps pane ${paneId} when the harness can leave it cleanly, and opens a new tab when it cannot.${args}${moved ? ` ${moved}` : ''}${channels.channelChange ?? ''}${channels.channelNote ? `\n${channels.channelNote}` : ''} Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
+}
+
+/**
+ * Wait on the operator's card for a widening self-restart of a child, and
+ * take the answer: an approval arms the ordinary wait for the turn to end and
+ * restarts the child; a declined, expired or unwatchable card ends the request
+ * and tells the child why (issue #884).
+ */
+async function waitChildCardApproval(client: HerdrClient | undefined, sessionParentId: string, parentId: string, childId: string, hooks: RestartHooks): Promise<void> {
+  const first = readParent(parentId)?.children.find((entry) => entry.id === childId);
+  if (!first?.restartCard || !first.restartRequestedAt) return;
+  const card = first.restartCard;
+  const agent = argCardAgent(first.kind, first.session?.value);
+  if (!agent) return;
+  const answer = await waitForCard(agent, card.card, card.until, hooks);
+  if (hooks.signal?.aborted) return;
+  if (answer.kind === 'approved') {
+    let moved = false;
+    updateChild(parentId, childId, (entry) => {
+      moved = restartApproved(entry, answer.at);
+    });
+    if (!moved) return;
+    await ackCardAnswer(card.card, hooks);
+    const now = readParent(parentId)?.children.find((entry) => entry.id === childId);
+    const paneId = now?.restartWait?.paneId ?? now?.paneId ?? first.paneId;
+    if (!paneId) {
+      updateChild(parentId, childId, (entry) => {
+        restartStalled(entry, NO_PANE_REASON);
+      });
+      return;
+    }
+    hooks.log?.(`arg card ${card.card} approved at ${answer.at}: restarting ${first.name} (child ${childId})`);
+    await deferredChildRestart(client, sessionParentId, parentId, childId, paneId, now?.tabId ?? first.tabId, hooks, { freshOnly: false });
+    return;
+  }
+  const reason = cardRefusalReason(card.card, card.until, answer, first.name);
+  let stalled = false;
+  updateChild(parentId, childId, (entry) => {
+    stalled = restartStalled(entry, reason);
+  });
+  if (answer.kind === 'declined' || answer.kind === 'expired') await ackCardAnswer(card.card, hooks);
+  if (!stalled) return;
+  hooks.log?.(`restart of ${first.name} (child ${childId}) did not run: ${reason}`);
+  logRestart({ outcome: 'refused', target: 'child', parent: parentId, child: childId, name: first.name, error: reason });
+  if (hostOf(first) === LOCAL_HOST) await tellChild(parentId, childId, `Your restart did not run: ${reason}`, hooks, client);
+  else await tellFarChild(parentId, childId, `Your restart did not run: ${reason}`, hooks);
+}
+
+/** Tell a child on this machine, in its own session, what became of a request it made, without typing into its pane. */
+async function tellChild(parentId: string, childId: string, text: string, hooks: RestartHooks, client: HerdrClient | undefined): Promise<void> {
+  const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
+  if (!child || hostOf(child) !== LOCAL_HOST) return;
+  const herdr = client ?? (hooks.herdrFor ? await hooks.herdrFor(LOCAL_HOST, child.paneHerdr).catch(() => undefined) : undefined);
+  if (!herdr || !hooks.inbox) return;
+  const id = `m-${crypto.randomBytes(4).toString('hex')}`;
+  const said = await messageChild({ herdr, parentId, from: NUDGE_FROM, child, text, inbox: hooks.inbox, id, awaitSession: true, hold: true, typing: false }).then(
+    (outcome) => outcome.text,
+    (error: unknown) => `not delivered: ${(error as Error).message}`,
+  );
+  hooks.log?.(`restart of ${child.name} did not run; told it as message ${id}: ${said}`);
 }
 
 /**
@@ -2923,6 +3152,7 @@ export async function acceptRestartFromAfar(parentId: string, childId: string, r
   if (receipt && child.restartReceipt === receipt) {
     const askedAt = child.restartStalled?.requestedAt ?? child.restartStalled?.at;
     if (phase === 'acted') return `The restart of ${child.name} (child ${child.id}) you asked for is under way: this daemon took the request once its turn ended, and the answer its record gets says what became of the child.`;
+    if (phase === 'approving' && child.restartCard) return cardWaitText(`${child.name} (child ${child.id})`, child.restartCard);
     if (phase === 'waiting' || phase === 'requested') return child.restartRequestedAt && child.restartWait ? restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { messages: messagesSince(child, child.restartRequestedAt), working: [] }) : `The daemon of parent ${parentId} already took the restart of ${child.name} (child ${child.id}) this request asked for, and records nothing again.`;
     if (child.restartStalled) return `The restart of ${child.name} (child ${child.id}) you asked for${askedAt ? ` at ${askedAt}` : ''} did not run: ${child.restartStalled.reason}`;
     if (child.restartFailed) return `The restart of ${child.name} (child ${child.id}) did not bring it back: ${child.restartFailed.error}`;
@@ -2931,6 +3161,7 @@ export async function acceptRestartFromAfar(parentId: string, childId: string, r
     return `The daemon of parent ${parentId} already took the restart of ${child.name} (child ${child.id}) this request asked for, and records nothing again.`;
   }
   if (child.restartRequestedAt && child.restartWait) return restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { messages: messagesSince(child, child.restartRequestedAt), working: [] });
+  if (child.restartRequestedAt && child.restartCard) return cardWaitText(`${child.name} (child ${child.id})`, child.restartCard);
   if (child.restartInDoubt) throw new RestartRefused(`the outcome of the last restart of ${child.name} on machine ${child.restartInDoubt.host} is unknown since ${child.restartInDoubt.at}, so a second restart could start the session twice. The daemon there keeps its answer, and this daemon takes it when the connection to ${child.restartInDoubt.host} returns; restart it after that.`);
   requireAuthority(child, 'restart', {}, (message) => new RestartRefused(message));
   const paneless = panelessRefusal(child, 'restarted');
@@ -2940,14 +3171,29 @@ export async function acceptRestartFromAfar(parentId: string, childId: string, r
   if (!paneId) throw new RestartRefused(`${child.name} (child ${child.id}) is in no pane the daemon can watch, so it cannot tell when this turn ends.`);
   const change = selfRestartChange(request);
   const now = Date.now();
+  const at = new Date(now).toISOString();
   const orphan = child.restartRequestedAt;
+  // A widening waits on the operator's card, from the machine that holds the
+  // record and can reach the inbox (issue #884). The child's own command line
+  // rides in the request, since only its machine's daemon heard its hello.
+  const argDecision = childArgDecision({ kind: child.kind, name: child.name, ...(child.argPlan ? { argPlan: child.argPlan } : {}), ...(request.argv ? { argv: request.argv } : {}) }, change?.args, { kind: 'self', who: 'itself' }, at);
+  let card: string | undefined;
+  let until: string | undefined;
+  if (argDecision.needsApproval) {
+    until = cardUntil(hooks, now);
+    card = await postWideningCard(child.kind, child.name, child.session?.value, argDecision, change?.args?.add ?? [], until, hooks);
+  }
   let recorded = false;
   updateChild(parentId, childId, (entry) => {
-    recorded = restartFromAfarRequested(entry, new Date(now).toISOString(), { paneId, until: new Date(now + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() }, receipt, change, request.nudge);
+    recorded = restartFromAfarRequested(entry, at, { paneId, until: until ?? new Date(now + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() }, receipt, change, request.nudge, card && until ? { card, since: at, until } : undefined);
   });
   if (!recorded) throw new RestartRefused(`${child.name} (child ${child.id}) has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.`);
   const what = change?.via !== undefined || change?.model !== undefined ? `${change.via !== undefined ? ` via ${change.via}` : ''}${change.model !== undefined ? ` on model ${change.model}` : ''}` : '';
   const nudge = request.nudge;
+  if (card && until) {
+    const line = argDecision.current.length ? argDecision.current.join(' ') : '(no extra arguments)';
+    return `Restart requested for ${child.name} (child ${child.id}), which asks to widen what it may do without asking (${argDecision.widenings.join(', ')}), so it waits on the operator. Bellwether asked the operator on your-attention card ${card} to approve adding ${(change?.args?.add ?? []).join(' ')} to its launch line; the line now is ${line}. Once the operator approves, the daemon restarts it on the same session once this turn ends, keeping the same child id. If the operator declines, or the card goes unanswered until ${until}, the session stays as it is and Bellwether tells you why.`;
+  }
   return `Restart requested for ${child.name} (child ${child.id})${what}.${replaces(orphan)} Once this turn ends, the daemon restarts it on the same session, keeping the same child id, so its history and receipts continue. It keeps pane ${paneId} when the harness can leave it cleanly, and opens a new tab when it cannot.${nudgePromise(nudge === undefined ? RESTART_NUDGE : nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
 }
 
@@ -2958,7 +3204,14 @@ export async function acceptRestartFromAfar(parentId: string, childId: string, r
  */
 export function armRestartFromAfar(parentId: string, childId: string, hooks: RestartHooks): boolean {
   const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
-  if (!child?.restartRequestedAt || !child.restartWait || !hooks.defer) return false;
+  if (!child?.restartRequestedAt || !hooks.defer) return false;
+  // These hooks serve the parent's session, not the child's, so nothing is held for it.
+  const { hold: _hold, held: _held, ...parentHooks } = hooks;
+  if (restartPhase(child) === 'approving' && child.restartCard) {
+    hooks.defer(`child:${childId}`, () => waitChildCardApproval(undefined, parentId, parentId, childId, parentHooks));
+    return true;
+  }
+  if (!child.restartWait) return false;
   if (restartPhase(child) !== 'requested' && restartPhase(child) !== 'waiting') return false;
   const paneId = child.restartWait.paneId || child.paneId;
   if (!paneId) {
@@ -2967,14 +3220,13 @@ export function armRestartFromAfar(parentId: string, childId: string, hooks: Res
     });
     return false;
   }
-  // These hooks serve the parent's session, not the child's, so nothing is held for it.
-  const { hold: _hold, held: _held, ...parentHooks } = hooks;
   hooks.defer(`child:${childId}`, () => deferredChildRestart(undefined, parentId, parentId, childId, paneId, child.tabId, parentHooks));
   return true;
 }
 
-function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: CallerIdentity, hooks: RestartHooks, change: RouteChange | undefined, nudge: string | false): string {
+async function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: CallerIdentity, hooks: RestartHooks, change: RouteChange | undefined, nudge: string | false): Promise<string> {
   if (record.restartRequestedAt && record.restartWait) return restartWaitText('This session', record.restartRequestedAt, record.restartWait, { held: hooks.held?.(), working: workingChildren(record.id) });
+  if (record.restartRequestedAt && record.restartCard) return cardWaitText('This session', record.restartCard);
   const orphan = record.restartRequestedAt;
   if (!hooks.defer) throw new RestartRefused('This daemon cannot defer a restart, so it cannot restart the session that asked.');
   const plan = parentSessionPlan(record);
@@ -2985,19 +3237,97 @@ function deferParentRestart(client: HerdrClient, record: ParentRecord, caller: C
   const launch = parentLaunch(record, requested);
   // Refused now, while the caller can read why, and decided once the act runs (issue #561).
   const launched = parentChannels(record, requested);
-  const args = parentArgs(record, launch, plan.resume, launched);
-  const paneId = record.paneId ?? caller.paneId;
-  if (!paneId) throw new RestartRefused(`This session is in no herdr pane the daemon knows, so it cannot tell when this turn ends. Ask the operator to restart it.`);
+  // The launch arguments are checked the same way (issue #884).
   const now = Date.now();
+  const at = new Date(now).toISOString();
+  let argsDecision: ArgDecision;
+  try {
+    argsDecision = decideArgs({ kind: plan.kind, name: `session ${record.id}`, ...(record.argPlan ? { plan: record.argPlan } : {}), ...(record.argv ? { argv: record.argv } : {}) }, requested.args, { kind: 'self', who: 'itself' }, at);
+  } catch (error) {
+    if (error instanceof ArgRefused) throw new RestartRefused(`This session was not restarted: ${error.message}`);
+    throw error;
+  }
+  if (!argsDecision.needsApproval) {
+    const args = parentArgs(record, launch, plan.resume, launched, argsDecision.extra);
+    const paneId = record.paneId ?? caller.paneId;
+    if (!paneId) throw new RestartRefused(`This session is in no herdr pane the daemon knows, so it cannot tell when this turn ends. Ask the operator to restart it.`);
+    let recorded = false;
+    mutateParent(record.id, (parentRecord) => {
+      recorded = restartRequested(parentRecord, at, boundFor(paneId, hooks, now), Object.keys(requested).length ? requested : undefined, nudge);
+    });
+    if (!recorded) throw new RestartRefused('This session has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.');
+    hooks.hold?.(true);
+    hooks.defer(`parent:${record.id}`, () => deferredParentRestart(client, record.id, paneId, hooks));
+    const what = requested.via !== undefined || requested.model !== undefined ? `${launchWords(launch)} ` : '';
+    const argsWords = argWords(argsDecision);
+    return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}${argsWords ? `${argsWords} ` : ''}Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
+  }
+  const until = cardUntil(hooks, now);
+  const card = await postWideningCard(plan.kind, `session ${record.id}`, plan.session, argsDecision, requested.args?.add ?? [], until, hooks);
   let recorded = false;
   mutateParent(record.id, (parentRecord) => {
-    recorded = restartRequested(parentRecord, new Date(now).toISOString(), boundFor(paneId, hooks, now), Object.keys(requested).length ? requested : undefined, nudge);
+    recorded = restartAwaitingCard(parentRecord, at, { card, since: at, until }, Object.keys(requested).length ? requested : undefined, nudge);
   });
   if (!recorded) throw new RestartRefused('This session has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.');
-  hooks.hold?.(true);
-  hooks.defer(`parent:${record.id}`, () => deferredParentRestart(client, record.id, paneId, hooks));
-  const what = requested.via !== undefined || requested.model !== undefined ? `${launchWords(launch)} ` : '';
-  return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
+  hooks.defer(`parent:${record.id}`, () => waitParentCardApproval(client, record.id, hooks));
+  const line = argsDecision.current.length ? argsDecision.current.join(' ') : '(no extra arguments)';
+  return `Restart requested. This request widens what the session may do without asking (${argsDecision.widenings.join(', ')}), so it waits on the operator: Bellwether asked the operator on your-attention card ${card} to approve adding ${(requested.args?.add ?? []).join(' ')} to the line now (${line}). Once the operator approves and this turn ends, the daemon restarts ${plan.kind} on the same session, keeping this pane when the harness can leave it cleanly, and opens a new tab when it cannot. Bellwether holds the events bound for this session until then. If the operator declines, or the card goes unanswered until ${until}, the session stays as it is and Bellwether tells you why.`;
+}
+
+/** What the agent id of a parent session's card is, or undefined when its kind is unknown. */
+function parentCardAgent(plan: ReturnType<typeof parentSessionPlan>): string | undefined {
+  return argCardAgent(plan.kind, plan.session);
+}
+
+/**
+ * Wait on the operator's card for a widening self-restart of a parent session,
+ * and take the answer: an approval waits for the turn to end and restarts the
+ * session; a declined, expired or unwatchable card ends the request and tells
+ * the session why (issue #884).
+ */
+async function waitParentCardApproval(client: HerdrClient, parentId: string, hooks: RestartHooks): Promise<void> {
+  const record = readParent(parentId);
+  if (!record?.restartCard || !record.restartRequestedAt) return;
+  const card = record.restartCard;
+  const plan = parentSessionPlan(record);
+  const agent = parentCardAgent(plan);
+  if (!agent) return;
+  const answer = await waitForCard(agent, card.card, card.until, hooks);
+  if (hooks.signal?.aborted) return;
+  if (answer.kind === 'approved') {
+    let moved = false;
+    mutateParent(parentId, (parentRecord) => {
+      moved = restartApproved(parentRecord, answer.at);
+    });
+    if (!moved) return;
+    await ackCardAnswer(card.card, hooks);
+    const after = readParent(parentId);
+    const paneId = after?.restartWait?.paneId ?? after?.paneId;
+    if (!paneId) {
+      mutateParent(parentId, (parentRecord) => {
+        restartStalled(parentRecord, NO_PANE_REASON);
+      });
+      return;
+    }
+    hooks.log?.(`arg card ${card.card} approved at ${answer.at}: restarting session ${parentId}`);
+    await deferredParentRestart(client, parentId, paneId, hooks, { freshOnly: false });
+    return;
+  }
+  const reason = cardRefusalReason(card.card, card.until, answer, 'This session');
+  let stalled = false;
+  mutateParent(parentId, (parentRecord) => {
+    stalled = restartStalled(parentRecord, reason);
+  });
+  if (answer.kind === 'declined' || answer.kind === 'expired') await ackCardAnswer(card.card, hooks);
+  if (!stalled) return;
+  hooks.log?.(`restart of session ${parentId} did not run: ${reason}`);
+  logRestart({ outcome: 'refused', target: 'parent', parent: parentId, error: reason });
+  const text = `Your restart did not run: ${reason}`;
+  if (!hooks.notifySelf?.(parentId, text)) {
+    mutateParent(parentId, (parentRecord) => {
+      parentRecord.restartNotice = { at: new Date().toISOString(), text };
+    });
+  }
 }
 
 /** Keep the status herdr reports for the waiting pane on the record, for a second call and doctor. */
@@ -3006,7 +3336,7 @@ export function noteStatus(update: (change: (wait: RestartWait) => void) => void
 }
 
 /** The deferred half: wait for the caller's turn to end, then restart it in place. A child on another machine (issue #880) is waited on through that machine's herdr and restarted there over the relay. */
-async function deferredChildRestart(client: HerdrClient | undefined, sessionParentId: string, parentId: string, childId: string, paneId: string, tabId: string | undefined, hooks: RestartHooks): Promise<void> {
+async function deferredChildRestart(client: HerdrClient | undefined, sessionParentId: string, parentId: string, childId: string, paneId: string, tabId: string | undefined, hooks: RestartHooks, options: { freshOnly?: boolean } = {}): Promise<void> {
   const first = readParent(parentId)?.children.find((entry) => entry.id === childId);
   const name = first?.name ?? childId;
   const host = first ? hostOf(first) : LOCAL_HOST;
@@ -3038,7 +3368,7 @@ async function deferredChildRestart(client: HerdrClient | undefined, sessionPare
         if (!clientNow) throw new RestartRefused(missingClient ? `Bellwether could not reach herdr on machine ${host}: ${missingClient}` : `this daemon holds no herdr client for machine ${host}`);
       }
       if (!clientNow) throw new RestartRefused('this daemon holds no herdr client for the machine the child runs on');
-      await waitForTurnEnd(clientNow, name, { paneId, tabId }, { timeoutMs, freshOnly: true, readAtDeadline: true, signal: hooks.signal, onStatus });
+      await waitForTurnEnd(clientNow, name, { paneId, tabId }, { timeoutMs, freshOnly: options.freshOnly ?? true, readAtDeadline: true, signal: hooks.signal, onStatus });
     } catch (error) {
       // A daemon that stops mid-wait leaves the marker for its next start.
       if (hooks.signal?.aborted) return;
@@ -3059,6 +3389,7 @@ async function deferredChildRestart(client: HerdrClient | undefined, sessionPare
     // The nudge and the launch change the request asked for, read before the act takes them off the record.
     const nudge = requestedNudge(current);
     const change = far ? current.restartRoute : undefined;
+    const argWho = selfArgWho(current.restartRoute);
     if (far) {
       // A far act writes its outcome on the record through the answer, so the request moves to acted here, with the act's bound.
       let taken = false;
@@ -3068,7 +3399,7 @@ async function deferredChildRestart(client: HerdrClient | undefined, sessionPare
       if (!taken) return;
     }
     try {
-      const outcome = await restartChild(clientNow as HerdrClient, parentId, childId, hooks, { ...nudge, ...(far && change ? { change } : {}) });
+      const outcome = await restartChild(clientNow as HerdrClient, parentId, childId, hooks, { ...nudge, argWho, ...(far && change ? { change } : {}) });
       if (outcome.nudge) hooks.log?.(`deferred restart of ${childId}: nudge: ${outcome.nudge}`);
       if (far && outcome.modelNote) await tellFarChild(parentId, childId, `Your restart finished. ${outcome.modelNote}`, hooks);
     } catch (error) {
@@ -3120,7 +3451,7 @@ async function tellFarChild(parentId: string, childId: string, text: string, hoo
   hooks.log?.(`restart of ${child.name} on machine ${hostOf(child)} did not run; told it as message ${id}: ${said}`);
 }
 
-async function deferredParentRestart(client: HerdrClient, parentId: string, paneId: string, hooks: RestartHooks): Promise<void> {
+async function deferredParentRestart(client: HerdrClient, parentId: string, paneId: string, hooks: RestartHooks, options: { freshOnly?: boolean } = {}): Promise<void> {
   const onStatus = noteStatus((change) =>
     mutateParent(parentId, (parentRecord) => {
       if (parentRecord.restartWait) change(parentRecord.restartWait);
@@ -3128,7 +3459,7 @@ async function deferredParentRestart(client: HerdrClient, parentId: string, pane
   );
   try {
     try {
-      await waitForTurnEnd(client, parentId, { paneId }, { timeoutMs: hooks.deferTimeoutMs ?? RESTART_DEFER_MS, freshOnly: true, readAtDeadline: true, signal: hooks.signal, onStatus });
+      await waitForTurnEnd(client, parentId, { paneId }, { timeoutMs: hooks.deferTimeoutMs ?? RESTART_DEFER_MS, freshOnly: options.freshOnly ?? true, readAtDeadline: true, signal: hooks.signal, onStatus });
     } catch (error) {
       // A daemon that stops mid-wait leaves the marker for its next start.
       if (hooks.signal?.aborted) return;
@@ -3143,7 +3474,7 @@ async function deferredParentRestart(client: HerdrClient, parentId: string, pane
     const waiting = readParent(parentId);
     if (!waiting?.restartRequestedAt) return;
     try {
-      const outcome = await restartParent(client, parentId, hooks, { ...(waiting.restartRoute ? { change: waiting.restartRoute } : {}), ...requestedNudge(waiting), waitForPlugins: true });
+      const outcome = await restartParent(client, parentId, hooks, { ...(waiting.restartRoute ? { change: waiting.restartRoute } : {}), ...requestedNudge(waiting), waitForPlugins: true, argWho: selfArgWho(waiting.restartRoute) });
       if (outcome.nudge) hooks.log?.(`deferred restart of session ${parentId}: nudge: ${outcome.nudge}`);
       const said = channelWords(outcome).trim();
       if (said) hooks.log?.(`deferred restart of session ${parentId}: ${said.replace(/\n/g, ' ')}`);
@@ -3181,8 +3512,9 @@ export function armPendingRestarts(client: HerdrClient, parent: ParentRecord, ho
   // The next step for a request this daemon finds: end it when it ran or cannot
   // run, or wait on it again with a full bound. A request never stays on a
   // record with nothing that would end it (issue #220).
-  const settle = (record: Parameters<typeof restartPhase>[0], change: (apply: (entry: Parameters<typeof restartPhase>[0]) => void) => void): string | undefined => {
+  const settle = (record: Parameters<typeof restartPhase>[0], change: (apply: (entry: Parameters<typeof restartPhase>[0]) => void) => void): 'arm' | 'card' | undefined => {
     const phase = restartPhase(record);
+    if (phase === 'approving') return 'card';
     if (phase === 'acted') {
       change((entry) => {
         if (entry.restartedAt && entry.restartWait?.acting && entry.restartedAt >= entry.restartWait.acting) restartAnswered(entry, entry.restartedAt);
@@ -3197,7 +3529,10 @@ export function armPendingRestarts(client: HerdrClient, parent: ParentRecord, ho
     }
     return 'arm';
   };
-  if (settle(fresh, (apply) => mutateParent(fresh.id, apply)) === 'arm') {
+  const own = settle(fresh, (apply) => mutateParent(fresh.id, apply));
+  if (own === 'card' && fresh.restartCard) {
+    hooks.defer(`parent:${fresh.id}`, () => waitParentCardApproval(client, fresh.id, hooks));
+  } else if (own === 'arm') {
     const paneId = fresh.restartWait?.paneId ?? fresh.paneId;
     if (!paneId) {
       mutateParent(fresh.id, (parentRecord) => {
@@ -3213,7 +3548,14 @@ export function armPendingRestarts(client: HerdrClient, parent: ParentRecord, ho
     }
   }
   for (const child of fresh.children) {
-    if (settle(child, (apply) => updateChild(fresh.id, child.id, apply)) !== 'arm') continue;
+    const step = settle(child, (apply) => updateChild(fresh.id, child.id, apply));
+    if (step === 'card' && child.restartCard) {
+      // These hooks serve the parent's session, not the child's, so nothing is held for it.
+      const { hold: _hold, held: _held, ...parentHooks } = hooks;
+      hooks.defer(`child:${child.id}`, () => waitChildCardApproval(client, fresh.id, fresh.id, child.id, parentHooks));
+      continue;
+    }
+    if (step !== 'arm') continue;
     const paneId = child.restartWait?.paneId ?? child.paneId;
     if (!paneId) {
       updateChild(fresh.id, child.id, (entry) => {

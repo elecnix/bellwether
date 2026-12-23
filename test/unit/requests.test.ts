@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   ACT_BOUND_MS,
+  APPROVAL_BOUND_MS,
   IN_DOUBT_BOUND_MS,
   IN_FLIGHT,
   RESTART_DEFER_MS,
@@ -20,7 +21,9 @@ import {
   requestLines,
   requestsInFlight,
   restartAnswered,
+  restartApproved,
   restartArmed,
+  restartAwaitingCard,
   restartDisarmed,
   restartFailedEnds,
   restartInFlight,
@@ -154,12 +157,45 @@ test('the table refuses every move it does not list, and the record stays as it 
 });
 
 test('every phase has a row, and every event a move leads to is a phase', () => {
-  const phases: (RequestPhase | 'none')[] = ['none', 'requested', 'waiting', 'acted', 'answered', 'stalled', 'failed', 'in-doubt'];
+  const phases: (RequestPhase | 'none')[] = ['none', 'requested', 'approving', 'waiting', 'acted', 'answered', 'stalled', 'failed', 'in-doubt'];
   assert.deepEqual(Object.keys(TRANSITIONS).sort(), [...phases].sort());
   for (const row of Object.values(TRANSITIONS)) for (const to of Object.values(row)) assert.ok(phases.includes(to as never));
   assert.equal(next('waiting', 'take'), 'acted');
   assert.equal(next('acted', 'take'), undefined);
   assert.equal(next('stalled', 'stall'), undefined);
+});
+
+test('approving: a widening self-restart waits on the card, and only its approval moves it on', () => {
+  const holder: RestartHolder = {};
+  const card = { card: 'c1', since: at(0), until: at(APPROVAL_BOUND_MS) };
+  assert.ok(restartAwaitingCard(holder, at(0), card, { via: 'example-router', args: { add: ['--dangerously-skip-permissions'] } }));
+  assert.equal(restartPhase(holder), 'approving');
+  assert.equal(holder.restartWait, undefined, 'nothing waits on the turn yet');
+  assert.deepEqual(holder.restartRoute?.args?.add, ['--dangerously-skip-permissions']);
+  const flight = restartInFlight(holder, 'w', 's');
+  assert.equal(flight?.phase, 'approving');
+  assert.match(flight?.owner ?? '', /your-attention card c1/);
+  assert.equal(flight?.until, card.until);
+  assert.ok(restartApproved(holder, at(60_000)));
+  assert.equal(restartPhase(holder), 'requested', 'the approval arms the ordinary wait');
+  assert.deepEqual(holder.restartRoute?.args?.approval, { card: 'c1', at: at(60_000) });
+  assert.equal(holder.restartCard, undefined);
+  assert.ok(restartArmed(holder, bound()));
+  assert.equal(restartPhase(holder), 'waiting');
+  assert.ok(restartTaken(holder, 'w1:p1'));
+  assert.equal(holder.restartRoute, undefined);
+});
+
+test('approving: a declined card stalls the request and leaves nothing of the card behind', () => {
+  const holder: RestartHolder = {};
+  restartAwaitingCard(holder, at(0), { card: 'c2', since: at(0), until: at(APPROVAL_BOUND_MS) });
+  assert.ok(restartStalled(holder, 'the operator declined the widening on your-attention card c2'));
+  assert.equal(restartPhase(holder), 'stalled');
+  assert.equal(holder.restartCard, undefined);
+  assert.equal(holder.restartRoute, undefined);
+  assert.match(holder.restartStalled?.reason ?? '', /declined/);
+  assert.ok(restartRequested(holder, at(5_000), bound()));
+  assert.equal(restartPhase(holder), 'waiting');
 });
 
 test('disarm: a daemon that stops mid-wait leaves the request for its next start', () => {

@@ -1035,17 +1035,20 @@ Issue [#883](https://github.com/elecnix/bellwether/issues/883) sends the bare ha
 
 ### Launch arguments on a restart
 
-Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart add arguments to a session's launch line and remove flags from it, and keeps the plan on the record so every later restart and resume launches the same line. `LaunchArgs.tla` models the plan, one widening flag, the operator's your-attention card that a self-restart waits on, and a parent whose own line limits what it may give its child. `SkipCard` turns off the card for a self widening request, `ForgetPlan` makes a restart launch without what the plan added, and `ParentUnchecked` lets a parent without the flag give it.
+Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart add arguments to a session's launch line and remove flags from it, and keeps the plan on the record so every later restart and resume launches the same line. `LaunchArgs.tla` models the plan, one widening flag, the operator's your-attention card that a self-restart waits on, and a parent whose own line limits what it may give its child. The daemon accepts an approval only for the exact card it posted, so the model also has the card's version and content, a revision before the answer, the stored answer and the read-back that an answer event wakes. `SkipCard` turns off the card for a self widening request, `ForgetPlan` makes a restart launch without what the plan added, `ParentUnchecked` lets a parent without the flag give it, and `SkipVersion` judges the card read back without its version.
+
+The verdicts speak for the change on top of commit `67d3244c`.
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |
-| `PlanSurvives` | Breaks in 12 states on `AskParentAdd, Take, RunAddForget`, with `ForgetPlan` on | **Holds**, 40 distinct states | **Every restart and resume launches the plan's line.** A restart that rebuilt the line without the caller's arguments, as Bellwether did before this change, drops what the plan added. |
-| `WidenHasGrant` | No calibration of its own; breaks with `SkipCard` on, which `SelfWaitsApproval` covers | **Holds**, 40 distinct states | **A widened line runs only with a grant.** |
-| `SelfWaitsApproval` | Breaks in 9 states on `SelfAddNoCard, Take, RunAdd`, with `SkipCard` on | **Holds**, 40 distinct states | **A self-restart's added flag takes effect only after the operator approved on the card.** |
-| `ParentWithinOwnLine` | Breaks in 12 states on `AskParentAdd, Take, RunAdd`, with `ParentUnchecked` on | **Holds**, 40 distinct states | **A parent gives its child only a flag its own launch line carries.** |
-| `AnsweredRan` | No calibration | **Holds**, 40 distinct states | **The record answers what ran.** |
+| `PlanSurvives` | Breaks in 4 states on `AskParentAdd, Take, RunAddForget`, with `ForgetPlan` on | **Holds**, 152 distinct states | **Every restart and resume launches the plan's line.** A restart that rebuilt the line without the caller's arguments, as Bellwether did before this change, drops what the plan added. |
+| `WidenHasGrant` | No calibration of its own; breaks with `SkipCard` on, which `SelfWaitsApproval` covers | **Holds**, 152 distinct states | **A widened line runs only with a grant.** |
+| `SelfWaitsApproval` | Breaks in 4 states on `SelfAddNoCard, Take, RunAdd`, with `SkipCard` on | **Holds**, 152 distinct states | **A self-restart's added flag takes effect only after the operator approved on the card.** |
+| `ParentWithinOwnLine` | Breaks in 4 states on `AskParentAdd, Take, RunAdd`, with `ParentUnchecked` on | **Holds**, 152 distinct states | **A parent gives its child only a flag its own launch line carries.** |
+| `AnsweredRan` | No calibration | **Holds**, 152 distinct states | **The record answers what ran.** |
+| `GrantFollowsReadBack` | Breaks in 5 states on `AskSelfAdd, CardRevise, PersonAnswers, ReadGrants`, with `SkipVersion` on | **Holds**, 152 distinct states | **A grant follows only a read-back of the posted version with an Approve answer.** A card revised and revised back holds the posted content, and only its version tells it apart. |
 
-The model assumes that the card's approval is a person's answer. Only the inbox's owner role can post an answer, so the grant is only as strong as the custody of the owner token. `LaunchArgs.cfg` runs the five invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg` and `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg`, each run through `model/check.sh`.
+The model assumes that the stored answer is a person's answer. Only the inbox's owner role can post one, so the grant is only as strong as the custody of the owner token. `LaunchArgs.cfg` runs the six invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg`, `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg` and `LaunchArgsSkipVersion-GrantFollowsReadBack.cfg`, each run through `model/check.sh`.
 
 ### A session compacting itself, or a parent its child
 

@@ -13,6 +13,18 @@
 // `bellwether:<harness>:<session>`: the session's own inbox channel holds the
 // same token, and an answer addressed to the session would reach that channel
 // too, whose acknowledgment could take it before this daemon saw it.
+//
+// Where the proof that a person answered comes from (issue #884). An `answer`
+// event on the agent stream exists only after the inbox stored an answer, and
+// only the inbox's owner role stores one: `POST /v1/cards/<id>/answer` refuses
+// every role but owner, and the inbox's other paths that write an answer (a
+// hand-over or a forward carrying one) are owner-only too. An agent closes a
+// card with `POST /v1/cards/<id>/close` (the `card_close` tool): a close writes
+// no answer and sends no event on an agent stream, so it can neither approve
+// nor end this wait. A line for another card, or for anything but an answer,
+// is not this card's answer and is ignored. The grant is only as strong as the
+// custody of the owner token: a session that could read an owner token could
+// answer as the owner, the same limit every inbox approval has.
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { cardAgent, cardPlace } from './open-cards.ts';
@@ -128,6 +140,31 @@ export async function askOnCard(ask: ArgCardAsk, options: ArgCardOptions = {}): 
 }
 
 /**
+ * Read one line of the inbox stream: what it says about this card's answer,
+ * or undefined when it is not an answer to this card. Only a `type: answer`
+ * line whose card id is this card's counts; a close, a change, an answer to
+ * another card and anything else never approves.
+ */
+export function answerFromLine(line: string, card: string): ArgCardAnswer | undefined {
+  let event: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(line);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    event = parsed as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (event['type'] !== 'answer') return undefined;
+  const answered = typeof event['card'] === 'object' && event['card'] !== null ? (event['card'] as Record<string, unknown>) : {};
+  if (answered['id'] !== card) return undefined;
+  const answer = typeof event['answer'] === 'object' && event['answer'] !== null ? (event['answer'] as Record<string, unknown>) : {};
+  const values = typeof answer['values'] === 'object' && answer['values'] !== null ? (answer['values'] as Record<string, unknown>) : {};
+  const answeredAt = new Date().toISOString();
+  if (answerApproves(values['choice'], answer['comment'])) return { kind: 'approved', card, at: answeredAt };
+  return { kind: 'declined', card, at: answeredAt, ...(typeof answer['comment'] === 'string' && answer['comment'].trim() ? { comment: answer['comment'].trim() } : {}) };
+}
+
+/**
  * Wait for the answer to one card on the inbox's stream for its agent. Watch
  * prints one JSON line per answer; the line whose card id is this card's ends
  * the wait.
@@ -164,20 +201,8 @@ function watchCard(bin: string, agent: string, card: string, env: NodeJS.Process
         const line = buffer.slice(0, at).trim();
         buffer = buffer.slice(at + 1);
         if (!line) continue;
-        let event: Record<string, unknown>;
-        try {
-          event = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        if (event['type'] !== 'answer') continue;
-        const answered = typeof event['card'] === 'object' && event['card'] !== null ? (event['card'] as Record<string, unknown>) : {};
-        if (answered['id'] !== card) continue;
-        const answer = typeof event['answer'] === 'object' && event['answer'] !== null ? (event['answer'] as Record<string, unknown>) : {};
-        const values = typeof answer['values'] === 'object' && answer['values'] !== null ? (answer['values'] as Record<string, unknown>) : {};
-        const answeredAt = new Date().toISOString();
-        if (answerApproves(values['choice'], answer['comment'])) stop({ kind: 'approved', card, at: answeredAt });
-        else stop({ kind: 'declined', card, at: answeredAt, ...(typeof answer['comment'] === 'string' && answer['comment'].trim() ? { comment: answer['comment'].trim() } : {}) });
+        const answered = answerFromLine(line, card);
+        if (answered) stop(answered);
       }
     });
     child.on('exit', () => {

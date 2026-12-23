@@ -22,6 +22,13 @@
 \*   SkipCard         a self widening request goes to the wait without a card
 \*   ForgetPlan       a restart launches without what the plan added
 \*   ParentUnchecked  a parent without the flag may give it to its child
+\*
+\* The card's approval stands for a person's answer. The inbox only lets its
+\* owner role post an answer (`POST /v1/cards/<id>/answer`), and an agent's
+\* close writes no answer and sends no event, so an approval is only as strong
+\* as the custody of the owner token. The spec assumes the card is answered by
+\* the person, as every inbox approval does: a model cannot make an agent's
+\* close a person's answer, and none of these interleavings change for it.
 EXTENDS Naturals
 
 CONSTANTS SkipCard,

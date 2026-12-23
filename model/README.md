@@ -1044,4 +1044,4 @@ Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart ad
 | `ParentWithinOwnLine` | Breaks in 12 states on `AskParentAdd, Take, RunAdd`, with `ParentUnchecked` on | **Holds**, 40 distinct states | **A parent gives its child only a flag its own launch line carries.** |
 | `AnsweredRan` | No calibration | **Holds**, 40 distinct states | **The record answers what ran.** |
 
-`LaunchArgs.cfg` runs the five invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg` and `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg`, each run through `model/check.sh`.
+The model assumes that the card's approval is a person's answer. Only the inbox's owner role can post an answer, so the grant is only as strong as the custody of the owner token. `LaunchArgs.cfg` runs the five invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg` and `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg`, each run through `model/check.sh`.

@@ -180,6 +180,12 @@ export type RestartArgChange = ArgChange & { approval?: { card: string; at: stri
 export interface RestartCard {
   /** The inbox card's id, which the answer names. */
   card: string;
+  /** The version the card was posted at. An approval counts only for the card at this version. */
+  version: number;
+  /** A hash of every field the daemon set on the card. */
+  hash: string;
+  /** The fields the daemon left unset, which the card read back must not carry. */
+  unset: string[];
   /** When the card was posted. */
   since: string;
   /** When the wait gives up. */

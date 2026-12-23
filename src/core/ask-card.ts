@@ -14,21 +14,20 @@
 // same token, and an answer addressed to the session would reach that channel
 // too, whose acknowledgment could take it before this daemon saw it.
 //
-// Where the proof that a person answered comes from (issue #884). An `answer`
-// event on the agent stream exists only after the inbox stored an answer, and
-// only the inbox's owner role stores one: `POST /v1/cards/<id>/answer` refuses
-// every role but owner, and the inbox's other paths that write an answer (a
-// hand-over or a forward carrying one) are owner-only too. An agent closes a
-// card with `POST /v1/cards/<id>/close` (the `card_close` tool): a close writes
-// no answer and sends no event on an agent stream, so it can neither approve
-// nor end this wait. A line for another card, or for anything but an answer,
-// is not this card's answer and is ignored. The grant is only as strong as the
-// custody of the owner token: a session that could read an owner token could
-// answer as the owner, the same limit every inbox approval has.
+// The daemon accepts an approval only for the exact card it posted. A card's
+// poster can revise a card before it is answered, so an `answer` line on the
+// stream is only a wake-up: the daemon reads the card back from the inbox with
+// the token it posted with, and takes the answer from that read. The card has
+// to carry the version and the content the record kept at post time, and
+// nothing the daemon did not set. Anything else, a failed read included,
+// grants nothing. Only the inbox's owner role stores an answer, so the grant
+// is as strong as the custody of the owner token.
 import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { cardAgent, cardPlace } from './open-cards.ts';
 import { executables, installCandidates, pathCandidates } from './binaries.ts';
+import type { RestartCard } from './types.ts';
 
 /** The command that posts and watches the cards. */
 export const INBOX_COMMAND = 'your-attention';
@@ -59,6 +58,8 @@ export type ArgCardAnswer =
   | { kind: 'declined'; card: string; at: string; comment?: string }
   | { kind: 'expired'; card: string }
   | { kind: 'cancelled'; card: string }
+  /** An answer arrived, and the card could not be shown to be the one posted. `why` is for the daemon's log. */
+  | { kind: 'unverified'; card: string; why: string }
   | { kind: 'unavailable'; reason: string };
 
 /** What a post or an ack takes, for a test to replace the command or the environment. */
@@ -69,7 +70,7 @@ export interface ArgCardOptions {
   signal?: AbortSignal;
   /** When the wait gives up, as an ISO time. */
   until?: string;
-  /** How long a post or an ack may take. */
+  /** How long a post, a read-back or an ack may take. */
   commandMs?: number;
 }
 
@@ -95,14 +96,11 @@ const APPROVE = 'Approve';
 const DECLINE = 'Decline';
 
 /** Whether an answer approves the widening: only a pick of the Approve option does. */
-export function answerApproves(choice: unknown, comment: unknown): boolean {
-  if (typeof choice === 'string') {
-    const value = choice.trim();
-    if (value === APPROVE || value === APPROVE.toLowerCase() || value === 'o1') return true;
-    if (value === DECLINE || value === DECLINE.toLowerCase() || value === 'o2') return false;
-  }
-  if (Array.isArray(choice)) return choice.length === 1 && answerApproves(choice[0], comment);
-  return false;
+export function answerApproves(choice: unknown): boolean {
+  if (Array.isArray(choice)) return choice.length === 1 && answerApproves(choice[0]);
+  if (typeof choice !== 'string') return false;
+  const value = choice.trim();
+  return value === APPROVE || value === APPROVE.toLowerCase() || value === 'o1';
 }
 
 /** What a post or a wait needs from the caller. */
@@ -113,68 +111,115 @@ export interface ArgCardAsk {
   text: string;
 }
 
+/** The priority the card goes out at. */
+const PRIORITY = 'now';
+
+/** The version the inbox gives a new card. Every revision raises it. */
+const POSTED_VERSION = 1;
+
+/** The fields of a card the daemon never sets, which the card read back must not carry. */
+const UNSET = ['body', 'html', 'recommendation', 'status', 'tags', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed'] as const;
+
+/** A hash of every field the daemon sets on a card. */
+function cardHash(title: unknown, text: unknown, options: unknown, priority: unknown): string {
+  const listed = Array.isArray(options) ? options.map((option: unknown) => Object.entries(object(option)).sort(([a], [b]) => a.localeCompare(b))) : options;
+  return crypto.createHash('sha256').update(JSON.stringify([title, text, listed, priority])).digest('hex');
+}
+
+/** What the request keeps about the card it posted, for the read-back to match. */
+export function postedCard(card: string, ask: ArgCardAsk): Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'> {
+  const options = [APPROVE, DECLINE].map((label, i) => ({ id: `o${i + 1}`, label }));
+  return { card, version: POSTED_VERSION, hash: cardHash(ask.title, ask.text, options, PRIORITY), unset: [...UNSET] };
+}
+
 /** Post the card and return its id, or why the inbox could not be reached. */
 export async function postCard(ask: ArgCardAsk, options: ArgCardOptions = {}): Promise<{ card: string } | { unavailable: string }> {
   const env = options.env ?? process.env;
   const bin = options.bin ?? inboxCommand(env);
   if (!bin || !inboxReachable(env)) return { unavailable: !inboxReachable(env) ? 'this machine has no your-attention inbox configured' : `${INBOX_COMMAND} is not installed on it` };
-  const posted = await run(bin, ['post', '--agent', ask.agent, '--title', ask.title, '--text', ask.text, '--option', APPROVE, '--option', DECLINE, '--priority', 'now'], env, options.commandMs ?? 30_000);
+  const posted = await run(bin, ['post', '--agent', ask.agent, '--title', ask.title, '--text', ask.text, '--option', APPROVE, '--option', DECLINE, '--priority', PRIORITY], env, options.commandMs ?? 30_000);
   const card = posted.stdout.trim().split('\n').at(-1)?.trim() ?? '';
   if (posted.error || !card) return { unavailable: `${INBOX_COMMAND} post failed: ${posted.error ?? 'it printed no card id'}` };
   return { card };
 }
 
-/** Wait for one card's answer on the inbox stream of the agent that posted it. */
-export function waitOnCard(agent: string, card: string, options: ArgCardOptions = {}): Promise<ArgCardAnswer> {
+/** Wait for one card's answer on the inbox stream of the agent that posted it, and judge the card read back. */
+export function waitOnCard(agent: string, posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'>, options: ArgCardOptions = {}): Promise<ArgCardAnswer> {
   const env = options.env ?? process.env;
   const bin = options.bin ?? inboxCommand(env);
   if (!bin) return Promise.resolve({ kind: 'unavailable', reason: `${INBOX_COMMAND} is not installed on this machine` });
-  return watchCard(bin, agent, card, env, options);
+  return watchCard(bin, agent, posted, env, options);
 }
 
 /** Post a card asking the operator to approve a widening, and wait for its answer. */
 export async function askOnCard(ask: ArgCardAsk, options: ArgCardOptions = {}): Promise<ArgCardAnswer> {
   const posted = await postCard(ask, options);
   if ('unavailable' in posted) return { kind: 'unavailable', reason: posted.unavailable };
-  return waitOnCard(ask.agent, posted.card, options);
+  return waitOnCard(ask.agent, postedCard(posted.card, ask), options);
 }
 
-/**
- * Read one line of the inbox stream: what it says about this card's answer,
- * or undefined when it is not an answer to this card. Only a `type: answer`
- * line whose card id is this card's counts; a close, a change, an answer to
- * another card and anything else never approves.
- */
-export function answerFromLine(line: string, card: string): ArgCardAnswer | undefined {
-  let event: Record<string, unknown>;
+function object(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** Whether one line of the inbox stream says this card was answered. It says nothing about what the answer was. */
+export function wakesFor(line: string, card: string): boolean {
   try {
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
-    event = parsed as Record<string, unknown>;
+    const event = object(JSON.parse(line));
+    return event['type'] === 'answer' && object(event['card'])['id'] === card;
   } catch {
-    return undefined;
+    return false;
   }
-  if (event['type'] !== 'answer') return undefined;
-  const answered = typeof event['card'] === 'object' && event['card'] !== null ? (event['card'] as Record<string, unknown>) : {};
-  if (answered['id'] !== card) return undefined;
-  const answer = typeof event['answer'] === 'object' && event['answer'] !== null ? (event['answer'] as Record<string, unknown>) : {};
-  const values = typeof answer['values'] === 'object' && answer['values'] !== null ? (answer['values'] as Record<string, unknown>) : {};
-  const answeredAt = new Date().toISOString();
-  if (answerApproves(values['choice'], answer['comment'])) return { kind: 'approved', card, at: answeredAt };
-  return { kind: 'declined', card, at: answeredAt, ...(typeof answer['comment'] === 'string' && answer['comment'].trim() ? { comment: answer['comment'].trim() } : {}) };
+}
+
+/** What the card read back grants: the person's answer on the card the daemon posted, and nothing on any other. */
+function judgeCard(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'>, read: unknown): ArgCardAnswer {
+  const card = object(object(read)['card']);
+  const answer = object(object(read)['answer']);
+  const unverified = (why: string): ArgCardAnswer => ({ kind: 'unverified', card: posted.card, why });
+  if (card['id'] !== posted.card) return unverified('the read-back holds another card');
+  if (card['version'] !== posted.version) return unverified(`the card is at version ${String(card['version'])}, and version ${String(posted.version)} was posted`);
+  if (cardHash(card['title'], card['text'], card['options'], card['priority']) !== posted.hash) return unverified('the card does not hold what was posted');
+  const added = (posted.unset ?? UNSET).filter((field) => card[field] !== undefined && card[field] !== null);
+  if (added.length) return unverified(`the card carries ${added.join(', ')}, which was not posted`);
+  if (answer['version'] !== posted.version || answer['late'] !== undefined) return unverified('the card holds no answer to the posted version');
+  const at = new Date().toISOString();
+  if (answerApproves(object(answer['values'])['choice'])) return { kind: 'approved', card: posted.card, at };
+  const comment = typeof answer['comment'] === 'string' ? answer['comment'].trim() : '';
+  return { kind: 'declined', card: posted.card, at, ...(comment ? { comment } : {}) };
+}
+
+/** Read the card back from the inbox, with the token it was posted with, and judge it. */
+async function readBack(posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'>, env: NodeJS.ProcessEnv, options: ArgCardOptions): Promise<ArgCardAnswer> {
+  const unverified = (why: string): ArgCardAnswer => ({ kind: 'unverified', card: posted.card, why });
+  const place = cardPlace(env);
+  if (!place) return unverified('this machine has no inbox configured');
+  const timeout = AbortSignal.timeout(options.commandMs ?? 30_000);
+  try {
+    const reply = await fetch(`${place.url}/v1/cards/${encodeURIComponent(posted.card)}`, {
+      headers: { authorization: `Bearer ${place.token}` },
+      signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
+    });
+    if (!reply.ok) return unverified(`the inbox answered ${reply.status}`);
+    return judgeCard(posted, await reply.json());
+  } catch (error) {
+    if (options.signal?.aborted) return { kind: 'cancelled', card: posted.card };
+    return unverified(`the card could not be read back (${(error as Error).message})`);
+  }
 }
 
 /**
  * Wait for the answer to one card on the inbox's stream for its agent. Watch
- * prints one JSON line per answer; the line whose card id is this card's ends
- * the wait.
+ * prints one JSON line per answer; a line for this card ends the watch, and the
+ * card read back says what the answer was.
  */
-function watchCard(bin: string, agent: string, card: string, env: NodeJS.ProcessEnv, options: ArgCardOptions): Promise<ArgCardAnswer> {
+function watchCard(bin: string, agent: string, posted: Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'>, env: NodeJS.ProcessEnv, options: ArgCardOptions): Promise<ArgCardAnswer> {
+  const { card } = posted;
   const untilMs = options.until ? Date.parse(options.until) : Number.POSITIVE_INFINITY;
   return new Promise((resolve) => {
     let settled = false;
     let buffer = '';
-    const stop = (answer: ArgCardAnswer): void => {
+    const stop = (answer: ArgCardAnswer | Promise<ArgCardAnswer>): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -200,9 +245,7 @@ function watchCard(bin: string, agent: string, card: string, env: NodeJS.Process
         if (at < 0) break;
         const line = buffer.slice(0, at).trim();
         buffer = buffer.slice(at + 1);
-        if (!line) continue;
-        const answered = answerFromLine(line, card);
-        if (answered) stop(answered);
+        if (!settled && wakesFor(line, card)) stop(readBack(posted, env, options));
       }
     });
     child.on('exit', () => {

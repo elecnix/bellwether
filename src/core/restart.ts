@@ -70,7 +70,7 @@ import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
 import { ArgRefused, argWords, decideArgs, planTokens, type ArgDecision, type ArgWho } from './launch-args.ts';
 import { ownLine } from './own-line.ts';
-import { NO_INBOX_REFUSAL, ackCard, argCardAgent, postCard, waitOnCard, wideningText, wideningTitle, type ArgCardAnswer } from './ask-card.ts';
+import { NO_INBOX_REFUSAL, ackCard, argCardAgent, postCard, postedCard, waitOnCard, wideningText, wideningTitle, type ArgCardAnswer } from './ask-card.ts';
 import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
@@ -100,7 +100,7 @@ import { PLUGIN_FAILURE_WINDOW_MS, pluginCacheWindow, skippedServers, type Plugi
 import { harnessFor, harnessNamed, requireHarness, resolveTranscript, panelessRefusal } from './harnesses/index.ts';
 import { agentNameFor } from './agent-name.ts';
 import type { ChildFiles } from './harnesses/types.ts';
-import { REGISTRY_SCHEMA, type ArgChange, type ArgPlan, type CallerIdentity, type ChannelChange, type ChannelMissing, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartArgChange, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
+import { REGISTRY_SCHEMA, type ArgChange, type ArgPlan, type CallerIdentity, type ChannelChange, type ChannelMissing, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartArgChange, type RestartCard, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
 import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { RESTART_TOOL } from './tool-names.ts';
@@ -1227,13 +1227,13 @@ function keepArgPlan(entry: { argPlan?: ArgPlan }, plan: ArgPlan | undefined): v
 }
 
 /** The card a widening self-restart posts, or the refusal that says the operator cannot be asked. */
-async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], until: string, hooks: RestartHooks): Promise<string> {
+async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], since: string, until: string, hooks: RestartHooks): Promise<RestartCard> {
   const agent = argCardAgent(kind, session);
   if (!agent) throw new RestartRefused(`${name} has no recorded session, so Bellwether cannot post a card for the operator to approve the widening. Nothing was closed.`);
   const ask = { agent, title: wideningTitle(name), text: wideningText(name, added, decision.current, decision.widenings) };
   const posted = await (hooks.postCard ? hooks.postCard(ask, { until }) : postCard(ask, { until }));
   if ('unavailable' in posted) throw new RestartRefused(`${name} asks to widen its own permissions, and ${NO_INBOX_REFUSAL} (${posted.unavailable})`);
-  return posted.card;
+  return { ...postedCard(posted.card, ask), since, until };
 }
 
 /** The bound a new card carries. */
@@ -1242,8 +1242,9 @@ function cardUntil(hooks: RestartHooks, now = Date.now()): string {
 }
 
 /** Wait on a card's answer, or on the inbox command to watch for it. */
-function waitForCard(agent: string, card: string, until: string, hooks: RestartHooks): Promise<ArgCardAnswer> {
-  return hooks.waitOnCard ? hooks.waitOnCard(agent, card, { until, ...(hooks.signal ? { signal: hooks.signal } : {}) }) : waitOnCard(agent, card, { until, ...(hooks.signal ? { signal: hooks.signal } : {}) });
+function waitForCard(agent: string, card: RestartCard, hooks: RestartHooks): Promise<ArgCardAnswer> {
+  const options = { until: card.until, ...(hooks.signal ? { signal: hooks.signal } : {}) };
+  return hooks.waitOnCard ? hooks.waitOnCard(agent, card.card, options) : waitOnCard(agent, card, options);
 }
 
 /** Mark a card's answer read once the grant or the refusal is on the record. */
@@ -1256,6 +1257,7 @@ async function ackCardAnswer(card: string, hooks: RestartHooks): Promise<void> {
 function cardRefusalReason(card: string, until: string, answer: ArgCardAnswer, name: string): string {
   if (answer.kind === 'declined') return `the operator declined the widening on your-attention card ${card}${answer.comment ? `: "${answer.comment}"` : ''}. ${name} stays as it was. Ask with other arguments, or let its parent grant it.`;
   if (answer.kind === 'expired') return `the operator did not answer your-attention card ${card} by ${until}, so the widening did not run. ${name} stays as it was; ask again to post another card.`;
+  if (answer.kind === 'unverified') return `the approval on your-attention card ${card} did not count, because the card was not the one Bellwether posted, or could not be read back. ${name} stays as it was; ask again to post another card.`;
   if (answer.kind === 'unavailable') return `Bellwether could not watch your-attention card ${card}: ${answer.reason}. ${name} stays as it was.`;
   return `the wait on your-attention card ${card} was cancelled, so the widening did not run. ${name} stays as it was.`;
 }
@@ -3052,10 +3054,10 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   const argDecision = childArgDecision(child, change?.args, { kind: 'self', who: 'itself' }, at);
   let recorded = false;
   if (argDecision.needsApproval) {
-    const until = cardUntil(hooks, now);
-    const card = await postWideningCard(child.kind, child.name, session.value, argDecision, change?.args?.add ?? [], until, hooks);
+    const asked = await postWideningCard(child.kind, child.name, session.value, argDecision, change?.args?.add ?? [], at, cardUntil(hooks, now), hooks);
+    const { card, until } = asked;
     updateChild(parent.id, child.id, (entry) => {
-      recorded = restartAwaitingCard(entry, at, { card, since: at, until }, change, nudge);
+      recorded = restartAwaitingCard(entry, at, asked, change, nudge);
     });
     if (!recorded) throw new RestartRefused(`${child.name} (child ${child.id}) has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.`);
     hooks.defer(`child:${child.id}`, () => waitChildCardApproval(client, ownParentId, parent.id, child.id, hooks));
@@ -3086,7 +3088,7 @@ async function waitChildCardApproval(client: HerdrClient | undefined, sessionPar
   const card = first.restartCard;
   const agent = argCardAgent(first.kind, first.session?.value);
   if (!agent) return;
-  const answer = await waitForCard(agent, card.card, card.until, hooks);
+  const answer = await waitForCard(agent, card, hooks);
   if (hooks.signal?.aborted) return;
   if (answer.kind === 'approved') {
     let moved = false;
@@ -3112,7 +3114,8 @@ async function waitChildCardApproval(client: HerdrClient | undefined, sessionPar
   updateChild(parentId, childId, (entry) => {
     stalled = restartStalled(entry, reason);
   });
-  if (answer.kind === 'declined' || answer.kind === 'expired') await ackCardAnswer(card.card, hooks);
+  if (answer.kind === 'unverified') hooks.log?.(`arg card ${card.card}: ${answer.why}`);
+  if (answer.kind === 'declined' || answer.kind === 'expired' || answer.kind === 'unverified') await ackCardAnswer(card.card, hooks);
   if (!stalled) return;
   hooks.log?.(`restart of ${first.name} (child ${childId}) did not run: ${reason}`);
   logRestart({ outcome: 'refused', target: 'child', parent: parentId, child: childId, name: first.name, error: reason });
@@ -3176,20 +3179,16 @@ export async function acceptRestartFromAfar(parentId: string, childId: string, r
   // record and can reach the inbox (issue #884). The child's own command line
   // rides in the request, since only its machine's daemon heard its hello.
   const argDecision = childArgDecision({ kind: child.kind, name: child.name, ...(child.argPlan ? { argPlan: child.argPlan } : {}), ...(request.argv ? { argv: request.argv } : {}) }, change?.args, { kind: 'self', who: 'itself' }, at);
-  let card: string | undefined;
-  let until: string | undefined;
-  if (argDecision.needsApproval) {
-    until = cardUntil(hooks, now);
-    card = await postWideningCard(child.kind, child.name, child.session?.value, argDecision, change?.args?.add ?? [], until, hooks);
-  }
+  const asked = argDecision.needsApproval ? await postWideningCard(child.kind, child.name, child.session?.value, argDecision, change?.args?.add ?? [], at, cardUntil(hooks, now), hooks) : undefined;
   let recorded = false;
   updateChild(parentId, childId, (entry) => {
-    recorded = restartFromAfarRequested(entry, at, { paneId, until: until ?? new Date(now + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() }, receipt, change, request.nudge, card && until ? { card, since: at, until } : undefined);
+    recorded = restartFromAfarRequested(entry, at, { paneId, until: asked?.until ?? new Date(now + (hooks.deferTimeoutMs ?? RESTART_DEFER_MS)).toISOString() }, receipt, change, request.nudge, asked);
   });
   if (!recorded) throw new RestartRefused(`${child.name} (child ${child.id}) has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.`);
   const what = change?.via !== undefined || change?.model !== undefined ? `${change.via !== undefined ? ` via ${change.via}` : ''}${change.model !== undefined ? ` on model ${change.model}` : ''}` : '';
   const nudge = request.nudge;
-  if (card && until) {
+  if (asked) {
+    const { card, until } = asked;
     const line = argDecision.current.length ? argDecision.current.join(' ') : '(no extra arguments)';
     return `Restart requested for ${child.name} (child ${child.id}), which asks to widen what it may do without asking (${argDecision.widenings.join(', ')}), so it waits on the operator. Bellwether asked the operator on your-attention card ${card} to approve adding ${(change?.args?.add ?? []).join(' ')} to its launch line; the line now is ${line}. Once the operator approves, the daemon restarts it on the same session once this turn ends, keeping the same child id. If the operator declines, or the card goes unanswered until ${until}, the session stays as it is and Bellwether tells you why.`;
   }
@@ -3261,11 +3260,11 @@ async function deferParentRestart(client: HerdrClient, record: ParentRecord, cal
     const argsWords = argWords(argsDecision);
     return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}${argsWords ? `${argsWords} ` : ''}Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
   }
-  const until = cardUntil(hooks, now);
-  const card = await postWideningCard(plan.kind, `session ${record.id}`, plan.session, argsDecision, requested.args?.add ?? [], until, hooks);
+  const asked = await postWideningCard(plan.kind, `session ${record.id}`, plan.session, argsDecision, requested.args?.add ?? [], at, cardUntil(hooks, now), hooks);
+  const { card, until } = asked;
   let recorded = false;
   mutateParent(record.id, (parentRecord) => {
-    recorded = restartAwaitingCard(parentRecord, at, { card, since: at, until }, Object.keys(requested).length ? requested : undefined, nudge);
+    recorded = restartAwaitingCard(parentRecord, at, asked, Object.keys(requested).length ? requested : undefined, nudge);
   });
   if (!recorded) throw new RestartRefused('This session has a restart under way already, so this request was not recorded. Call agent_restart again once it has come back.');
   hooks.defer(`parent:${record.id}`, () => waitParentCardApproval(client, record.id, hooks));
@@ -3291,7 +3290,7 @@ async function waitParentCardApproval(client: HerdrClient, parentId: string, hoo
   const plan = parentSessionPlan(record);
   const agent = parentCardAgent(plan);
   if (!agent) return;
-  const answer = await waitForCard(agent, card.card, card.until, hooks);
+  const answer = await waitForCard(agent, card, hooks);
   if (hooks.signal?.aborted) return;
   if (answer.kind === 'approved') {
     let moved = false;
@@ -3317,7 +3316,8 @@ async function waitParentCardApproval(client: HerdrClient, parentId: string, hoo
   mutateParent(parentId, (parentRecord) => {
     stalled = restartStalled(parentRecord, reason);
   });
-  if (answer.kind === 'declined' || answer.kind === 'expired') await ackCardAnswer(card.card, hooks);
+  if (answer.kind === 'unverified') hooks.log?.(`arg card ${card.card}: ${answer.why}`);
+  if (answer.kind === 'declined' || answer.kind === 'expired' || answer.kind === 'unverified') await ackCardAnswer(card.card, hooks);
   if (!stalled) return;
   hooks.log?.(`restart of session ${parentId} did not run: ${reason}`);
   logRestart({ outcome: 'refused', target: 'parent', parent: parentId, error: reason });

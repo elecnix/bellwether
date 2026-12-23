@@ -167,7 +167,7 @@ test('every phase has a row, and every event a move leads to is a phase', () => 
 
 test('approving: a widening self-restart waits on the card, and only its approval moves it on', () => {
   const holder: RestartHolder = {};
-  const card = { card: 'c1', since: at(0), until: at(APPROVAL_BOUND_MS) };
+  const card = { card: 'c1', version: 1, hash: 'h', unset: ['body'], since: at(0), until: at(APPROVAL_BOUND_MS) };
   assert.ok(restartAwaitingCard(holder, at(0), card, { via: 'example-router', args: { add: ['--dangerously-skip-permissions'] } }));
   assert.equal(restartPhase(holder), 'approving');
   assert.equal(holder.restartWait, undefined, 'nothing waits on the turn yet');
@@ -188,7 +188,7 @@ test('approving: a widening self-restart waits on the card, and only its approva
 
 test('approving: a declined card stalls the request and leaves nothing of the card behind', () => {
   const holder: RestartHolder = {};
-  restartAwaitingCard(holder, at(0), { card: 'c2', since: at(0), until: at(APPROVAL_BOUND_MS) });
+  restartAwaitingCard(holder, at(0), { card: 'c2', version: 1, hash: 'h', unset: ['body'], since: at(0), until: at(APPROVAL_BOUND_MS) });
   assert.ok(restartStalled(holder, 'the operator declined the widening on your-attention card c2'));
   assert.equal(restartPhase(holder), 'stalled');
   assert.equal(holder.restartCard, undefined);

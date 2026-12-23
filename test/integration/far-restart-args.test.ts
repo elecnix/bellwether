@@ -31,6 +31,7 @@ import { armPendingRestarts, armRestartFromAfar, type RestartHooks } from '../..
 import { restartPhase } from '../../src/core/requests.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import type { ArgCardAsk } from '../../src/core/ask-card.ts';
+import { fakeCardInbox, type FakeCardInbox } from '../fixtures/fake-card-inbox.ts';
 import { harnessStarts, harnessStart, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
@@ -227,6 +228,64 @@ test('a self-restart that widens posts a card and restarts only once the operato
   const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
   assert.ok(line.includes('--dangerously-skip-permissions'), line.join(' '));
 });
+
+/** Point this process's inbox command and read-back at a fake inbox, as a machine's own configuration does. */
+async function cardInbox(t: test.TestContext): Promise<FakeCardInbox> {
+  const inbox = await fakeCardInbox(fs.mkdtempSync(path.join(os.tmpdir(), 'bellwether-card-inbox-')));
+  const names = ['BELLWETHER_YOUR_ATTENTION', 'FAKE_INBOX_URL', 'YOUR_ATTENTION_URL', 'YOUR_ATTENTION_TOKEN'];
+  const before = names.map((name) => [name, process.env[name]] as const);
+  for (const name of names) process.env[name] = inbox.env[name];
+  t.after(async () => {
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await inbox.close();
+  });
+  return inbox;
+}
+
+const CARD_CASES: { what: string; answer: (inbox: FakeCardInbox, card: string) => void; grants: boolean }[] = [
+  { what: 'an approval on the untouched card', grants: true, answer: (inbox, card) => inbox.answer(card, 'o1') },
+  { what: 'a card patched after posting', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { text: 'Something else.', version: 2 }), inbox.answer(card, 'o1')) },
+  { what: 'a card patched and patched back', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { version: 3 }), inbox.answer(card, 'o1')) },
+  { what: 'a card that gained html', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { html: '<p>x</p>' }), inbox.answer(card, 'o1')) },
+  { what: 'a card that gained a body', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { body: 'x' }), inbox.answer(card, 'o1')) },
+  { what: 'a card that gained a recommendation', grants: false, answer: (inbox, card) => (Object.assign(inbox.card(card), { recommendation: 'x' }), inbox.answer(card, 'o1')) },
+  { what: 'an approving event over a declined card', grants: false, answer: (inbox, card) => (inbox.answer(card, 'o2'), inbox.wake({ type: 'answer', card: inbox.card(card), answer: { values: { choice: 'o1' } } })) },
+  { what: 'a forged event with no stored answer', grants: false, answer: (inbox, card) => inbox.wake({ type: 'answer', card: inbox.card(card), answer: { values: { choice: 'o1' } } }) },
+  { what: 'a failed read-back', grants: false, answer: (inbox, card) => (inbox.breakReads('status'), inbox.answer(card, 'o1')) },
+];
+
+for (const [at, one] of CARD_CASES.entries()) {
+  test(`the restart path reads the card back: ${one.what} ${one.grants ? 'grants' : 'does not grant'}`, async (t) => {
+    isolate(t, 'bellwether-restart-args-readback-');
+    const inbox = await cardInbox(t);
+    const rig = await herdr(t);
+    const id = parent(`restart-args-readback-${at}`);
+    upsertChild(id, worker());
+    live(rig.world, { agent_status: 'idle' });
+    const ctx = context(id, rig, { hold: () => {} });
+    const reply = await ctx.tool('agent_restart', { add_args: ['--dangerously-skip-permissions'] }, { childId: 'child-worker', paneId: 'w1:p3' });
+    assert.match(reply, /waits on the operator/, reply);
+    const [card] = inbox.posted();
+    assert.ok(card);
+    const record = readParent(id)?.children[0]?.restartCard;
+    assert.equal(record?.version, 1);
+    assert.ok(record?.hash && record.unset.includes('html'));
+    one.answer(inbox, card);
+    await ctx.jobs[0];
+    await new Promise((done) => setTimeout(done, 100));
+    const back = readParent(id)?.children[0];
+    assert.equal(Boolean(back?.restartedAt), one.grants);
+    assert.equal(Boolean(back?.argPlan?.added?.length), one.grants);
+    if (!one.grants) {
+      assert.deepEqual(harnessStarts(rig.fake), []);
+      assert.match(back?.restartStalled?.reason ?? '', one.what === 'an approving event over a declined card' ? /declined/ : /did not count/);
+    }
+    assert.deepEqual(inbox.acked, [card]);
+  });
+}
 
 test('a declined card leaves the session as it was and tells it why', async (t) => {
   isolate(t, 'bellwether-restart-args-decline-');

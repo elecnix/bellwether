@@ -141,7 +141,7 @@ const claudeChannels: ChannelForm = {
  * too.
  */
 const claudeArguments: HarnessArguments = {
-  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--disallowedTools', '--tools', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--tools', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
   owned: {
     '--resume': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
     '--continue': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
@@ -153,6 +153,15 @@ const claudeArguments: HarnessArguments = {
     '--model': 'use model',
   },
   baseRank: 1,
+  settings: {
+    mode: { key: 'permissions.defaultMode', flag: '--permission-mode' },
+    refused: [
+      { key: 'permissions.allow', flag: '--allowedTools' },
+      { key: 'permissions.additionalDirectories', flag: '--add-dir' },
+      { key: 'skipDangerousModePermissionPrompt', flag: '--dangerously-skip-permissions' },
+    ],
+  },
+  aliases: { '--allowed-tools': '--allowedTools' },
   widening: {
     flags: [
       { flag: '--dangerously-skip-permissions', rank: 5 },

@@ -69,6 +69,7 @@ import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
 import { ArgRefused, argWords, decideArgs, planTokens, type ArgDecision, type ArgWho } from './launch-args.ts';
+import { ownLine } from './own-line.ts';
 import { NO_INBOX_REFUSAL, ackCard, argCardAgent, postCard, waitOnCard, wideningText, wideningTitle, type ArgCardAnswer } from './ask-card.ts';
 import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
@@ -1190,9 +1191,7 @@ const OTHER_ARG_WHO: ArgWho = { kind: 'other', who: 'another session' };
 
 /** A parent session's standing when it restarts its own child: the parent's own line limits how far it may widen the child's. */
 export function parentArgWho(parent: ParentRecord): ArgWho {
-  const kind = parentSessionPlan(parent).kind;
-  const line = parent.argv ?? planTokens(kind, parent.argPlan);
-  return { kind: 'parent', who: 'its parent', parent: { kind, line } };
+  return { kind: 'parent', who: 'its parent', parent: ownLine(parent) };
 }
 
 /** The standing of a session's own deferred restart, once the operator's approval, if one was needed, is on the change. */

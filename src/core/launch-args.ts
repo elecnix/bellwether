@@ -244,13 +244,33 @@ function changeTokens(read: NormalizedArgs): { add: string[]; remove: string[] }
   return { add: read.add.flatMap((one) => one.tokens), remove: read.remove };
 }
 
+/** The flags of a line, up to `--`, each alias under the name the harness entry's widening lists use. */
+function canonical(spec: HarnessArguments, tokens: readonly string[]): string[] {
+  const end = tokens.indexOf('--');
+  return (end < 0 ? [...tokens] : tokens.slice(0, end)).map((token) => {
+    const name = flagName(token);
+    const real = name === undefined ? undefined : spec.aliases?.[name];
+    return real === undefined ? token : `${real}${token.slice((name as string).length)}`;
+  });
+}
+
+/** The value a repeated flag runs with: the harness takes the last one on its line. */
+function lastValue(tokens: readonly string[], flag: string): string | undefined {
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const value = argValue(tokens.slice(index, index + 2), flag);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
 /** The rank a line runs at, on the ladder its harness's modes share: the widest flag on it decides. */
-function lineRank(spec: HarnessArguments, tokens: readonly string[]): number {
+function lineRank(spec: HarnessArguments, line: readonly string[]): number {
+  const tokens = canonical(spec, line);
   let rank = spec.baseRank;
   // An ordered flag that is present decides the line's mode; one that is absent
   // leaves it at the default's rank, which is the harness's base rank.
   for (const one of spec.widening.ordered) {
-    const value = argValue([...tokens], one.flag);
+    const value = lastValue(tokens, one.flag);
     const level = one.levels.find((entry) => entry.value === (value ?? one.default));
     // A value Bellwether does not know may ask more than it knows; it never counts as wider than one it knows.
     const at = level ? level.rank : 0;
@@ -266,23 +286,25 @@ function lineRank(spec: HarnessArguments, tokens: readonly string[]): number {
 }
 
 /** Every widening flag a line carries, its ordered mode included even at the default, for a sentence about what a parent runs with. */
-function lineSummary(spec: HarnessArguments, tokens: readonly string[]): string[] {
+function lineSummary(spec: HarnessArguments, line: readonly string[]): string[] {
+  const tokens = canonical(spec, line);
   const found: string[] = [];
   for (const one of spec.widening.ordered) {
-    found.push(`${one.flag} ${argValue([...tokens], one.flag) ?? one.default}`);
+    found.push(`${one.flag} ${lastValue(tokens, one.flag) ?? one.default}`);
   }
   found.push(...wideningsOf(spec, tokens));
   return [...new Set(found)];
 }
 
 /** What a line runs with that widens it, each in the words a person reads: the flag and, where it takes one, its value. */
-function wideningsOf(spec: HarnessArguments, tokens: readonly string[]): string[] {
+function wideningsOf(spec: HarnessArguments, line: readonly string[]): string[] {
+  const tokens = canonical(spec, line);
   const found: string[] = [];
   for (const one of spec.widening.flags) {
     if (carriesFlag(tokens, one.flag)) found.push(one.flag);
   }
   for (const one of spec.widening.ordered) {
-    const value = argValue([...tokens], one.flag);
+    const value = lastValue(tokens, one.flag);
     if (value === undefined) continue;
     const level = one.levels.find((entry) => entry.value === value);
     if (level && level.rank > spec.baseRank) found.push(`${one.flag} ${value}`);
@@ -299,9 +321,11 @@ function wideningsOf(spec: HarnessArguments, tokens: readonly string[]): string[
  * the line before. A flag the line gains counts even when the line already
  * ran wider, because it is still a permission it did not have.
  */
-export function wideningBetween(kind: string, before: readonly string[], after: readonly string[]): string[] {
+export function wideningBetween(kind: string, was: readonly string[], now: readonly string[]): string[] {
   const spec = specOf(kind);
   if (!spec) return [];
+  const before = canonical(spec, was);
+  const after = canonical(spec, now);
   const grew: string[] = [];
   for (const one of spec.widening.flags) {
     if (carriesFlag(after, one.flag) && !carriesFlag(before, one.flag)) grew.push(one.flag);
@@ -309,8 +333,8 @@ export function wideningBetween(kind: string, before: readonly string[], after: 
   const beforeRank = lineRank(spec, before);
   const afterRank = lineRank(spec, after);
   for (const one of spec.widening.ordered) {
-    const value = argValue([...after], one.flag);
-    const was = argValue([...before], one.flag);
+    const value = lastValue(after, one.flag);
+    const was = lastValue(before, one.flag);
     if (value === undefined) {
       if (was !== undefined && afterRank > beforeRank) grew.push(`${one.flag} ${one.default} again`);
       continue;
@@ -333,7 +357,7 @@ export function wideningBetween(kind: string, before: readonly string[], after: 
  * none. Otherwise the child's line may not run wider than the parent's, and
  * each flag that widens the child must already be on the parent's line.
  */
-export function parentAllows(parent: { kind: string; line?: readonly string[] }, childKind: string, childBefore: readonly string[], childAfter: readonly string[]): string | undefined {
+export function parentAllows(parent: { kind: string; line?: readonly string[] }, childKind: string, childBefore: readonly string[], childAfter: readonly string[], whose = "its parent's own"): string | undefined {
   const child = specOf(childKind);
   const parentSpec = specOf(parent.kind);
   if (!child || !parent.line || !parentSpec) return undefined;
@@ -341,20 +365,65 @@ export function parentAllows(parent: { kind: string; line?: readonly string[] },
   if (!widens) return undefined;
   const grew = wideningBetween(childKind, childBefore, childAfter);
   if (!grew.length) return undefined;
-  const line = parent.line;
+  const line = canonical(parentSpec, parent.line);
   const parentRank = lineRank(parentSpec, line);
   const childRank = lineRank(child, childAfter);
   if (childRank > parentRank) {
     const mine = lineSummary(parentSpec, line);
-    return `its parent's own launch line runs with ${mine.length ? mine.join(', ') : `no widening flag (rank ${parentRank})`}, and the child would run wider (rank ${childRank}) with ${grew.join(' and ')}`;
+    return `${whose} launch line runs with ${mine.length ? mine.join(', ') : `no widening flag (rank ${parentRank})`}, and the child would run wider (rank ${childRank}) with ${grew.join(' and ')}`;
   }
   for (const one of child.widening.flags) {
-    if (grew.includes(one.flag) && !carriesFlag(line, one.flag)) return `its parent's own launch line does not carry ${one.flag}, so the parent cannot give it to the child`;
+    if (grew.includes(one.flag) && !carriesFlag(line, one.flag)) return `${whose} launch line does not carry ${one.flag}, so the parent cannot give it to the child`;
   }
   for (const flag of child.widening.lists) {
-    if (grew.some((entry) => entry.startsWith(`${flag} `)) && !carriesFlag(line, flag)) return `its parent's own launch line does not carry ${flag}, so the parent cannot give it to the child`;
+    if (grew.some((entry) => entry.startsWith(`${flag} `)) && !carriesFlag(line, flag)) return `${whose} launch line does not carry ${flag}, so the parent cannot give it to the child`;
   }
   return undefined;
+}
+
+/**
+ * Why a spawn or a resume may not give a child these arguments, or undefined
+ * when it may. It is the check a parent's widening restart runs: `before` is
+ * the line the child would launch with without them, `after` the line with
+ * them, and the spawning session's own line limits the difference.
+ */
+export function givenArgsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, before: readonly string[], after: readonly string[]): string | undefined {
+  const why = parentAllows(spawner, childKind, before, after, "this session's own");
+  if (!why) return undefined;
+  return `${lead} args would widen what it may do without asking (${wideningBetween(childKind, before, after).join(', ')}), and ${why}. Drop it from args, spawn from a session whose own line carries it, or ask the operator.`;
+}
+
+/** The value at a dotted key of a settings document. */
+function settingAt(document: unknown, key: string): unknown {
+  return key.split('.').reduce<unknown>((value, part) => (value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined), document);
+}
+
+/**
+ * Why a spawn or a resume may not merge these settings documents, each inline
+ * JSON from the caller's `args`, or undefined when none widens. A permission
+ * mode is judged against the spawning session's own line, as the flag is. A
+ * rule, a directory or a skipped prompt has to come as its flag, where the
+ * flag check applies.
+ */
+export function givenSettingsRefusal(lead: string, spawner: { kind: string; line?: readonly string[] }, childKind: string, documents: readonly string[]): string | undefined {
+  const spec = specOf(childKind)?.settings;
+  if (!spec) return undefined;
+  const said = new Map<string, string>();
+  for (const text of documents) {
+    const document: unknown = JSON.parse(text);
+    const mode = settingAt(document, spec.mode.key);
+    if (mode !== undefined && parentAllows(spawner, childKind, [], [spec.mode.flag, String(mode)])) {
+      said.set(spec.mode.key, spec.mode.flag);
+    }
+    for (const { key, flag } of spec.refused) {
+      const value = settingAt(document, key);
+      if (value === undefined || value === false || value === null || (Array.isArray(value) && !value.length)) continue;
+      said.set(key, flag);
+    }
+  }
+  if (!said.size) return undefined;
+  const keys = [...said].map(([key, flag]) => `${key} (pass ${flag} in args instead)`);
+  return `${lead} the --settings document in args widens what it may do without asking, with ${keys.join(', ')}. A flag in args is checked against this session's own launch line. Drop these keys from the document.`;
 }
 
 /** How the caller stands to the session a change is made for. */

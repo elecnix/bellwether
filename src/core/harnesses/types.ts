@@ -442,6 +442,18 @@ export interface HarnessArguments {
    * stands alone, an ordered flag whose value's rank decides, or a flag that
    * widens with each value it is given.
    */
+  /**
+   * The keys of a settings document a caller hands in `args` that widen what
+   * the session may do, each with the flag that asks for the same thing.
+   */
+  settings?: {
+    /** The key that names a permission mode, judged as this flag's value is. */
+    mode: { key: string; flag: string };
+    /** Keys refused whenever they hold anything but false or an empty list. */
+    refused: readonly { key: string; flag: string }[];
+  };
+  /** Other spellings the harness reads for a flag, each with the name `widening` uses. */
+  aliases?: Readonly<Record<string, string>>;
   widening: {
     /** Flags that stand alone, each with the rank it puts the line at. */
     flags: readonly { flag: string; rank: number }[];

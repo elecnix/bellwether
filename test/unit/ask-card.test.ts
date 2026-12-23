@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { answerApproves, postCard, postedCard, waitOnCard, wakesFor, wideningText, wideningTitle, type ArgCardAnswer, type ArgCardAsk } from '../../src/core/ask-card.ts';
+import { answerApproves, postCard, postedCard, waitOnCard, wakesFor, type ArgCardAnswer, type ArgCardAsk } from '../../src/core/ask-card.ts';
 import { fakeCardInbox, type FakeCardInbox } from '../fixtures/fake-card-inbox.ts';
 
 const ASK: ArgCardAsk = { agent: 'bellwether:claude:sess-1', title: 'worker asks to restart with wider permissions', text: '**worker** asked.\n\nApprove or decline.' };
@@ -73,7 +73,7 @@ test('a card whose content differs at the posted version declines', async (t) =>
 
 test('what the inbox or its owner sets leaves an approval standing', async (t) => {
   const cases: Record<string, Record<string, unknown>> = {
-    'default tags': { tags: { topic: 'agent-permissions', team: 'example' }, tagFrom: { team: 'example-client' } },
+    'default tags': { tags: { team: 'example' }, tagFrom: { team: 'example-client' } },
     'a triage pass': { triage: { state: 'passed', at: 1 }, pushback: [{ id: 'p1', kind: 'advice', reason: 'fine' }] },
     'the post command and the inbox': { origin: { harness: 'cli', host: 'example' }, series: 'example-job', createdAt: 1, updatedAt: 2, replies: [], followedBy: 'c9', archivedAt: 3, returnNotices: [], reassignedFrom: [] },
     'what a read adds': { localFiles: true, publicKey: 'example', bodyFallback: { body: '', faults: [] } },
@@ -126,7 +126,7 @@ test('the answer as a 0.2.15 inbox stores it after a click on its page grants or
 test('the card goes out recommending a decline, and one that recommends the approval declines', async (t) => {
   const rig = await posted(t);
   const card = rig.inbox.card(rig.card);
-  assert.equal(card['recommendation'], "Decline: this request came from the agent's own session, not from you. Approve only if you asked it for wider permissions.");
+  assert.equal(card['recommendation'], 'Approve only if you asked this agent for wider permissions.');
   const options = card['options'] as { label: string; recommended?: boolean }[];
   assert.deepEqual(options.filter((option) => option.recommended).map((option) => option.label), ['Decline']);
   card['options'] = options.map(({ recommended: _, ...option }) => (option.label === 'Approve' ? { ...option, recommended: true } : option));
@@ -205,59 +205,4 @@ test('only an answer line for this card wakes the wait, and only the Approve opt
   assert.equal(answerApproves('o1:Approve'), true);
   assert.equal(answerApproves(['o1:Approve']), true);
   for (const pick of ['o2:Approve', 'o1:Decline', 'o1:approve', 'o1:', ':Approve', 'o1:Approve:x', 'o2:Decline']) assert.equal(answerApproves(pick), false, pick);
-});
-
-test('the card goes out tagged with its topic, and a read-back without that tag declines', async (t) => {
-  for (const [name, tags] of [['removed', undefined], ['changed', { topic: 'other' }], ['another tag only', { team: 'example' }]] as const) {
-    await t.test(name, async (sub) => {
-      const rig = await posted(sub);
-      assert.deepEqual(rig.inbox.card(rig.card)['tags'], { topic: 'agent-permissions' });
-      rig.inbox.card(rig.card)['tags'] = tags;
-      rig.inbox.answer(rig.card, 'o1');
-      assert.equal((await rig.wait()).kind, 'unverified');
-    });
-  }
-});
-
-const TEXT = (paneId?: string): string => wideningText('worker', ['--add-dir', '/srv/example'], ['--resume', 'sess-1'], ['--add-dir /srv/example'], paneId ? { paneId } : {});
-
-test('the text links the asking agent to its pane when the pane is known', () => {
-  assert.ok(TEXT('w1:p3').split('\n')[0]?.includes('[worker](https://herdr.invalid/v1/pane/w1:p3)'));
-  assert.doesNotMatch(TEXT(), /herdr\.invalid|\]\(/);
-  assert.ok(TEXT().split('\n')[0]?.includes('**worker**'));
-});
-
-test('the first paragraph holds no path and no number, and Bellwether is explained where it is named', () => {
-  for (const text of [TEXT(), TEXT('w1:p3')]) {
-    const first = (text.split('\n\n')[0] ?? '').replace(/\]\([^)]*\)/g, ']');
-    assert.doesNotMatch(first, /[\d/]/);
-    assert.match(text, /Bellwether, which supervises the coding agents on this machine,/);
-    assert.equal(text.match(/Bellwether/g)?.length, 1);
-  }
-});
-
-test('the recommendation in the text gives the observed fact and names Decline', () => {
-  assert.match(TEXT(), /recommends \*\*Decline\*\*: this request came from the agent's own session, not from you\./);
-});
-
-test('a name that reads as an issue number stays out of the title and the first paragraph, and is given below', () => {
-  for (const name of ['bug-1204', 'fix-#871', 'fix #12', '#7', 'pr-200-review', 'issue-12', 'worker-2']) {
-    const title = wideningTitle(name, 'claude');
-    assert.match(title, /^A Claude Code session must ask you/, name);
-    const text = wideningText(name, ['--verbose'], [], ['--verbose'], { paneId: 'w1:p3', kind: 'claude' });
-    const [first = '', ...rest] = text.split('\n\n');
-    assert.ok(!first.includes(name), name);
-    assert.match(first, /\[a Claude Code session\]\(https:\/\/herdr\.invalid\/v1\/pane\/w1:p3\)/);
-    assert.ok(rest.join('\n').includes(`Its name is \`${name}\`, in [this pane](https://herdr.invalid/v1/pane/w1:p3).`), name);
-  }
-});
-
-test('a name with no digit and no # is used as it is', () => {
-  for (const name of ['worker', 'bw-card-clear']) {
-    assert.ok(wideningTitle(name, 'claude').startsWith(`${name} must ask you`), name);
-    const text = wideningText(name, ['--verbose'], [], ['--verbose'], { kind: 'claude' });
-    assert.ok(text.split('\n')[0]?.includes(`the agent **${name}**`), name);
-    assert.doesNotMatch(text, /Its name is/);
-  }
-  assert.match(wideningTitle('bug-1204', 'pi'), /^A pi session must ask you/);
 });

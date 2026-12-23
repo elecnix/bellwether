@@ -93,7 +93,7 @@ import { CONSULT_DELIVER_ENV, consultEnvironment, knowledgeKey } from './knowled
 import { learnLaunch } from './knowledge-lineage.ts';
 import { peerBookHolding, sessionAddresses } from './peers.ts';
 import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfAnyArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
-import { watchStartup, type ApprovedDirs, type StartupWatch } from './startup-dialogs.ts';
+import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
 import { claudeTranscriptPath, sessionFrom } from './transcript.ts';
 import { readAppended } from './transcript-cursor.ts';
 import { PLUGIN_FAILURE_WINDOW_MS, pluginCacheWindow, skippedServers, type PluginFailure } from './plugin-cache.ts';
@@ -652,8 +652,6 @@ export interface RestartOptions {
    * known (issue #561).
    */
   channels?: ChannelOutcome;
-  /** The directories the operator approved for a restart that carries no change of its own, as one for a parent on another machine does. */
-  approvedDirs?: ApprovedDirs;
   /** The words the session reads once it comes back. Absent, the restart sends no nudge. */
   nudge?: string;
   /** When the reply to the call that asked must go, in epoch ms. A nudge still waiting then goes on without it. Absent for a deferred act, which has no reply to give. */
@@ -1087,7 +1085,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
         holdEvents(entry, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
       });
       // The watch opens before the start: the dialog appears with the harness.
-      startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart', approved: options.approvedDirs ?? approvedDirs(options.change?.args, child.cwd), addsDirs: addedDirs(argumentPlan.extra).length > 0 });
+      startup = await watchStartup(client, newPane, undefined, { timeoutMs, redrawMs: hooks.redrawMs, dialogs, by: 'restart', addsDirs: addedDirs(argumentPlan.extra).length > 0 });
     }
     const harnessArgs = childArgs(child.kind, { model: launch.harnessModel, provider: launch.provider, args: argumentPlan.extra }, files, { resume, ...(child.origin ? { origin: child.origin } : {}), ...(launching.channels.length ? { channels: launching.channels } : {}) });
     const place = inPlace ? { inPlace: tabStart(child.cwd, env) } : {};
@@ -1152,16 +1150,6 @@ async function screenTail(client: HerdrClient, paneId: string): Promise<string> 
   const screen = await client.paneRead({ paneId, source: 'visible', lines: 40 }).catch(() => undefined);
   const tail = screen?.plain.trim().split('\n').slice(-8).join('\n');
   return tail ? `The pane shows:\n${tail}` : 'herdr could not read the pane.';
-}
-
-/**
- * The directories the operator approved on the card for this restart, or
- * undefined when the restart has no card. A directory an earlier restart or a
- * spawn put on the line is not among them.
- */
-export function approvedDirs(change: RestartArgChange | undefined, cwd: string | undefined): ApprovedDirs | undefined {
-  const dirs = addedDirs(change?.add ?? []);
-  return change?.approval && dirs.length ? { card: change.approval.card, dirs, ...(cwd ? { cwd } : {}) } : undefined;
 }
 
 /** Put on a record that a restart closed the child's pane and could not start it again. */
@@ -1274,10 +1262,10 @@ function keepArgPlan(entry: { argPlan?: ArgPlan }, plan: ArgPlan | undefined): v
 }
 
 /** The card a widening self-restart posts, or the refusal that says the operator cannot be asked. */
-async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], since: string, until: string, hooks: RestartHooks, asker: { paneId?: string | undefined; shown?: string; session?: string } = {}): Promise<RestartCard> {
+async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], since: string, until: string, hooks: RestartHooks): Promise<RestartCard> {
   const agent = argCardAgent(kind, session);
   if (!agent) throw new RestartRefused(`${name} has no recorded session, so Bellwether cannot post a card for the operator to approve the widening. Nothing was closed.`);
-  const ask = { agent, title: wideningTitle(asker.shown ?? name, kind), text: wideningText(asker.shown ?? name, added, decision.current, decision.widenings, { ...asker, kind }) };
+  const ask = { agent, title: wideningTitle(name), text: wideningText(name, added, decision.current, decision.widenings) };
   const posted = await (hooks.postCard ? hooks.postCard(ask, { until }) : postCard(ask, { until }));
   if ('unavailable' in posted) throw new RestartRefused(`${name} asks to widen its own permissions, and ${NO_INBOX_REFUSAL} (${posted.unavailable})`);
   return { ...postedCard(posted.card, ask), since, until };
@@ -1330,12 +1318,6 @@ export interface RelayRestartChild {
   depth: number;
   maxDepth?: number;
   reads?: string[];
-  /**
-   * The directories the operator approved on the card for this restart, so that
-   * machine answers Claude Code's question about them Yes. A daemon there that
-   * predates the field answers No and says so.
-   */
-  approvedDirs?: ApprovedDirs;
   /** Whether the parent holds the child by adoption, so a kept pane stays one the person opened (issue #419). */
   adopted?: boolean;
   session: { kind: string; value: string };
@@ -1548,7 +1530,6 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       ...(child.bareModel ? { bareModel: child.bareModel } : {}),
       change: { via: change.via, model: change.model, keyFile: change.keyFile, provider: change.provider },
       // A relative directory is that machine's to resolve, against the child's folder there.
-      ...(approvedDirs(change.args, undefined) ? { approvedDirs: approvedDirs(change.args, undefined) } : {}),
       // Only what the caller asked to change crosses. The list and the plan an
       // earlier launch kept are that machine's to read, because it is where
       // the child runs and where an entry has to be able to load (issue #574).
@@ -1932,7 +1913,7 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
   }
   try {
     const outcome = await withChildLock(childId, `${wanted.name} (child ${childId})`, `restart of ${wanted.name} for a parent on another machine`, () =>
-      restartInPlace(client, store, held, session, launch, hooks, { wait: options.waitTimeoutMs !== undefined, ...(options.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.waitTimeoutMs }), ...(decided ? { channels: decided } : {}), ...(wanted.approvedDirs ? { approvedDirs: { ...wanted.approvedDirs, ...(cwd ? { cwd } : {}) } } : {}) }), undefined, undefined, { action: 'restarted' });
+      restartInPlace(client, store, held, session, launch, hooks, { wait: options.waitTimeoutMs !== undefined, ...(options.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.waitTimeoutMs }), ...(decided ? { channels: decided } : {}) }), undefined, undefined, { action: 'restarted' });
     const record: RelayRestartRecord = {
       paneId: held.paneId,
       ...(held.route ? { route: held.route } : {}),
@@ -2614,7 +2595,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       });
     }
     // The channel flag always asks its question, and the new pane is the daemon's own to answer.
-    if (plan.kind === 'claude') startup = await watchStartup(client, newPane, undefined, { timeoutMs: hooks.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, redrawMs: hooks.redrawMs, approved: approvedDirs(change.args, record.cwd), addsDirs: addedDirs(argumentPlan.extra).length > 0 });
+    if (plan.kind === 'claude') startup = await watchStartup(client, newPane, undefined, { timeoutMs: hooks.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, redrawMs: hooks.redrawMs, addsDirs: addedDirs(argumentPlan.extra).length > 0 });
     // A kept pane's line carries what its tab would have carried, and clears
     // the route variables this launch does not set, so a session that left a
     // route no longer reports one.
@@ -3127,7 +3108,7 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   const argDecision = childArgDecision(child, change?.args, { kind: 'self', who: 'itself' }, at);
   let recorded = false;
   if (argDecision.needsApproval) {
-    const asked = await postWideningCard(child.kind, child.name, session.value, argDecision, change?.args?.add ?? [], at, cardUntil(hooks, now), hooks, { paneId });
+    const asked = await postWideningCard(child.kind, child.name, session.value, argDecision, change?.args?.add ?? [], at, cardUntil(hooks, now), hooks);
     const { card, until } = asked;
     updateChild(parent.id, child.id, (entry) => {
       recorded = restartAwaitingCard(entry, at, asked, change, nudge);
@@ -3333,7 +3314,7 @@ async function deferParentRestart(client: HerdrClient, record: ParentRecord, cal
     const argsWords = argWords(argsDecision);
     return `Restart requested.${replaces(orphan)} Once this turn ends, the daemon restarts ${plan.kind} on the same session with ${args.join(' ')} in ${record.cwd}. It keeps this pane (${paneId}) when the harness can leave it cleanly, and opens a new tab when it cannot. ${what}${argsWords ? `${argsWords} ` : ''}Until then Bellwether holds the events bound for this session, which the new session receives.${nudgePromise(nudge)} If the turn has not ended within ${boundWords(hooks)}, the daemon reads the pane from herdr once: idle restarts it, and anything else gives up and says what held it. Finish your reply first; the session carries on either way.`;
   }
-  const asked = await postWideningCard(plan.kind, `session ${record.id}`, plan.session, argsDecision, requested.args?.add ?? [], at, cardUntil(hooks, now), hooks, { paneId: record.paneId ?? caller.paneId, shown: `top-level ${plan.kind}`, session: record.id });
+  const asked = await postWideningCard(plan.kind, `session ${record.id}`, plan.session, argsDecision, requested.args?.add ?? [], at, cardUntil(hooks, now), hooks);
   const { card, until } = asked;
   let recorded = false;
   mutateParent(record.id, (parentRecord) => {

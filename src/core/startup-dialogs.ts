@@ -30,8 +30,6 @@
 // detectModal before it hands an idle child's screen to this module, so a
 // draft never reaches the answer below. The spawn and the watcher's blocked
 // path answer only a screen whose own line matches a known dialog's `shows`.
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { HerdrApiError, type HerdrClient, type Subscription } from './herdr-client.ts';
 import type { ModalView } from './modal.ts';
@@ -78,20 +76,6 @@ export interface KnownDialog {
   outcome?: DialogDecision['outcome'];
   /** Whether the dialog asks about a path, which the decision then keeps, or about a directory `--add-dir` names. */
   names?: 'path' | 'directory';
-  /** For a `directory` dialog, the option chosen instead of `accept` when the operator approved that directory. */
-  approve?: string;
-}
-
-/**
- * The directories the operator approved on one card for one restart, which the
- * added-directory question is answered Yes for. Nothing else approves one: not a
- * spawn, a parent's restart, or a parent that has the directory itself.
- */
-export interface ApprovedDirs {
-  card: string;
-  dirs: readonly string[];
-  /** What a relative directory is relative to. */
-  cwd?: string;
 }
 
 // Claude Code marks the selected option with ❯, and Codex with ›. The marker
@@ -128,8 +112,7 @@ export const CLAUDE_STARTUP: StartupDialogSet = {
       name: 'the question about an added directory',
       shows: /Adding a new directory:/,
       accept: 'No, start without it',
-      approve: 'Yes, add it',
-      decides: 'started without the directory, which only the operator adds, on a card for this restart and this directory',
+      decides: 'started without the directory, which Bellwether never adds',
       outcome: 'declined',
       names: 'directory',
     },
@@ -227,8 +210,7 @@ export function dialogPath(screen: string): string | undefined {
 
 /**
  * The directory the added-directory question names: the lines between its title
- * and its first sentence, joined, so a path the pane wrapped reads whole. A wrap
- * at a space loses the space, and the directory then matches nothing approved.
+ * and its first sentence, joined, so a path the pane wrapped reads whole.
  */
 export function dialogDirectory(screen: string): string | undefined {
   const lines = screen.split('\n').map(unframed);
@@ -240,23 +222,6 @@ export function dialogDirectory(screen: string): string | undefined {
     found += line;
   }
   return path.isAbsolute(found) ? found : undefined;
-}
-
-/** A directory as one resolved path, so a link and what it points at compare equal. */
-function resolvedDir(dir: string, cwd: string | undefined): string {
-  const full = path.resolve(cwd ?? '/', dir.replace(/^~(?=\/|$)/, os.homedir()));
-  try {
-    return fs.realpathSync(full);
-  } catch {
-    return full;
-  }
-}
-
-/** Whether the operator approved exactly the directory `shown` names. */
-export function directoryApproved(shown: string | undefined, approved: ApprovedDirs | undefined): boolean {
-  if (!shown || !approved) return false;
-  const wanted = resolvedDir(shown, approved.cwd);
-  return approved.dirs.some((dir) => resolvedDir(dir, approved.cwd) === wanted);
 }
 
 /** The label among `accept` that the dialog lists as an option, or the first one. */
@@ -529,8 +494,6 @@ export interface StartupWatchOptions {
    * the record holds the decision before any event the answer causes.
    */
   onDecision?: (decision: DialogDecision) => void;
-  /** The directories the operator approved on a card for this start. */
-  approved?: ApprovedDirs | undefined;
   /** Whether the launch line adds directories, whose questions may follow the set's last dialog. */
   addsDirs?: boolean;
 }
@@ -628,8 +591,7 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
           }
           ambiguous = undefined;
           const directory = known?.names === 'directory' ? dialogDirectory(screen) : undefined;
-          const approved = known?.approve !== undefined && directoryApproved(directory, options.approved);
-          const wanted = approved ? (known?.approve ?? '') : known ? chosenLabel(screen, known.accept, known.shows) : '';
+          const wanted = known ? chosenLabel(screen, known.accept, known.shows) : '';
           const key = known ? answerKey(read, wanted, known.shows) : undefined;
           if (key) {
             // herdr can answer agent.start before it takes keys for the agent. Only that
@@ -653,8 +615,7 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
             if (known?.decides) {
               // Every key goes on the record, so the parent learns exactly what was typed.
               const asked = known.names === 'path' ? dialogPath(screen) : directory;
-              const decided = approved ? `added the directory, which the operator approved on your-attention card ${options.approved?.card} for this restart` : known.decides;
-              pending ??= { dialog: known.id, name: known.name, question: dialogQuestion(screen) ?? known.name, answer: wanted, decided, keys: [], at: '', by, outcome: approved ? 'accepted' : (known.outcome ?? 'accepted'), ...(asked ? { path: asked } : {}) };
+              pending ??= { dialog: known.id, name: known.name, question: dialogQuestion(screen) ?? known.name, answer: wanted, decided: known.decides, keys: [], at: '', by, outcome: known.outcome ?? 'accepted', ...(asked ? { path: asked } : {}) };
               pending.keys.push(key);
             }
             if (confirms(key)) {

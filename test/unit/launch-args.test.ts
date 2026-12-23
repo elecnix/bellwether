@@ -152,9 +152,6 @@ test('checkArgChange refuses an empty entry and a non-list before any record is 
   assert.equal(argWords({ added: ['--permission-mode', 'plan'], removed: ['--verbose'], widenings: [] }), ' The launch arguments changed: added --permission-mode plan and removed --verbose.');
 });
 
-test('a session that names a directory already on its line still gets the card, because only a card answers Claude Code Yes', () => {
-  const plan = { spawn: ['--add-dir', '/srv/example'] };
-  const own = decideArgs({ kind: 'claude', name: 'worker', plan }, { add: ['--add-dir', '/srv/example'] }, { kind: 'self', who: 'itself' }, '2026-12-23T00:00:00.000Z');
-  assert.equal(own.needsApproval, true);
+test('the directories --add-dir names are read in every form', () => {
   assert.deepEqual(addedDirs(['--add-dir', '/a', '/b', '--verbose', 'x', '--add-dir=/c']), ['/a', '/b', '/c']);
 });

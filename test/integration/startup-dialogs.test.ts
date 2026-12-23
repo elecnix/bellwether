@@ -12,7 +12,6 @@ import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
-import { watchStartup } from '../../src/core/startup-dialogs.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import { startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, harnessStart } from '../fixtures/fake-herdr.ts';
@@ -22,7 +21,7 @@ import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 const PANE = 'w1:p1';
 const SESSION = '2ec67aeb-f5b3-4cdc-bedf-eab67f3462ab';
 
-type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited' | 'dir-no' | 'dir-yes' | 'trust357-no' | 'trust357-yes';
+type Screen = 'trust-no' | 'trust-yes' | 'channel' | 'channel-exit' | 'prompt' | 'permission' | 'exited' | 'dir-no' | 'trust357-no' | 'trust357-yes';
 const TRUST_357_YES = TRUST_FOLDER_357.replace(' ❯ No, exit\n   Yes', '   No, exit\n ❯ Yes');
 const ADDED = '/srv/example-added';
 
@@ -37,7 +36,6 @@ const TEXT: Record<Screen, string> = {
   'trust357-no': TRUST_FOLDER_357,
   'trust357-yes': TRUST_357_YES,
   'dir-no': addedDirScreen(ADDED),
-  'dir-yes': addedDirScreen(ADDED, true),
 };
 
 /**
@@ -109,8 +107,7 @@ class ClaudePane {
     else if (this.screen === 'trust357-no' && key === 'Down' && !this.options.stuckMarker) this.screen = 'trust357-yes';
     else if (this.screen === 'trust357-no' && key === 'Enter') this.screen = 'exited';
     else if (this.screen === 'trust357-yes' && key === 'Enter') this.screen = 'channel';
-    else if (this.screen === 'dir-no' && key === 'Down') this.screen = 'dir-yes';
-    else if ((this.screen === 'dir-no' || this.screen === 'dir-yes') && key === 'Enter') this.screen = 'channel';
+    else if (this.screen === 'dir-no' && key === 'Enter') this.screen = 'channel';
     // The channel question takes the digit of an option wherever its cursor is.
     else if (this.screen === 'channel' && key === 'Down') this.screen = 'channel-exit';
     else if (this.screen === 'channel-exit' && key === 'Up') this.screen = 'channel';
@@ -422,7 +419,7 @@ test('a spawn that adds a directory is asked about it, takes the selected No, an
   const pane = new ClaudePane('dir-no');
   const r = await rig(pane);
   try {
-    // The parent holds the directory on its own line, which never stands for the operator's approval.
+    // The parent holding the directory on its own line changes nothing: the answer is No.
     r.parent.argv = ['--add-dir', ADDED];
     saveParent(r.parent);
     const { child, decisions } = await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000, args: ['--add-dir', ADDED] });
@@ -433,23 +430,6 @@ test('a spawn that adds a directory is asked about it, takes the selected No, an
     assert.equal(readParent(r.parent.id)?.children.find((entry) => entry.id === child.id)?.decisions?.length, 1);
   } finally {
     await r.stop();
-  }
-});
-
-test('the operator\'s card for this start and this directory answers Yes, and a card for another directory does not', async () => {
-  for (const [dirs, keys, outcome] of [[[ADDED], ['Down', 'Enter', '1'], 'accepted'], [['/srv/other'], ['Enter', '1'], 'declined']] as const) {
-    const pane = new ClaudePane('dir-no');
-    const r = await rig(pane);
-    try {
-      const watch = await watchStartup(r.client, PANE, undefined, { redrawMs: 10, timeoutMs: 5_000, approved: { card: 'card-1', dirs }, addsDirs: true });
-      pane.setStatus('blocked');
-      await watch.answer();
-      watch.close();
-      assert.deepEqual(pane.keys.map(({ key }) => key), keys);
-      assert.deepEqual(watch.decisions.map((decision) => [decision.outcome, decision.path]), [[outcome, ADDED]]);
-    } finally {
-      await r.stop();
-    }
   }
 });
 

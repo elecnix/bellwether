@@ -520,10 +520,6 @@ export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan
   const before = subject.argv ?? current;
   const after = [...withoutFlags(before, new Set([...removed, ...addedFlags]), values), ...added];
   const widenings = wideningBetween(kind, before, after);
-  // A directory already on the line is still asked about at every start, and only a
-  // card answers Yes, so a session that names one for itself gets a card for it.
-  const dirs = addedDirs(read.add.flatMap((one) => one.tokens));
-  if (who.kind !== 'parent' && dirs.length && !widenings.some((one) => one.startsWith('--add-dir '))) widenings.push(`--add-dir ${dirs.join(', ')}`);
   if (widenings.length && !who.approved) {
     if (who.kind === 'parent') {
       const refused = who.parent ? parentAllows(who.parent, kind, before, after) : undefined;

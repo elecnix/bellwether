@@ -1230,7 +1230,7 @@ function keepArgPlan(entry: { argPlan?: ArgPlan }, plan: ArgPlan | undefined): v
 async function postWideningCard(kind: string, name: string, session: string | undefined, decision: ArgDecision, added: readonly string[], since: string, until: string, hooks: RestartHooks, asker: { paneId?: string | undefined; shown?: string; session?: string } = {}): Promise<RestartCard> {
   const agent = argCardAgent(kind, session);
   if (!agent) throw new RestartRefused(`${name} has no recorded session, so Bellwether cannot post a card for the operator to approve the widening. Nothing was closed.`);
-  const ask = { agent, title: wideningTitle(asker.shown ?? name), text: wideningText(asker.shown ?? name, added, decision.current, decision.widenings, asker) };
+  const ask = { agent, title: wideningTitle(asker.shown ?? name, kind), text: wideningText(asker.shown ?? name, added, decision.current, decision.widenings, { ...asker, kind }) };
   const posted = await (hooks.postCard ? hooks.postCard(ask, { until }) : postCard(ask, { until }));
   if ('unavailable' in posted) throw new RestartRefused(`${name} asks to widen its own permissions, and ${NO_INBOX_REFUSAL} (${posted.unavailable})`);
   return { ...postedCard(posted.card, ask), since, until };

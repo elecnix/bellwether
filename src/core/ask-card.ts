@@ -32,6 +32,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { cardAgent, cardPlace, inboxFetch } from './open-cards.ts';
 import { executables, installCandidates, pathCandidates } from './binaries.ts';
+import { harnessNamed } from './harnesses/index.ts';
 import { herdrLink } from './spawn.ts';
 import type { RestartCard } from './types.ts';
 
@@ -366,9 +367,24 @@ export async function ackCard(card: string, options: ArgCardOptions = {}): Promi
 }
 
 /** The card's title, which says what the session cannot do today and what it asks for. */
-export function wideningTitle(name: string): string {
-  // An agent's name can hold `#12`, which reads as an issue number in a title.
-  return `${name.replace(/#+(?=\d)/g, '')} must ask you first today, and wants to restart with wider permissions`;
+export function wideningTitle(name: string, kind = ''): string {
+  const who = readsAsNumber(name) ? neutralName(kind).replace(/^a/, 'A') : name;
+  return `${who} must ask you first today, and wants to restart with wider permissions`;
+}
+
+/** Whether a name reads as an issue number, such as `fix-#871` or `bug-1204`, in a title or an opening paragraph. */
+function readsAsNumber(name: string): boolean {
+  return /#|\d{3}/.test(name);
+}
+
+/** The harness as a person calls it, or plain words for one the registry does not know. */
+function harnessTitle(kind: string): string {
+  return harnessNamed(kind)?.startup?.harness ?? (kind || 'coding agent');
+}
+
+/** What the card calls an agent whose own name reads as an issue number. */
+function neutralName(kind: string): string {
+  return `a ${harnessTitle(kind)} session`;
 }
 
 /** What a widening flag lets an agent do without asking, in words a person reads. */
@@ -396,10 +412,13 @@ function flagLines(args: readonly string[], limit = Number.POSITIVE_INFINITY): s
  * text has to say all of it. Paths and numbers stay below the first paragraph, which links the agent to `paneId`,
  * its pane in this machine's herdr, when that is known. `session` identifies an agent that has no name.
  */
-export function wideningText(name: string, added: readonly string[], current: readonly string[], widenings: readonly string[], asker: { paneId?: string | undefined; session?: string | undefined } = {}): string {
-  const agent = asker.paneId ? `[${name.replace(/[[\]]/g, '')}](${herdrLink('pane', asker.paneId)})` : name;
+export function wideningText(name: string, added: readonly string[], current: readonly string[], widenings: readonly string[], asker: { paneId?: string | undefined; session?: string | undefined; kind?: string } = {}): string {
+  const neutral = readsAsNumber(name);
+  const shown = neutral ? neutralName(asker.kind ?? '') : name.replace(/[[\]]/g, '');
+  const link = asker.paneId ? herdrLink('pane', asker.paneId) : undefined;
+  const agent = link ? `[${shown}](${link})` : shown;
   return [
-    `Today the agent **${agent}** must ask you before it goes past its launch line. It asks to restart itself with the flags below, so that it no longer has to.`,
+    `Today ${neutral ? '' : 'the agent '}**${agent}** must ask you before it goes past its launch line. It asks to restart itself with the flags below, so that it no longer has to.`,
     '',
     'Without asking you, it could then:',
     '',
@@ -417,6 +436,7 @@ export function wideningText(name: string, added: readonly string[], current: re
     ...(current.length ? flagLines(current, 90) : ['(no extra arguments)']),
     '```',
     '',
+    ...(neutral ? [`Its name is \`${name.replace(/`/g, '')}\`${link ? `, in [this pane](${link})` : ''}.`, ''] : []),
     ...(asker.session ? [`Its session is \`${asker.session}\`.`, ''] : []),
     '**Approve** restarts it on the same session with those flags, once its turn ends. **Decline** leaves it as it is and tells it that you declined, so it keeps asking you each time.',
     '',

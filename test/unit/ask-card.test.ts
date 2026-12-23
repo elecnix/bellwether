@@ -240,7 +240,24 @@ test('the recommendation in the text gives the observed fact and names Decline',
   assert.match(TEXT(), /recommends \*\*Decline\*\*: this request came from the agent's own session, not from you\./);
 });
 
-test('the title holds no issue number, whatever the agent is called', () => {
-  for (const name of ['fix #884', 'fix ##12 again', '#7']) assert.doesNotMatch(wideningTitle(name), /#\d/, name);
-  assert.match(wideningTitle('fix #884'), /^fix 884 /);
+test('a name that reads as an issue number stays out of the title and the first paragraph, and is given below', () => {
+  for (const name of ['bug-1204', 'fix-#871', 'fix #12', '#7', 'pr-200-review']) {
+    const title = wideningTitle(name, 'claude');
+    assert.match(title, /^A Claude Code session must ask you/, name);
+    const text = wideningText(name, ['--verbose'], [], ['--verbose'], { paneId: 'w1:p3', kind: 'claude' });
+    const [first = '', ...rest] = text.split('\n\n');
+    assert.ok(!first.includes(name), name);
+    assert.match(first, /\[a Claude Code session\]\(https:\/\/herdr\.invalid\/v1\/pane\/w1:p3\)/);
+    assert.ok(rest.join('\n').includes(`Its name is \`${name}\`, in [this pane](https://herdr.invalid/v1/pane/w1:p3).`), name);
+  }
+});
+
+test('a name with no # and no three digits in a row is used as it is', () => {
+  for (const name of ['worker', 'bw-card-clear', 'cc-azure-panda-81']) {
+    assert.ok(wideningTitle(name, 'claude').startsWith(`${name} must ask you`), name);
+    const text = wideningText(name, ['--verbose'], [], ['--verbose'], { kind: 'claude' });
+    assert.ok(text.split('\n')[0]?.includes(`the agent **${name}**`), name);
+    assert.doesNotMatch(text, /Its name is/);
+  }
+  assert.match(wideningTitle('bug-1204', 'pi'), /^A pi session must ask you/);
 });

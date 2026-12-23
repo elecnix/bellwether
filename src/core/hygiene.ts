@@ -19,7 +19,7 @@ import { bellwetherHome, claudeSettingsDir, hygienePath, mcpDir, promptPath, pro
 import { listParents, saveParent } from './registry.ts';
 import { hasRelayRecord } from './relay-records.ts';
 import { store } from './store/index.ts';
-import { restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled } from './requests.ts';
+import { compactOrphaned, compactStalled, restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled } from './requests.ts';
 import { retirementGivenUp, retirementPending } from './retire.ts';
 import { holderOf, sessionOf } from './holder.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
@@ -428,8 +428,8 @@ function archiveSettledChildren(record: ParentRecord, step: ArchiveStep): string
 }
 
 /** Why the prune gives up a restart or a teleport whose service has gone (issue #338). */
-function orphanReason(what: 'restart' | 'teleport', until: string): string {
-  const act = what === 'restart' ? 'act on it' : 'carry it out';
+function orphanReason(what: 'restart' | 'teleport' | 'compact', until: string): string {
+  const act = what === 'restart' ? 'act on it' : what === 'compact' ? 'compact the session' : 'carry it out';
   return `no session that could run it was connected once it outlived its bound ${until}, so nothing would ever ${act}.`;
 }
 
@@ -451,6 +451,12 @@ function giveUpOrphaned(record: ParentRecord, now: number, dryRun: boolean): str
     restartStalled(record, reason, at);
     lines.push(`prune: restart of session ${record.id}: gave it up, because ${reason}`);
   }
+  const ownCompact = compactOrphaned(record, now);
+  if (ownCompact) {
+    const reason = orphanReason('compact', ownCompact);
+    compactStalled(record, reason, undefined, at);
+    lines.push(`prune: compaction of session ${record.id}: gave it up, because ${reason}`);
+  }
   for (const child of record.children) {
     const who = `${child.name} (child ${child.id} of ${record.id})`;
     const restart = restartOrphaned(child, now);
@@ -458,6 +464,12 @@ function giveUpOrphaned(record: ParentRecord, now: number, dryRun: boolean): str
       const reason = orphanReason('restart', restart);
       restartStalled(child, reason, at);
       lines.push(`prune: restart of ${who}: gave it up, because ${reason}`);
+    }
+    const compact = compactOrphaned(child, now);
+    if (compact) {
+      const reason = orphanReason('compact', compact);
+      compactStalled(child, reason, undefined, at);
+      lines.push(`prune: compaction of ${who}: gave it up, because ${reason}`);
     }
     const teleport = teleportOrphaned(child, now);
     if (teleport) {

@@ -165,6 +165,10 @@ export const pi: HarnessEntry = {
   startupFatal: /^\s*Error: \S/,
   // pi's own `app.exit` key, which quits it only when its editor is empty.
   quit: { keys: ['ctrl+d'] },
+  // The daemon asks the session's Bellwether extension, which calls pi's
+  // `ctx.compact()`, and proves it by the compaction entry pi writes to its
+  // session file.
+  compact: { via: 'adapter', boundary: /"type"\s*:\s*"compaction"/ },
   movable: true,
   // With no pair from the caller or the parent, the spawn passes pi's saved
   // default, so the child never lands on the first entry of enabledModels by accident (issue #189).

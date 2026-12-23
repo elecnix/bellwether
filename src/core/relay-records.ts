@@ -82,6 +82,12 @@ export interface RelayRecord {
    */
   readonly restartRequest?: { at: string; receipt: string; refused?: string };
   /**
+   * A compaction the child asked for here, which waits in the relay outbox for
+   * the parent's daemon that holds its record. It goes once that daemon takes
+   * the request, and `bellwether doctor` here shows it until then.
+   */
+  readonly compactRequest?: { at: string; receipt: string; refused?: string };
+  /**
    * Each depth grant the parent's daemon sent for this child (issue #610), by
    * its request id, so a grant that arrives twice is written once. The
    * child's ceiling here is the largest of them and of the one its spawn gave
@@ -199,6 +205,8 @@ export interface ForwardEntry {
   teleport?: { machine?: string; cwd?: string; reason?: string };
   /** Set on an entry that asks the parent's daemon to restart the child once its turn ends, under the same child id (issue #880). */
   restart?: SelfRestartAsk;
+  /** Set on an entry that asks the parent's daemon to compact the child once its turn ends, which the machine that runs it does. */
+  compact?: { instructions?: string; nudge?: string | false };
   /**
    * Set on an entry that asks the parent's daemon to free the child, at the
    * child's own request. It carries no report. A daemon that serves protocol 4
@@ -408,6 +416,17 @@ export function restartSelfWaitLines(records: RelayRecord[] = listRelayRecords()
     else lines.push(`warn  restart: ${who} asked at ${wait.at} to be restarted. This machine does not hold its record: the daemon of parent ${record.parentId} on another machine does, and has not taken the request yet. It waits in ${relayOutboxPath(wait.receipt)} until that daemon connects here.`);
   }
   return lines;
+}
+
+/** The `bellwether doctor` lines for each compaction a child on this machine asked its parent's daemon for, not yet taken or refused. */
+export function compactSelfWaitLines(records: RelayRecord[] = listRelayRecords()): string[] {
+  return records.flatMap((record) => {
+    const wait = record.compactRequest;
+    if (!wait) return [];
+    const who = `${record.name} (child ${record.childId})`;
+    if (wait.refused) return [`fail  compact: ${who} asked at ${wait.at} to be compacted, and the daemon of parent ${record.parentId}, which holds its record, refused the request: ${wait.refused}. It stays in ${relayOutboxPath(wait.receipt)} and does not go again.`];
+    return [`warn  compact: ${who} asked at ${wait.at} to be compacted. The daemon of parent ${record.parentId} on another machine holds its record and has not taken the request yet. It waits in ${relayOutboxPath(wait.receipt)} until that daemon connects here.`];
+  });
 }
 
 /**

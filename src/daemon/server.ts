@@ -48,6 +48,9 @@ import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
+import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, COMPACT_TOOL, type CompactAck, type CompactDoor } from '../core/compact.ts';
+import type { SelfCompactAsk } from './protocol.ts';
+import { COMPACT_ACT_BOUND_MS } from '../core/requests.ts';
 import { checkChannelChange } from '../core/channels.ts';
 import { checkArgChange } from '../core/launch-args.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
@@ -1181,9 +1184,54 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     });
 
+  /** The compact acks this daemon waits on, by the id of the push it sent. */
+  const compactWaits = new Map<string, (ack: CompactAck) => void>();
+
+  /**
+   * The door into a pi session's adapter for agent_compact: the adapter that
+   * said hello accepting `compact`, newest first, for a parent session's own
+   * connection or a child's. A session whose adapter predates the push is
+   * refused by name, and one with no adapter connected is refused for that.
+   */
+  const compactDoor: CompactDoor = {
+    reach(session) {
+      const mine = (): [net.Socket, Attached][] =>
+        session.childId
+          ? childSockets(session.childId)
+          : [...attached].filter(([socket, entry]) => socket.writable && parentIdOf(entry.parent) === session.parentId && childIdOf(entry) === undefined);
+      const takers = mine().filter(([, entry]) => entry.parent.accepts?.includes('compact'));
+      if (takers.length) return undefined;
+      return mine().length > 0
+        ? 'its Bellwether adapter predates the compact push, so it cannot compact the session; update Bellwether in the install that started this session\'s adapter, then start a new session'
+        : 'its Bellwether adapter is not connected to this daemon now';
+    },
+    ask(session, instructions) {
+      const socket = (session.childId
+        ? childSockets(session.childId)
+        : [...attached].filter(([s, entry]) => s.writable && parentIdOf(entry.parent) === session.parentId && childIdOf(entry) === undefined)
+      )
+        .filter(([, entry]) => entry.parent.accepts?.includes('compact'))
+        .at(-1)?.[0];
+      if (!socket) return Promise.reject(new Error('this session\'s Bellwether adapter is not connected to this daemon now'));
+      const id = `c_${crypto.randomBytes(4).toString('hex')}`;
+      return new Promise<CompactAck>((resolve) => {
+        // The adapter answers when pi finishes the compaction, which the act's own bound covers; this timer only keeps the map from growing.
+        const timer = setTimeout(() => {
+          compactWaits.delete(id);
+          resolve({ compacted: false, reason: 'its Bellwether extension did not answer in time' });
+        }, COMPACT_ACT_BOUND_MS + 10_000);
+        timer.unref?.();
+        compactWaits.set(id, (ack) => {
+          clearTimeout(timer);
+          resolve(ack);
+        });
+        socket.write(formatReply({ type: 'compact', id, ...(instructions ? { instructions } : {}) }));
+      });
+    },
+  };
+
   /** Keep a message that crossed from the parent's machine on the child's relay record until its model reads it, or drop it. */
-  const keepRelayMessage = (childId: string, message: InboxMessage | undefined, drop?: string): void => {
-    updateRelayRecord(childId, (record) => {
+  const keepRelayMessage = (childId: string, message: InboxMessage | undefined, drop?: string): void => {    updateRelayRecord(childId, (record) => {
       const kept = (record.messages ?? []).filter((entry) => entry.id !== (message?.id ?? drop));
       if (message) kept.push({ id: message.id, text: message.text, from: message.from, at: message.at });
       if (kept.length) record.messages = kept.slice(-20);
@@ -1793,6 +1841,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      compactDoor,
       noticeTold,
       sessionWaitMs,
       sessionHello,
@@ -2230,6 +2279,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * agent_compact with no target, from a child whose record belongs to a
+   * parent on another machine: the request waits in the relay outbox for the
+   * daemon that holds the record, as a self-restart does.
+   */
+  const relayCompact = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
+    if (typeof args['target'] === 'string' && (args['target'] as string).trim()) return undefined;
+    if (typeof args['child'] === 'string' && (args['child'] as string).trim()) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.retiredAt) return undefined;
+    const instructions = checkInstructions(args['instructions']);
+    const nudge = checkCompactNudge(args['nudge'], args['nudge_text']);
+    return outbox.compact(record, { ...(instructions ? { instructions } : {}), nudge });
+  };
+
+  /**
    * peer_send from a freed child on this machine to a former parent on
    * another (issue #262). This machine never dials that one, so the message
    * waits in the relay outbox under the parent's registry id, as a report
@@ -2430,6 +2496,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   };
 
   /**
+   * A compaction request that crossed from the machine a child runs on. It
+   * goes on the child's record here, and the parent's connected service waits
+   * for the child's turn to end on that machine and then asks that machine to
+   * compact it. With no service of that parent connected, the next one that
+   * starts arms it. A refusal writes nothing and goes back as the answer.
+   */
+  const acceptCompact = async (host: string, parentId: string, childId: string, request: SelfCompactAsk, receipt: string): Promise<{ answer: string }> => {
+    try {
+      const answer = acceptCompactFromAfar(parentId, childId, request, receipt, { log });
+      log(`compaction of child ${childId} requested from machine ${host} for parent ${parentId}`);
+      services.get(parentId)?.compact?.(childId);
+      return { answer };
+    } catch (error) {
+      log(`compaction of child ${childId} from machine ${host} refused: ${(error as Error).message}`);
+      return { answer: (error as Error).message };
+    }
+  };
+
+  /**
    * A retirement request that crossed from the machine a child runs on. The
    * request settles on the child's record here, and a child that has already
    * exited is cleaned up at once by its parent's service, or by the next
@@ -2542,6 +2627,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (report.teleport) return acceptTeleport(place, route.parent.id, route.child.id, report.teleport);
     // Not a report: the child asks from that machine to be restarted.
     if (report.restart) return acceptRestart(place, route.parent.id, route.child.id, report.restart, report.receipt);
+    // Not a report: the child asks from that machine to be compacted.
+    if (report.compact) return acceptCompact(place, route.parent.id, route.child.id, report.compact, report.receipt);
     if (report.retireAnswer) {
       // Not a report: the answer of a far retirement this daemon asked for there, kept after a lost connection (issue #242).
       log(learnRelayRetire(route.parent.id, route.child.id, place, report.retireAnswer.requestId, report.retireAnswer.answer, log));
@@ -3327,6 +3414,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }
+      if (request.type === 'relay-compact') {
+        // A parent's daemon on another machine asks this daemon to compact its child here.
+        let answer: { compacted: true; at: string } | { compacted: false; reason: string };
+        const freed = freeingRefusal({ childId: request.childId }, 'a compaction');
+        if (freed) answer = { compacted: false, reason: freed };
+        else {
+          try {
+            answer = await compactForRelay({ parentId: request.parentId, childId: request.childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.cwd ? { cwd: request.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(request.instructions ? { instructions: request.instructions } : {}) }, { door: compactDoor, log });
+          } catch (error) {
+            answer = { compacted: false, reason: `the compaction there failed: ${(error as Error).message}` };
+          }
+        }
+        log(`relay-compact of child ${request.childId} for ${request.parentId}: ${answer.compacted ? `compacted at ${answer.at}` : answer.reason}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
       if (request.type === 'relay-give') {
         // A parent's daemon on another machine gives its child to another parent (issue #600). This machine's
         // relay record is what routes the child's reports, so it names the recipient once this returns.
@@ -3443,6 +3546,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'message-ack') {
         messageAck(socket, request);
+        return;
+      }
+      if (request.type === 'compact-ack') {
+        const wait = compactWaits.get(request.id);
+        compactWaits.delete(request.id);
+        wait?.(
+          request.outcome === 'compacted'
+            ? { compacted: true, ...(request.tokensBefore === undefined ? {} : { tokensBefore: request.tokensBefore }), ...(request.tokensAfter === undefined ? {} : { tokensAfter: request.tokensAfter }) }
+            : { compacted: false, reason: request.reason ?? 'pi could not compact the session' },
+        );
         return;
       }
       if (request.type === 'watch-ack') {
@@ -3750,7 +3863,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             reply({ type: 'result', id: request.id, text });
             return;
           }
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller, hello) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller, hello) : request.tool === COMPACT_TOOL ? await relayCompact(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

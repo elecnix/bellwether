@@ -343,6 +343,14 @@ export const claude: HarnessEntry = {
   // background answers them with a question instead of leaving, and the
   // option that keeps that work is the last one it offers (issue #573).
   quit: { keys: ['ctrl+d', 'ctrl+d'], background: { asks: /Background work is running/u, keep: 'Stay' } },
+  // Claude Code has no compaction API, so Bellwether asks it with the slash
+  // command in the session's pane, and proves it by the boundary it writes to
+  // the transcript.
+  compact: {
+    via: 'typed',
+    boundary: /"subtype"\s*:\s*"compact_boundary"/,
+    command: (instructions) => (instructions ? `/compact ${instructions}` : '/compact'),
+  },
   launchReads: true,
   // The child's settings file carries the hook, the read set and whatever a
   // route hands the harness, so a route's --settings folds into it rather than

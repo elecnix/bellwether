@@ -657,6 +657,20 @@ export interface HarnessEntry extends HarnessDescriptor {
     background?: { asks: RegExp; keep: string };
   };
   /**
+   * How the harness compacts its session (agent_compact), or absent when it
+   * cannot. `typed` asks the harness with its own slash command in the
+   * session's pane, for a harness with no compaction API; `adapter` asks the
+   * session's Bellwether adapter, whose harness compacts for it. `boundary`
+   * matches the transcript line one compaction leaves, which is the proof the
+   * compaction ran.
+   */
+  compact?: {
+    via: 'typed' | 'adapter';
+    boundary: RegExp;
+    /** The command a typed harness takes, with the caller's instructions after it. */
+    command?(instructions?: string): string;
+  };
+  /**
    * Set when the harness's launch takes the child's read set, as Claude Code's
    * settings file does. A spawn or restart that names `reads` for a harness
    * without it is refused, because nothing would carry the paths.

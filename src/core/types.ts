@@ -353,6 +353,32 @@ export interface TeleportTell {
   readonly text: string;
 }
 
+/**
+ * A compaction a session asked for itself, or its parent asked for it, as
+ * the record keeps it while the session's turn ends (agent_compact). Written
+ * only by `src/core/requests.ts`.
+ */
+export interface CompactRequestRecord {
+  readonly at: string;
+  /**
+   * Who asked: the session itself (`self`), or the parent of a child
+   * (`parent`). One request has one waiter: a session waits on its own ask,
+   * and the parent's service on the child's, wherever the child runs.
+   */
+  readonly by?: 'self' | 'parent';
+  /** What the caller asked the compaction to keep, as `/compact <instructions>` takes it, or pi's compaction. */
+  readonly instructions?: string;
+  /** The nudge the session reads once it is compacted: the words, or false for none. Absent, the act sends the default sentence. */
+  readonly nudge?: string | false;
+  /** What the request waits for: the session's pane to end its turn, until a bound. */
+  readonly wait?: RestartWait;
+  /** When the turn ended and the act took the request. From here nothing asks the session to compact again: the act waits for its proof. */
+  readonly takenAt?: string;
+}
+
+/** How a compaction its parent asked for on a child ended, until the watcher told the parent. Written only by `src/core/requests.ts`. */
+export interface CompactTell extends TeleportTell {}
+
 /** A crossing that left the child running nowhere (issue #226). */
 export interface CrossingFailure {
   at: string;
@@ -943,6 +969,16 @@ export interface ChildRecord {
   readonly teleportStalled?: RestartStall & { machine?: string };
   /** How the last teleport its parent asked for ended, until the watcher told the parent (issue #398). */
   readonly teleportTell?: TeleportTell;
+  /** A compaction that waits for this child's turn to end: its own, or its parent's. Written only by `src/core/requests.ts`. */
+  readonly compactRequest?: CompactRequestRecord;
+  /** Why the last compaction this child asked for, or its parent asked for it, did not run, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: RestartStall;
+  /** When the daemon last proved this child's session compacted. Written only by `src/core/requests.ts`. */
+  readonly compactedAt?: string;
+  /** The receipt of the last compaction this child asked for from another machine, kept after it ends so a second delivery is taken once. Written only by `src/core/requests.ts`. */
+  readonly compactReceipt?: string;
+  /** How the last compaction its parent asked for ended, until the watcher told the parent. Written only by `src/core/requests.ts`. */
+  readonly compactTell?: CompactTell;
   /**
    * The place the child last moved away from: the newest entry of
    * `departures`. A daemon from before issue #241 reads only this field, so
@@ -1501,6 +1537,12 @@ export interface ParentRecord {
    * `src/core/requests.ts`.
    */
   readonly restartReceipt?: string;
+  /** A compaction this session asked for itself, which waits for its turn to end. Written only by `src/core/requests.ts`. */
+  readonly compactRequest?: CompactRequestRecord;
+  /** Why the last compaction this session asked for did not run, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: RestartStall;
+  /** When the daemon last proved this session compacted. Written only by `src/core/requests.ts`. */
+  readonly compactedAt?: string;
   /**
    * How a restart of this session changes how it starts: a route, `none` for a
    * bare start, or a model. A self-restart records it before its turn ends, so

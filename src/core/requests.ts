@@ -88,10 +88,18 @@
 // one waiter. Only such a request can be cancelled: the child asked for its
 // own, and its parent ends that by asking the child.
 import type { RelayRecord } from './relay-records.ts';
-import type { ChildRecord, Crossing, FarDepthGrant, ParentRecord, RestartCard, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
+import type { ChildRecord, CompactRequestRecord, Crossing, FarDepthGrant, ParentRecord, RestartCard, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
 
 /** How long a self-restart or a self-teleport waits for its session's turn to end (issue #188). */
 export const RESTART_DEFER_MS = 5 * 60_000;
+
+/**
+ * How long a compaction's act may run once it took the request: the ask to
+ * compact, and the wait for the proof in the transcript. One Claude Code
+ * compaction of a session near its context limit took 127 s, so this leaves
+ * room over that.
+ */
+export const COMPACT_ACT_BOUND_MS = 5 * 60_000;
 
 /** How long a restart's act may run once it took the request: the close hold, the startup hold and the harness's start, with room. */
 export const ACT_BOUND_MS = 5 * 60_000;
@@ -108,7 +116,7 @@ export const IN_DOUBT_BOUND_MS = 60 * 60_000;
 export const APPROVAL_BOUND_MS = 24 * 60 * 60_000;
 
 export type RequestPhase = 'requested' | 'approving' | 'waiting' | 'acted' | 'answered' | 'stalled' | 'failed' | 'in-doubt';
-export type RequestKind = 'restart' | 'teleport' | 'crossing' | 'retire' | 'depth';
+export type RequestKind = 'restart' | 'teleport' | 'crossing' | 'retire' | 'depth' | 'compact';
 
 /** What can happen to a request. Only a teleport a parent asked for can be cancelled (issue #398). */
 export type RequestEvent = 'request' | 'ask' | 'approve' | 'arm' | 'disarm' | 'status' | 'take' | 'answer' | 'stall' | 'fail' | 'cancel';
@@ -519,6 +527,113 @@ export function teleportTold(child: Pick<ChildRecord, 'teleportTell'>): boolean 
   return true;
 }
 
+// A compaction a session asked for itself, or its parent asked for it, which
+// waits for the session's turn to end (agent_compact).
+
+type CompactHolder = Pick<ChildRecord, 'compactRequest' | 'compactStalled' | 'compactedAt'> & Partial<Pick<ChildRecord, 'compactTell' | 'compactReceipt'>>;
+
+/** What a call to agent_compact asks the record to keep until the turn ends. */
+export interface CompactAsk {
+  at: string;
+  /** Who asked: the session itself, or the parent of a child. */
+  by?: 'self' | 'parent';
+  /** The text for `/compact <instructions>`, or pi's compaction. */
+  instructions?: string;
+  /** The nudge the session reads once compacted: the words, or false for none. */
+  nudge?: string | false;
+  /** The receipt of a request a child on another machine sent, taken once. */
+  receipt?: string;
+}
+
+/** The phase of a compaction request, from the stored fields. */
+export function compactPhase(holder: CompactHolder): RequestPhase | 'none' {
+  const asked: CompactRequestRecord | undefined = holder.compactRequest;
+  if (asked) {
+    if (asked.takenAt) return 'acted';
+    return asked.wait ? 'waiting' : 'requested';
+  }
+  if (holder.compactStalled && !(holder.compactedAt && holder.compactedAt >= holder.compactStalled.at)) return 'stalled';
+  if (holder.compactedAt) return 'answered';
+  return 'none';
+}
+
+/** A session asked to be compacted once its turn ends. */
+export function compactRequested(holder: CompactHolder, ask: CompactAsk, bound: Bound): boolean {
+  return move(compactPhase(holder), 'request', () => {
+    const entry = writable(holder);
+    entry.compactRequest = {
+      at: ask.at,
+      ...(ask.by ? { by: ask.by } : {}),
+      ...(ask.instructions ? { instructions: ask.instructions } : {}),
+      ...(ask.nudge === undefined ? {} : { nudge: ask.nudge }),
+      wait: { until: bound.until, paneId: bound.paneId },
+    };
+    if (ask.receipt) entry.compactReceipt = ask.receipt;
+    delete entry.compactStalled;
+  });
+}
+
+/** A daemon waits on a compaction request again, with a fresh bound. A request the act took is never armed: the act waits for its proof. */
+export function compactArmed(holder: CompactHolder, bound: Bound): boolean {
+  const asked = holder.compactRequest;
+  if (!asked || asked.takenAt) return false;
+  return move(compactPhase(holder), 'arm', () => {
+    writable(holder).compactRequest = { ...asked, wait: { until: bound.until, paneId: bound.paneId } };
+  });
+}
+
+/** The daemon that waited stopped: the request stays for the next one, and nothing waits on it now. */
+export function compactDisarmed(holder: CompactHolder): boolean {
+  return move(compactPhase(holder), 'disarm', () => {
+    const asked = holder.compactRequest;
+    if (!asked) return;
+    const { wait: _wait, ...rest } = asked;
+    writable(holder).compactRequest = rest;
+  });
+}
+
+/**
+ * The turn ended and the act takes the request, with the act's bound. From
+ * here nothing asks the session to compact a second time: the act waits for
+ * the proof the transcript carries.
+ */
+export function compactTaken(holder: CompactHolder, paneId: string, now = Date.now()): boolean {
+  return move(compactPhase(holder), 'take', () => {
+    const asked = holder.compactRequest;
+    if (!asked) return;
+    writable(holder).compactRequest = { ...asked, takenAt: iso(now), wait: { ...(asked.wait ?? {}), paneId: asked.wait?.paneId ?? paneId, until: iso(now + COMPACT_ACT_BOUND_MS), acting: iso(now) } };
+  });
+}
+
+/** The act proved the session compacted. One its parent asked for leaves the text that tells the parent so. */
+export function compactAnswered(holder: CompactHolder, at: string, tell?: string): boolean {
+  const asked = holder.compactRequest;
+  return move(compactPhase(holder), 'answer', () => {
+    const entry = writable(holder);
+    delete entry.compactRequest;
+    entry.compactedAt = at;
+    if (tell && asked?.by === 'parent') entry.compactTell = { at, requestedAt: asked.at, text: tell };
+  });
+}
+
+/** The compaction gave up: its bound passed, the act refused, or no proof came. A parent that asked reads it as one line, offered once. */
+export function compactStalled(holder: CompactHolder, reason: string, tell?: string, at = new Date().toISOString()): boolean {
+  const asked = holder.compactRequest;
+  return move(compactPhase(holder), 'stall', () => {
+    const entry = writable(holder);
+    entry.compactStalled = { at, ...(asked?.at ? { requestedAt: asked.at } : {}), ...(asked?.wait?.paneId ? { paneId: asked.wait.paneId } : {}), reason };
+    delete entry.compactRequest;
+    if (asked?.by === 'parent' && asked.at) entry.compactTell = { at, requestedAt: asked.at, text: tell ?? `The compaction you asked for at ${asked.at} did not run: ${reason}` };
+  });
+}
+
+/** The watcher handed the parent how its compaction ended; the parent hears it once. */
+export function compactTold(child: Pick<ChildRecord, 'compactTell'>): boolean {
+  if (!child.compactTell) return false;
+  delete writable(child).compactTell;
+  return true;
+}
+
 // A teleport a parent session asked for itself (issue #383).
 
 type ParentTeleportHolder = Pick<ParentRecord, 'teleportRequest' | 'teleportStalled' | 'crossing' | 'parentCrossingFailed'>;
@@ -627,13 +742,14 @@ export function crossingEnded(child: TeleportHolder, outcome: { ran: true } | { 
 
 // The requests a far machine keeps in its relay record for the parent's daemon.
 
-type RelayRequestKind = 'retireRequest' | 'teleportRequest' | 'restartRequest';
+type RelayRequestKind = 'retireRequest' | 'teleportRequest' | 'restartRequest' | 'compactRequest';
 
 /** A request saved in the relay outbox, for doctor on the machine that runs the child. */
 export function relayRequestSaved(record: RelayRecord, kind: RelayRequestKind, request: { at: string; receipt: string; machine?: string }): void {
   const entry = writable(record);
   if (kind === 'retireRequest') entry.retireRequest = { at: request.at, receipt: request.receipt };
   else if (kind === 'restartRequest') entry.restartRequest = { at: request.at, receipt: request.receipt };
+  else if (kind === 'compactRequest') entry.compactRequest = { at: request.at, receipt: request.receipt };
   else entry.teleportRequest = { at: request.at, receipt: request.receipt, ...(request.machine ? { machine: request.machine } : {}) };
 }
 
@@ -817,6 +933,38 @@ export function crossingInFlight(child: ChildRecord, who: string): InFlight | un
   return { kind: 'crossing', who, phase: 'acted', since: mark.since, until: mark.until, sessionOwned: false, owner: `the ${mark.verb ?? 'move'} run by daemon ${mark.daemon ?? '(unknown)'}, at step ${mark.stage ?? 'unknown'}; a daemon that starts after it stopped finishes or undoes it` };
 }
 
+/** When a compaction request ends at the latest, and when it began. */
+function compactDeadline(holder: CompactHolder): { since: string; until: string } | undefined {
+  const asked = holder.compactRequest;
+  if (!asked) return undefined;
+  const phase = compactPhase(holder);
+  if (phase === 'requested') return { since: asked.at, until: addMs(asked.at, RESTART_DEFER_MS) };
+  if (phase === 'waiting') return { since: asked.at, until: asked.wait?.until as string };
+  if (phase === 'acted') return { since: asked.takenAt as string, until: asked.wait?.until as string };
+  return undefined;
+}
+
+/**
+ * The bound an orphaned compaction request outlived, or undefined when nothing
+ * waits on it or it is still within its bound (issue #338).
+ */
+export function compactOrphaned(holder: CompactHolder, now: number): string | undefined {
+  const phase = compactPhase(holder);
+  if (phase !== 'requested' && phase !== 'waiting' && phase !== 'acted') return undefined;
+  const until = compactDeadline(holder)?.until;
+  return until && Date.parse(until) <= now ? until : undefined;
+}
+
+/** The compaction in flight on a record, with its bound and owner. */
+export function compactInFlight(holder: CompactHolder, who: string, session: string): InFlight | undefined {
+  const phase = compactPhase(holder);
+  const deadline = compactDeadline(holder);
+  if (phase === 'requested' && deadline) return { kind: 'compact', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `no daemon waits on it; the next service for ${session} arms it or gives it up` };
+  if (phase === 'waiting' && deadline) return { kind: 'compact', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the daemon's deferred compaction, waiting for pane ${holder.compactRequest?.wait?.paneId} to end its turn (${statusWords(holder.compactRequest?.wait)})` };
+  if (phase === 'acted' && deadline) return { kind: 'compact', who, phase, since: deadline.since, until: deadline.until, sessionOwned: true, owner: `the compaction act, asking pane ${holder.compactRequest?.wait?.paneId} to compact and waiting for the proof in its transcript` };
+  return undefined;
+}
+
 /**
  * Every request in flight on the parents' records. With `connected`, each item
  * says whether a session that could end it is connected, which decides whether
@@ -829,9 +977,11 @@ export function requestsInFlight(parents: readonly ParentRecord[], extra: (child
     const mark = <T extends InFlight>(item: T | undefined): T | undefined => (item && item.sessionOwned && live !== undefined ? { ...item, live } : item);
     const own = mark(restartInFlight(parent, `session ${parent.id}`, `session ${parent.id}`));
     if (own) found.push(own);
+    const ownCompact = mark(compactInFlight(parent, `session ${parent.id}`, `session ${parent.id}`));
+    if (ownCompact) found.push(ownCompact);
     for (const child of parent.children) {
       const who = `${child.name} (child ${child.id} of ${parent.id})`;
-      for (const item of [restartInFlight(child, who, `session ${parent.id}`), teleportInFlight(child, who), crossingInFlight(child, who), ...depthInFlight(child, who), extra(child, who)]) {
+      for (const item of [restartInFlight(child, who, `session ${parent.id}`), compactInFlight(child, who, `session ${parent.id}`), teleportInFlight(child, who), crossingInFlight(child, who), ...depthInFlight(child, who), extra(child, who)]) {
         const liveItem = mark(item);
         if (liveItem) found.push(liveItem);
       }
@@ -857,4 +1007,4 @@ export function requestLines(items: readonly InFlight[], now = Date.now()): stri
 }
 
 /** The fields this module owns, which the ownership gate reads: on a child record, a parent record and a relay record. */
-export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartCard', 'restartNudge', 'restartWait', 'restartStalled', 'restartedAt', 'restartReceipt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'restartRequest', 'depthFarGrants'] as const;
+export const REQUEST_FIELDS = ['restartRequestedAt', 'restartRoute', 'restartCard', 'restartNudge', 'restartWait', 'restartStalled', 'restartedAt', 'restartReceipt', 'teleportRequest', 'teleportStalled', 'teleportTell', 'moving', 'retireRequest', 'restartRequest', 'depthFarGrants', 'compactRequest', 'compactStalled', 'compactedAt', 'compactTell', 'compactReceipt'] as const;

@@ -105,8 +105,7 @@ export function spawnToolInput(flags: Flags): Record<string, unknown> {
  * its flags. The nudge is the tool's default, so the call names it only to
  * turn it off with `--no-nudge` or to give other words with `--nudge-text`.
  */
-export function restartToolInput(positional: string[], flags: Flags): Record<string, unknown> {
-  const target = positional[0];
+export function restartToolInput(positional: string[], flags: Flags): Record<string, unknown> {  const target = positional[0];
   if (!target) throw new Error('restart needs a target: a child name, id or pane, or a session id');
   // One entry per word of the flag, and a comma-separated list is the same thing.
   const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
@@ -131,6 +130,21 @@ export function restartToolInput(positional: string[], flags: Flags): Record<str
     // Each `--add-arg` is one argv word, as `--args` is, so a value stays with its flag.
     ...(argList('add-arg').length ? { add_args: argList('add-arg') } : {}),
     ...(argList('remove-arg').length ? { remove_args: argList('remove-arg') } : {}),
+    ...(flags['no-nudge'] === true ? { nudge: false } : {}),
+    ...(typeof text === 'string' ? { nudge_text: text } : {}),
+  };
+}
+
+/** The agent_compact arguments `bellwether compact` takes: an optional child, instructions and the nudge. */
+export function compactToolInput(positional: string[], flags: Flags): Record<string, unknown> {
+  const target = positional[0];
+  const instructions = flags['instructions'];
+  if (instructions === true) throw new Error('--instructions needs the text the compaction keeps');
+  const text = flags['nudge-text'];
+  if (text === true) throw new Error('--nudge-text needs the words the compacted session reads');
+  return {
+    ...(target ? { target } : {}),
+    ...(typeof instructions === 'string' ? { instructions } : {}),
     ...(flags['no-nudge'] === true ? { nudge: false } : {}),
     ...(typeof text === 'string' ? { nudge_text: text } : {}),
   };

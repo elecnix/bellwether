@@ -2,6 +2,17 @@
 // is built from scratch under a temp root, so nothing here can reach the live
 // socket, and a guard refuses to start if the resolved path ever is the live
 // one. The full four-pair matrix with scripted model replies builds on this.
+//
+// A lab root is in the temporary directory and holds the lab's data. Its
+// sockets go in a short directory of their own, `bwl-` and a hash of the root,
+// because a socket path has a byte limit (104 on macOS) and the data doesn't,
+// and `startLab` refuses a path over the limit. The root holds
+// `lab-owner.json`, and every process the lab starts has the root in
+// `BELLWETHER_LAB_ROOT`, so `stop()` and a SIGTERM or SIGINT end the harness
+// daemons a pane left behind. A run killed outright can't clean up, so the
+// next `startLab` reaps each root whose owner no longer runs, by pid and start
+// time, and `node scripts/lab-reap.ts <root>` does the same for a person
+// (issue #506). `test/lab/lab-teardown.test.ts` covers each case.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';

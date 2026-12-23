@@ -61,7 +61,7 @@ test('a card patched and patched back declines, because of its version', async (
 });
 
 test('a card whose content differs at the posted version declines', async (t) => {
-  for (const [field, value] of [['agent', 'bellwether:claude:other'], ['kind', 'system'], ['title', 'other'], ['text', 'other'], ['priority', 'later'], ['deliver', 'none'], ['recommendation', 'Approve it.'], ['options', [{ id: 'o1', label: 'Approve' }, { id: 'o2', label: 'Also approve' }]]] as const) {
+  for (const [field, value] of [['agent', 'bellwether:claude:other'], ['kind', 'system'], ['title', 'other'], ['text', 'other'], ['priority', 'later'], ['deliver', 'none'], ['from', 'someone'], ['recommendation', 'Approve it.'], ['options', [{ id: 'o1', label: 'Approve' }, { id: 'o2', label: 'Also approve' }]]] as const) {
     await t.test(field, async (sub) => {
       const rig = await posted(sub);
       rig.inbox.card(rig.card)[field] = value;
@@ -90,7 +90,7 @@ test('what the inbox or its owner sets leaves an approval standing', async (t) =
 });
 
 test('a card that carries what only a poster sets declines', async (t) => {
-  for (const field of ['body', 'html', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed', 'dialog', 'from', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'secrets', 'template', 'widgets']) {
+  for (const field of ['body', 'html', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed', 'dialog', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'secrets', 'template', 'widgets']) {
     await t.test(field, async (sub) => {
       const rig = await posted(sub);
       rig.inbox.card(rig.card)[field] = 'added';

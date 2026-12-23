@@ -130,10 +130,13 @@ const RECOMMENDATION = 'Approve only if you asked this agent for wider permissio
 /** The two options, as the card goes out with them and as it must read back. */
 function cardOptions(): Record<string, unknown>[] {
   return [
-    { id: 'o1', label: APPROVE, description: 'Bellwether restarts this agent with the flags above.' },
-    { id: 'o2', label: DECLINE, description: 'The agent stays as it is, and hears that you declined.', recommended: true },
+    { id: 'o1', label: APPROVE, description: 'This agent restarts with the flags above.' },
+    { id: 'o2', label: DECLINE, description: 'This agent stays as it is.', recommended: true },
   ];
 }
+
+/** Who signs the card. */
+const FROM = 'Bellwether';
 
 /** The priority the card goes out at. Only a post or a revision sets a card's priority, so it is compared. */
 const PRIORITY = 'now';
@@ -142,7 +145,7 @@ const PRIORITY = 'now';
 const POSTED_VERSION = 1;
 
 /** What the operator reads or approves and the daemon sets or knows: the hash covers these. */
-const COMPARED = ['agent', 'kind', 'title', 'text', 'recommendation', 'options', 'priority', 'deliver'] as const;
+const COMPARED = ['agent', 'kind', 'title', 'text', 'recommendation', 'options', 'priority', 'deliver', 'from'] as const;
 
 /**
  * Ignored: what the inbox or its owner writes, what a read adds, and the
@@ -158,7 +161,7 @@ const IGNORED = [
 /** What the daemon never sets and a poster could, which changes what the operator sees or answers: the card must not carry it. */
 const ABSENT = [
   'body', 'html', 'status', 'attachments', 'approvals', 'questions', 'multiple', 'screen', 'closed',
-  'dialog', 'from', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'asked', 'template', 'widgets', 'responses',
+  'dialog', 'rating', 'expiresAt', 'pullRequests', 'follows', 'images', 'asked', 'template', 'widgets', 'responses',
   'secret', 'secrets', 'secretMaxAge', 'privileged', 'otp', 'otpHolder', 'broadcast', 'requireCard', 'subscription', 'proposedBy',
 ] as const;
 
@@ -176,7 +179,7 @@ function cardHash(card: Record<string, unknown>): string {
 /** What the request keeps about the card it posted, for the read-back to match. */
 export function postedCard(card: string, ask: ArgCardAsk): Pick<RestartCard, 'card' | 'version' | 'hash' | 'unset'> {
   // `kind` and `deliver` are what the inbox gives a card that names neither.
-  return { card, version: POSTED_VERSION, hash: cardHash({ ...ask, kind: 'ask', recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, deliver: 'stream' }), unset: [...ABSENT] };
+  return { card, version: POSTED_VERSION, hash: cardHash({ ...ask, kind: 'ask', recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, deliver: 'stream', from: FROM }), unset: [...ABSENT] };
 }
 
 /** Post the card and return its id, or why the inbox could not be reached. */
@@ -188,7 +191,7 @@ export async function postCard(ask: ArgCardAsk, options: ArgCardOptions = {}): P
   try {
     const reply = await inboxFetch(place, '/v1/cards', {
       method: 'POST',
-      body: JSON.stringify({ ...ask, recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, origin: { harness: 'cli', host: os.hostname() } }),
+      body: JSON.stringify({ ...ask, recommendation: RECOMMENDATION, options: cardOptions(), priority: PRIORITY, from: FROM, origin: { harness: 'cli', host: os.hostname() } }),
       signal: AbortSignal.timeout(options.commandMs ?? 30_000),
     });
     const said = object(await reply.json().catch(() => undefined));
@@ -378,7 +381,11 @@ function flagLines(args: readonly string[], limit = Number.POSITIVE_INFINITY): s
   return lines.map((line) => (line.length > limit ? `${line.slice(0, limit - 1)}…` : line));
 }
 
-/** The card's text: what the session cannot do today, the flags to add, the line it runs with now, and what each answer does. */
+/**
+ * The card's text: what the session cannot do today, the flags to add, the line it runs with now, what each
+ * answer does and which one Bellwether recommends. The inbox's triage judge reads only the option labels, so the
+ * text has to say all of it.
+ */
 export function wideningText(name: string, added: readonly string[], current: readonly string[], widenings: readonly string[]): string {
   return [
     `Today the agent **${name}** must ask you before it goes past its launch line. It asks to restart itself with the flags below, so that it no longer has to.`,
@@ -399,6 +406,8 @@ export function wideningText(name: string, added: readonly string[], current: re
     ...(current.length ? flagLines(current, 90) : ['(no extra arguments)']),
     '```',
     '',
-    '**Approve** restarts it on the same session with those flags, once its turn ends. **Decline** leaves it as it is and tells it that you declined.',
+    '**Approve** restarts it on the same session with those flags, once its turn ends. **Decline** leaves it as it is and tells it that you declined, so it keeps asking you each time.',
+    '',
+    'Bellwether recommends **Decline**, unless you asked this agent for wider permissions. The request gives no reason of its own, and a parent session can grant it narrower ones.',
   ].join('\n');
 }

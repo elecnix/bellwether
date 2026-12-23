@@ -35,6 +35,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `MovedParent.tla` | A parent's far child after the parent moved to another machine (issue #819): the release, a daemon that keeps collecting for the id it no longer serves, the owner statement in its subscribe and in each answer, a serving daemon connected for a child-list update only, a refusal and a take in either order, and a tombstone that answers nothing |
 | `FarSelfRestart.tla` | A child on another machine restarts itself through its parent's daemon (issue #880): the relay outbox entry and its lost acknowledgement, the request recorded with its receipt, a second delivery of the same receipt, the wait on the far pane, the parent's daemon stopping mid-wait or mid-act, and the one restart |
 | `LaunchArgs.tla` | Launch arguments a restart adds, removes or replays (issue #884): the plan the record keeps, the widening flag, the operator's card a self-restart waits on, a parent's own line that limits what it may give, and the launches that follow |
+| `Compact.tla` | A session asked to compact (`agent_compact`): the wait for the turn, the take, the pane gate and the typing, a person's draft, the boundary in the transcript, a daemon that stops mid-wait or mid-act, and a far request the relay delivers twice |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
@@ -1045,3 +1046,18 @@ Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart ad
 | `AnsweredRan` | No calibration | **Holds**, 40 distinct states | **The record answers what ran.** |
 
 The model assumes that the card's approval is a person's answer. Only the inbox's owner role can post an answer, so the grant is only as strong as the custody of the owner token. `LaunchArgs.cfg` runs the five invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg` and `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg`, each run through `model/check.sh`.
+
+### A session compacting itself, or a parent its child
+
+`agent_compact` puts a request on a record, waits for the session's turn to end, and asks the session to compact. A Claude Code session has no compaction API, so the daemon types `/compact` into its pane. That keystroke is what the spec guards. `Compact.tla` models the ask, the wait, the take, the pane gate and the typing as one step, a person's draft, a turn that starts again, the boundary in the transcript, a daemon that stops mid-wait or mid-act, and a far request that the relay delivers twice. A draft that a person starts between the pane read and the keys is outside what Bellwether can see, and outside the model.
+
+A far child's self-compaction crosses as a relay report that names `compact`, as a self-restart does, so it needs the receipt the record keeps (`compactReceipt`). The first version kept that receipt inside the pending request, so a redelivery after the compaction ended would have compacted twice. `Dedupe` off is that version.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NeverTypesInATurn` | Breaks on `Ask, Deliver, Take, Type`, with `CheckStatus` off | **Holds**, 112 distinct states | **The gate reads herdr's status.** The wait ending is not enough, because another turn can start before the act types. |
+| `NeverTypesOverADraft` | Breaks on `Ask, Deliver, TurnEnds, Drafts, Take, Type`, with `CheckDraft` off | **Holds**, 112 distinct states | **The gate reads the input box.** A draft stalls the request with nothing typed. |
+| `AtMostOnce` | Breaks with `Claim` off (two acts on one request), with `Resume` off (a new daemon types an acted request again), and with `Dedupe` off (a redelivery) | **Holds**, 112 distinct states | **One take, one keystroke.** The act takes the request first, an act a daemon lost ends as stalled, and the record keeps the receipt. |
+| `ReportedOnProof` | Breaks on `Ask, Deliver, TurnEnds, Take, Type, Answer`, with `Proof` off | **Holds**, 112 distinct states | **Only the boundary answers.** A push or a keystroke that returned proves nothing (commit COMMIT). |
+
+`Compact.cfg` runs the four invariants together, and each `Compact-<Invariant>.cfg` runs one alone. The calibrations are the six `Compact<Name>-<Invariant>.cfg` files, run through `model/run-all.sh`.

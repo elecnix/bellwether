@@ -67,6 +67,15 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 //    relay-subscribe lists `relay-report.restart`: one that predates the field
 //    takes it as a needs-input report, so the child's machine refuses by name
 //    instead of sending it.
+//    Later still, without a bump: a session that names `accepts: ["compact"]`
+//    in its hello takes a `compact` push from the daemon and answers it with
+//    compact-ack, for a pi session's self-compaction (agent_compact). A daemon
+//    that predates it never pushes one, so the daemon refuses that session's
+//    compaction by name. A parent's daemon asks the daemon on a child's machine
+//    to compact it there (relay-compact), and a child on another machine asks
+//    to be compacted through a relay report that names `compact`, which goes
+//    only to a parent's daemon whose relay-subscribe lists
+//    `relay-report.compact`.
 //    Later still, without a bump: a parent's daemon asks the daemon on a
 //    child's far machine to retire a worktree there (relay-retire, issue
 //    #242), and that daemon keeps its answer in the relay outbox as a relay
@@ -877,6 +886,32 @@ export interface RelayRestartRequest {
 }
 
 /**
+ * A parent's daemon asks the daemon on a child's machine to compact the child
+ * there (agent_compact), once the parent's daemon has seen its turn end. The
+ * daemon there types `/compact` into a Claude Code child's pane, or asks a pi
+ * child's extension, and proves the compaction by the new boundary in the
+ * transcript, which is its answer.
+ */
+export interface RelayCompactRequest {
+  type: 'relay-compact';
+  id: string;
+  parentId: string;
+  childId: string;
+  name: string;
+  kind: string;
+  paneId: string;
+  cwd?: string;
+  session?: { kind: string; value: string };
+  instructions?: string;
+}
+
+/** A far child's self-compaction request inside a relay report: what it asked the compaction to keep, and its nudge. */
+export interface SelfCompactAsk {
+  instructions?: string;
+  nudge?: string | false;
+}
+
+/**
  * A parent's daemon asks a machine that holds a knowledge entry to resume that
  * entry as a consultation there (issue #501), one reply with the pane. That
  * machine reads its own entry, sets its `consulting` marker, copies the session
@@ -1006,6 +1041,33 @@ export interface MessageAckRequest {
   via?: string;
   /** For refused: why. */
   reason?: string;
+}
+
+/**
+ * The daemon asks a pi session's adapter to compact the session with pi's
+ * `ctx.compact()` (agent_compact). Sent only to a session whose hello accepts
+ * `compact`. Added without a protocol bump: an adapter that predates it never
+ * names `compact`, so the daemon refuses that session's compaction by name.
+ */
+export interface CompactPush {
+  type: 'compact';
+  /** The request id the adapter answers in a compact-ack. */
+  id: string;
+  /** The text pi's compaction keeps, as `/compact <instructions>` takes it. */
+  instructions?: string;
+}
+
+/**
+ * An adapter's answer to a `compact` push: `compacted` when pi finished the
+ * compaction, `failed` with the reason when it could not. Needs no hello.
+ */
+export interface CompactAckRequest {
+  type: 'compact-ack';
+  id: string;
+  outcome: 'compacted' | 'failed';
+  reason?: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
 }
 
 /**
@@ -1424,7 +1486,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgePutRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgePutRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | CompactAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayCompactRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1456,10 +1518,12 @@ export const REQUEST_TYPES = [
   'sessions',
   'ancestry',
   'message-ack',
+  'compact-ack',
   'relay-message',
   'relay-message-again',
   'relay-restart',
   'relay-restart-again',
+  'relay-compact',
   'relay-knowledge-resume',
   'relay-retire',
   'resume',
@@ -1773,7 +1837,7 @@ export interface SecretRevokePush {
   reason: string;
 }
 
-export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush | PluginReadyReply | MessageResultReply | ResumeResultReply;
+export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | CompactPush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush | PluginReadyReply | MessageResultReply | ResumeResultReply;
 
 /** A report as it crosses from a child's machine to its parent's. The receipt makes it unique. */
 export interface RelayReport {
@@ -1819,6 +1883,13 @@ export interface RelayReport {
    * that predates the field.
    */
   restart?: SelfRestartAsk;
+  /**
+   * Set on an entry that asks the parent's daemon to compact the child, which
+   * the machine that runs the child does once its turn ends. Its status and
+   * text read as a request for input, for a parent's daemon that predates the
+   * field.
+   */
+  compact?: SelfCompactAsk;
   /**
    * Set on an entry that carries no report but the answer of a relay-retire,
    * kept until the parent's daemon takes it (issue #242).
@@ -1904,6 +1975,7 @@ export function parseRelayReport(value: unknown): RelayReport | undefined {
     ...(isRecord(value['retire']) ? { retire: value['retire'] as RelayReport['retire'] } : {}),
     ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
     ...(selfRestartOf(value['restart']) ? { restart: selfRestartOf(value['restart']) as SelfRestartAsk } : {}),
+    ...(selfCompactOf(value['compact']) ? { compact: selfCompactOf(value['compact']) } : {}),
     ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
     ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
     ...(isRecord(value['verdict']) ? { verdict: value['verdict'] as unknown as RelayReport['verdict'] } : {}),
@@ -1937,6 +2009,14 @@ function selfRestartOf(value: unknown): SelfRestartAsk | undefined {
     ...(argv?.length ? { argv } : {}),
     ...(nudge !== undefined ? { nudge } : {}),
   };
+}
+
+/** A far child's compaction request inside a relay report, with only the fields the tool takes. */
+function selfCompactOf(value: unknown): SelfCompactAsk | undefined {
+  if (!isRecord(value)) return undefined;
+  const instructions = text(value['instructions']);
+  const nudge = typeof value['nudge'] === 'string' && value['nudge'].trim() ? value['nudge'] : value['nudge'] === false ? false : undefined;
+  return { ...(instructions ? { instructions } : {}), ...(nudge !== undefined ? { nudge } : {}) };
 }
 
 /** A far child's depth request inside a forwarded report, when it carries every field (issue #610). */
@@ -2653,6 +2733,30 @@ export function parseRequest(line: string): DaemonRequest {
       const via = text(value['via']);
       const reason = text(value['reason']);
       return { type: 'message-ack', id, outcome, ...(via ? { via } : {}), ...(reason ? { reason } : {}) };
+    }
+    case 'compact-ack': {
+      const id = text(value['id']);
+      const outcome = value['outcome'];
+      if (!id || (outcome !== 'compacted' && outcome !== 'failed')) throw new ProtocolError('invalid_compact_ack', 'a compact acknowledgement needs an id and an outcome of compacted or failed');
+      const reason = text(value['reason']);
+      const tokensBefore = typeof value['tokensBefore'] === 'number' ? value['tokensBefore'] : undefined;
+      const tokensAfter = typeof value['tokensAfter'] === 'number' ? value['tokensAfter'] : undefined;
+      return { type: 'compact-ack', id, outcome, ...(reason ? { reason } : {}), ...(tokensBefore === undefined ? {} : { tokensBefore }), ...(tokensAfter === undefined ? {} : { tokensAfter }) };
+    }
+    case 'relay-compact': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const name = text(value['name']);
+      const kind = text(value['kind']);
+      const paneId = text(value['paneId']);
+      if (!id || !parentId || !childId || !name || !kind || !paneId) throw new ProtocolError('invalid_relay_compact', 'a relay compact needs an id, a parent id, a child id, a name, a kind and a pane id');
+      const optional = (key: string): string | undefined => text(value[key]);
+      const cwd = optional('cwd');
+      const instructions = optional('instructions');
+      const rawSession = value['session'];
+      const session = isRecord(rawSession) && text(rawSession['value']) ? { kind: rawSession['kind'] === 'path' ? ('path' as const) : ('id' as const), value: text(rawSession['value']) as string } : undefined;
+      return { type: 'relay-compact', id, parentId, childId, name, kind, paneId, ...(cwd ? { cwd } : {}), ...(instructions ? { instructions } : {}), ...(session ? { session } : {}) };
     }
     case 'watch': {
       const paneId = text(value['paneId']);

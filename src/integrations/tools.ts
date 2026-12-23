@@ -39,6 +39,7 @@ import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
 import { RESTART_DEFER_MS, RESTART_TOOL, checkNudge, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
+import { COMPACT_TOOL, checkCompactNudge, checkInstructions, compactNamed, runAgentCompact, type CompactHooks } from '../core/compact.ts';
 import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -139,6 +140,8 @@ export interface ToolContext {
   relayState?: (host: string) => RelayHostState | undefined;
   /** How a restart is deferred, waited on and stopped. The daemon supplies it; a test passes its own. */
   restart?: RestartHooks;
+  /** How a compaction is deferred, waited on, proved and stopped, with the pi adapter door and the relay. The daemon supplies it. */
+  compact?: CompactHooks;
   /** Each machine's side of a move: this one in process, another over SSH. Tests pass their own. */
   endpointFor?: EndpointFor;
   /** The hosts a child can run on, for a move that names no machine. */
@@ -642,6 +645,18 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const inbox = ctx.restart?.inbox ?? ctx.inbox;
     const hooks: RestartHooks = { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}), ...(inbox ? { inbox } : {}), herdrFor: ctx.restart?.herdrFor ?? ((host, session) => clientFor(ctx, host, session)) };
     return runAgentRestart(ctx.client, ctx.parentId, caller, hooks, named.target, typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change, named.childOnly, nudge);
+  }
+
+  if (name === COMPACT_TOOL) {
+    // Routed by the caller's identity and the records this daemon holds.
+    const nudge = checkCompactNudge(args['nudge'], args['nudge_text']);
+    const instructions = checkInstructions(args['instructions']);
+    const named = compactNamed(args);
+    const remote = ctx.remote;
+    const relayCompact = remote?.compact ? (host: string, ask: Parameters<NonNullable<typeof remote.compact>>[1]) => (remote.compact as NonNullable<typeof remote.compact>)(host, ask) : undefined;
+    const inbox = ctx.compact?.inbox ?? ctx.restart?.inbox ?? ctx.inbox;
+    const hooks: CompactHooks = { ...(ctx.restart ?? {}), ...(ctx.compact ?? {}), ...(relayCompact ? { relayCompact } : {}), ...(inbox ? { inbox } : {}), herdrFor: ctx.compact?.herdrFor ?? ctx.restart?.herdrFor ?? ((host, session) => clientFor(ctx, host, session)) };
+    return runAgentCompact(ctx.client, ctx.parentId, caller, hooks, { ...(named.target ? { target: named.target } : {}), ...(instructions ? { instructions } : {}), nudge });
   }
 
   // Without child the call moves the caller, so an argument that fails to name a child never means that (issue #816).

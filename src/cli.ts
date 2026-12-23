@@ -7,7 +7,7 @@
 import { binariesLines } from './core/machine-binaries.ts';
 import { ownPaneFields, placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
-import { num, parseArgs, restartToolInput, spawnToolInput, str, type Flags } from './cli/flags.ts';
+import { num, parseArgs, compactToolInput, restartToolInput, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
@@ -34,6 +34,7 @@ import { requestLines, requestsInFlight } from './core/requests.ts';
 import { launchArgsDoctorLines } from './core/launch-args.ts';
 import { retirementInFlight } from './core/retire.ts';
 import { teleportLines } from './core/teleport.ts';
+import { compactLines } from './core/compact.ts';
 import { modelMapFlag } from './core/model-map.ts';
 import { crossingLines } from './core/recover-crossing.ts';
 import { claimUnconfirmedLines, cleanupPendingLines, farRecordLines } from './core/remote.ts';
@@ -41,7 +42,7 @@ import { goneSessionLines, herdrView } from './core/pane-fate.ts';
 import { PROMPT_NOTICE, isReportStatus } from './core/report.ts';
 import { HOOK_COMMAND, dialogFromHook } from './core/claude-hooks.ts';
 import { farChildFiles, hostName } from './core/spawn.ts';
-import { freeWaitLines, listForwards, restartSelfWaitLines, retireWaitLines, teleportWaitLines } from './core/relay-records.ts';
+import { freeWaitLines, listForwards, restartSelfWaitLines, compactSelfWaitLines, retireWaitLines, teleportWaitLines } from './core/relay-records.ts';
 import { relayChildPath, relayOutboxDir } from './core/paths.ts';
 import { writeBrief, writeBriefIn } from './core/brief.ts';
 import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
@@ -532,6 +533,7 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   for (const line of cleanupPendingLines(listParents())) console.log(`  ${line}`);
   // A recent teleport, and a teleported child that has not read its notice (issue #226).
   for (const line of teleportLines(listParents())) console.log(`  ${line}`);
+  for (const line of compactLines(listParents())) console.log(`  ${line}`);
   // A crossing under way shows as one, not as an exit, and a child a crossing left on neither machine fails (issue #226).
   const crossings = crossingLines(listParents());
   for (const line of crossings) console.log(`  ${line}`);
@@ -979,6 +981,7 @@ const HELP_REGISTRY: HelpLine[] = [
   { verb: 'teleport', text: '  teleport CHILD [--to MACHINE] [--cwd DIR] [--reason TEXT]  copy a child\'s session to another machine and resume it there, live or stopped, keeping its id' },
   { verb: 'free', text: '  free   CHILD [--reason TEXT]             make a child a peer: it stops reporting to you, and the two of you keep each other\'s address' },
   { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--add-arg A] [--remove-arg F] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>; --add-arg adds one harness argument such as `--add-arg=--permission-mode --add-arg=bypassPermissions`, and --remove-arg takes off a flag with its value; a widening a session asks for itself waits on the operator\'s card' },
+  { verb: 'compact', text: '  compact [TARGET] [--instructions TEXT] [--no-nudge] [--nudge-text TEXT]  compact the context of a child, or of this session when no child is named, once the current turn ends; Claude Code takes /compact typed into its idle pane with an empty input box, pi uses its own compaction, and the reply says how it ended only once the new boundary is in the transcript' },
 ];
 
 function printHelp(verb?: string): void {
@@ -1211,6 +1214,8 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
       console.log(await daemon.tool('agent_stop', { child, force: flags['force'] === true }));
     } else if (command === 'restart') {
       console.log(await daemon.tool('agent_restart', restartToolInput(positional, flags)));
+    } else if (command === 'compact') {
+      console.log(await daemon.tool('agent_compact', compactToolInput(positional, flags)));
     } else {
       // Every verb the help lists has a branch above, so a word that reaches here was added to the table alone.
       throw new Error(`${command} has no handler in this release; \`bellwether help\` lists the ones it has`);
@@ -1944,10 +1949,13 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
   // Each restart a child here asked for, which that daemon has not taken or has refused (issue #880).
   const restarts = restartSelfWaitLines();
   for (const line of restarts) console.log(`  ${line}`);
+  // Each compaction a child here asked for, which that daemon has not taken or has refused.
+  const compactions = compactSelfWaitLines();
+  for (const line of compactions) console.log(`  ${line}`);
   // Each relay record that holds a report this machine never handed over, with its age (issue #428).
   const withheld = relayForwardLines();
   for (const line of withheld) console.log(`  ${line}`);
-  return failures + [...retirements, ...teleports, ...freeings, ...restarts, ...withheld].filter((line) => line.startsWith('fail')).length;
+  return failures + [...retirements, ...teleports, ...freeings, ...restarts, ...compactions, ...withheld].filter((line) => line.startsWith('fail')).length;
 }
 
 /**

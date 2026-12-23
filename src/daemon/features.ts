@@ -60,6 +60,8 @@ const PR_RELAY_PANE_GATE = 831;
 const PR_DEPTH_FORWARD = 845;
 /** The pull request that lets a child on another machine restart itself (issue #880). */
 const PR_FAR_SELF_RESTART = 884;
+/** The pull request that adds agent_compact and bellwether compact. */
+const PR_AGENT_COMPACT = 0;
 /** The pull request that carries the bare model across a restart of a child on another machine (issue #883). */
 const PR_FAR_RESTART_BARE_MODEL = 887;
 const PR_CLAIM_NESTING = 894;
@@ -817,6 +819,27 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.45', {
     'hello.harnessPid': "A session's hello specifies its harness's process, so a daemon keeps a child's claim on its id when the session changed in place, as after a /clear, and refuses it from a run nested under the child's harness.",
   }, [PR_CLAIM_NESTING]),
+  // A session compacts itself, or its parent compacts a child (agent_compact). A daemon that predates the tool
+  // answers unknown_tool, so the client refuses the call by name with the release that brings it.
+  ...brought('tool', 6, '0.1.47', {
+    agent_compact: 'A parent compacts a child, or a session compacts itself, once its turn ends, and hears how it ended only once the new boundary is in the transcript.',
+  }, [PR_AGENT_COMPACT]),
+  ...brought('argument', 6, '0.1.47', {
+    'agent_compact.instructions': 'A compaction keeps the text the caller names, as /compact <instructions> takes it or pi\'s compaction.',
+    'agent_compact.nudge=true': 'A compaction sends the session it compacted "Your session was compacted. Please continue." once the compaction ran.',
+    'agent_compact.nudge_text': 'A compaction sends the session it compacted the words the caller names in place of the default nudge.',
+  }, [PR_AGENT_COMPACT]),
+  // A pi session's adapter takes the daemon's compact push, and a far child asks to be compacted through its
+  // parent's daemon, which asks the machine that runs it. A daemon that predates the request answers unknown_type,
+  // and a parent's daemon that predates the report would take it as a report and compact nothing, so the
+  // child's machine refuses it by name.
+  ...brought('request', 6, '0.1.47', {
+    'compact-ack': "A pi session's adapter answers the daemon's compact push, once pi finished the compaction or could not run one.",
+    'relay-compact': "A parent's daemon asks the daemon on a child's machine to compact the child there, and that daemon proves it by the new boundary in the transcript.",
+  }, [PR_AGENT_COMPACT]),
+  ...brought('argument', 6, '0.1.47', {
+    'relay-report.compact': 'A child on another machine calls agent_compact for itself, and the request waits in that machine\'s relay outbox for the parent\'s daemon, which has the machine running it compact the child once its turn ends.',
+  }, [PR_AGENT_COMPACT]),
 ];
 
 /**

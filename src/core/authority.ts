@@ -67,10 +67,10 @@ export type Holding = 'started' | 'adopted' | 'claimed';
 export type Standing = Holding | 'stale' | 'unconfirmed' | 'contested' | 'replaced' | 'freed';
 
 /** The acts a parent asks for, the columns of the decision table. */
-export type Act = 'message' | 'restart' | 'resume' | 'move' | 'teleport' | 'retire' | 'free' | 'give' | 'watch';
+export type Act = 'message' | 'restart' | 'compact' | 'resume' | 'move' | 'teleport' | 'retire' | 'free' | 'give' | 'watch';
 
 export const STANDINGS: readonly Standing[] = ['started', 'adopted', 'claimed', 'stale', 'unconfirmed', 'contested', 'replaced', 'freed'];
-export const ACTS: readonly Act[] = ['message', 'restart', 'resume', 'move', 'teleport', 'retire', 'free', 'give', 'watch'];
+export const ACTS: readonly Act[] = ['message', 'restart', 'compact', 'resume', 'move', 'teleport', 'retire', 'free', 'give', 'watch'];
 
 /** What an act needs beyond the record: where a carry goes. */
 export interface ActContext {
@@ -93,6 +93,7 @@ function who(child: Facts): string {
 const VERB: Record<Act, string> = {
   message: 'a message',
   restart: 'agent_restart',
+  compact: 'agent_compact',
   resume: 'a resume',
   move: 'agent_move',
   teleport: 'agent_teleport',
@@ -111,7 +112,7 @@ const notStarted = {
 /** Every act refused for one reason, which names the act. */
 function refuseAll(reason: (child: Facts, act: Act) => string): Record<Act, Rule> {
   const rule = (act: Act): Refusal => (child) => reason(child, act);
-  return { message: rule('message'), restart: rule('restart'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free'), give: rule('give'), watch: rule('watch') };
+  return { message: rule('message'), restart: rule('restart'), compact: rule('compact'), resume: rule('resume'), move: rule('move'), teleport: rule('teleport'), retire: rule('retire'), free: rule('free'), give: rule('give'), watch: rule('watch') };
 }
 
 // A restart of an adopted child quits its harness in its own pane and starts
@@ -128,6 +129,10 @@ function refuseAll(reason: (child: Facts, act: Act) => string): Record<Act, Rule
 const adoptedRow: Record<Act, Rule> = {
   message: 'permit',
   restart: 'permit',
+  // A compaction asks the child's own session to compact, through its adapter
+  // or by typing /compact into a pane that waits idle with an empty box, as
+  // agent_send's typed fallback does; it closes nothing and starts nothing.
+  compact: 'permit',
   resume: 'permit',
   move: notStarted.move,
   // A teleport of an adopted child crosses like one Bellwether started, and
@@ -142,11 +147,11 @@ const adoptedRow: Record<Act, Rule> = {
 
 /** The decision table. A cell that refuses gives its reason, so a refusal never reads as a bug. */
 export const DECISIONS = {
-  started: { message: 'permit', restart: 'permit', resume: 'permit', move: 'permit', teleport: 'permit', retire: 'permit', free: 'permit', give: 'permit', watch: 'permit' },
+  started: { message: 'permit', restart: 'permit', compact: 'permit', resume: 'permit', move: 'permit', teleport: 'permit', retire: 'permit', free: 'permit', give: 'permit', watch: 'permit' },
   adopted: adoptedRow,
   claimed: adoptedRow,
   // The child's machine lost its record, as after a reboot, and nobody else holds the pane there: the parent's own record still stands.
-  stale: { message: 'as-held', restart: 'as-held', resume: 'as-held', move: 'as-held', teleport: 'as-held', retire: 'as-held', free: 'as-held', give: 'as-held', watch: 'as-held' },
+  stale: { message: 'as-held', restart: 'as-held', compact: 'as-held', resume: 'as-held', move: 'as-held', teleport: 'as-held', retire: 'as-held', free: 'as-held', give: 'as-held', watch: 'as-held' },
   unconfirmed: refuseAll((child, act) => {
     const doubt = child.adoptInDoubt;
     const open = child.claimUnconfirmed;

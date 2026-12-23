@@ -32,6 +32,8 @@ const SAMPLES: Record<(typeof REQUEST_TYPES)[number], Record<string, unknown>> =
   sessions: { type: 'sessions', id: 's1' },
   ancestry: { type: 'ancestry', id: 'a1', agent: 'pi:s1' },
   'message-ack': { type: 'message-ack', id: 'm1', outcome: 'read' },
+  'compact-ack': { type: 'compact-ack', id: 'c1', outcome: 'compacted' },
+  'relay-compact': { type: 'relay-compact', id: 'c1', parentId: 'p1', childId: 'c1', name: 'worker', kind: 'claude', paneId: 'w1:p5' },
   'relay-message': { type: 'relay-message', id: 'm1', parentId: 'p1', childId: 'c1', message: { id: 'm1', from: 'parent', text: 'hello', at: AT } },
   'relay-message-again': { type: 'relay-message-again', id: 'm1', parentId: 'p1', childId: 'c1', message: { id: 'm1', from: 'parent', text: 'hello', at: AT } },
   'relay-restart': { type: 'relay-restart', id: 'r1', parentId: 'p1', childId: 'c1', child: { name: 'worker', kind: 'claude', harness: 'claude-code', session: { kind: 'id', value: 's1' }, depth: 1 } },

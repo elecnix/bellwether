@@ -14,6 +14,7 @@ import type { ChildRecord } from '../core/types.ts';
 import { askStartedHold, reclaimRemote, remoteOps } from '../core/remote.ts';
 import { followParentPane } from '../core/parent-pane.ts';
 import { armPendingRestarts, armRestartFromAfar, type RestartHooks } from '../core/restart.ts';
+import { armCompactFromAfar, armPendingCompacts, type CompactDoor, type CompactHooks } from '../core/compact.ts';
 import { recoverCrossings } from '../core/recover-crossing.ts';
 import { armPendingTeleports, armTeleportFor } from '../core/teleport.ts';
 import { moveEndpoints } from '../core/move-endpoint.ts';
@@ -59,6 +60,8 @@ export interface ParentService {
   restart?(childId: string): void;
   /** The hooks this service restarts with, which a request a far child relayed asks its card and its wait of (issue #884). */
   restartHooks?(): RestartHooks;
+  /** Start the wait for a compaction a child on another machine asked for, which the record now holds. */
+  compact?(childId: string): void;
   /** Drop what this service's watcher holds for a child that left the registry, such as one it freed. */
   forget?(childId: string): void;
   /**
@@ -150,6 +153,8 @@ export interface ServiceDeps {
   depthUpstream?: DepthUpstream;
   /** Wait for a restarted session's hello to push the notice that carries its nudge, and hear the session's answer. */
   noticeTold?: (noticeId: string, signal: AbortSignal) => Promise<InboxAnswer | undefined>;
+  /** The daemon's door into a pi session's adapter, for agent_compact. */
+  compactDoor?: CompactDoor;
   /** How long the daemon waits for a just-started session to connect, which a restart's nudge waits as well. */
   sessionWaitMs?: number;
   /** Wait for an adapter of a restarted session to say hello, which tells a restart the session's channel came back (issue #860). */
@@ -246,7 +251,15 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       restartJobs.set(key, running);
     },
   };
-  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.peerAnswer ? { peerAnswer: deps.peerAnswer } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionGateway ? { sessionGateway: deps.sessionGateway } : {}), ...(deps.childGateway ? { childGateway: deps.childGateway } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.depthUpstream ? { depthUpstream: deps.depthUpstream } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
+  const relayCompact = remote.compact;
+  const compact: CompactHooks = {
+    ...restart,
+    ...(deps.compactDoor ? { door: deps.compactDoor } : {}),
+    ...(relayCompact ? { relayCompact: (host, ask) => relayCompact(host, ask) } : {}),
+    ownClient: ownPane,
+    ...(deps.notifySelf ? { notifySelf: deps.notifySelf } : {}),
+  };
+  const context: ToolContext = { client, clientFor, knownHosts: () => knownHosts(), parentId: record.id, watcher, ...(deps.activity ? { activity: deps.activity } : {}), remote, relayState, restart, compact, log: deps.log, inbox: deps.inbox, ...(deps.freed ? { freed: deps.freed } : {}), ...(deps.ownRecords ? { ownRecords: deps.ownRecords } : {}), ...(deps.adopted ? { adopted: deps.adopted } : {}), ...(deps.childrenLeft ? { childrenLeft: deps.childrenLeft } : {}), ...(deps.secretTransport ? { secretTransport: deps.secretTransport } : {}), ...(deps.peerAnswer ? { peerAnswer: deps.peerAnswer } : {}), ...(deps.sessionReach ? { sessionReach: deps.sessionReach } : {}), ...(deps.sessionGateway ? { sessionGateway: deps.sessionGateway } : {}), ...(deps.childGateway ? { childGateway: deps.childGateway } : {}), ...(deps.sessionMessages ? { sessionMessages: deps.sessionMessages } : {}), ...(deps.holderCheck ? { holderCheck: deps.holderCheck } : {}), ...(deps.watches ? { watches: deps.watches } : {}), ...(deps.schedules ? { schedules: deps.schedules } : {}), ...(deps.workflows ? { workflows: deps.workflows } : {}), ...(deps.depthUpstream ? { depthUpstream: deps.depthUpstream } : {}), ...(deps.links ? { relayWatch: (host: string, parentId: string, childId: string, args: Record<string, unknown>) => (deps.links as NonNullable<typeof deps.links>).watchAdd(host, parentId, childId, args), relayGive: (host: string, ask: RelayGiveAsk) => (deps.links as NonNullable<typeof deps.links>).give(host, ask), syncLinks: () => deps.links?.sync() } : {}) };
   const paneWatches = new Set<{ close: () => void }>();
   watcher.start();
   // Each time the relay to a machine comes up, confirm the claims this parent holds there by
@@ -269,6 +282,8 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   void settleForwardedDepth(context, { resend: true }).catch((error: Error) => deps.log?.(`depth: settling forwarded requests failed: ${error.message}`));
   // Finish a restart a daemon stopped part of the way through.
   armPendingRestarts(client, record, restart);
+  // And a compaction: one waiting on a turn is armed again, and one the act took gives up as lost.
+  armPendingCompacts(client, record, compact);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).
   const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
   // Every teleport this parent asked for on a child that works waits here, wherever the child runs (issue #398).
@@ -342,6 +357,9 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       armRestartFromAfar(record.id, childId, restart);
     },
     restartHooks: () => restart,
+    compact: (childId) => {
+      armCompactFromAfar(record.id, childId, compact);
+    },
     depthAnswered: () => settleForwardedDepth(context),
     followPane,
     forget: (childId) => {

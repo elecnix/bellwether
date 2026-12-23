@@ -8,7 +8,7 @@
 import { agentKinds } from '../core/harnesses/kinds.ts';
 import { FEATURES, featureNamed, serves, type DaemonOffer, type Feature } from '../daemon/features.ts';
 import {
-  AGENT_PATCH_TOOL, FREE_TOOL, GIVE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
+  AGENT_PATCH_TOOL, COMPACT_TOOL, FREE_TOOL, GIVE_TOOL, PEER_SEND_TOOL, PEER_TOOL, REQUEST_DEPTH_TOOL, RESTART_TOOL, RETIRE_TOOL, RETURN_TOOL, SEARCH_AGENT_TOOL,
   SECRET_GRANT_TOOL, SECRET_RECIPIENT_TOOL, SECRET_REQUEST_TOOL, SECRET_REVOKE_TOOL, WATCH_ADD_TOOL, WATCH_LIST_TOOL, WATCH_READ_TOOL, WATCH_REMOVE_TOOL, WORKFLOW_LIST_TOOL, WORKFLOW_START_TOOL, WORKFLOW_STOP_TOOL,
   CRON_ADD_TOOL, CRON_LIST_TOOL, CRON_REMOVE_TOOL, CRON_SPAWN_ARGS,
 } from '../core/tool-names.ts';
@@ -254,6 +254,20 @@ export const parentTools: ToolDefinition[] = [
         remove_args: { type: 'array', items: { type: 'string' }, description: 'Flags this restart takes off the target\'s launch line, each as a flag alone such as "--permission-mode" and never its value: every occurrence goes, with its value in the --flag value and --flag=value forms alike. The record keeps the removal, so every later restart and resume leaves it off. A flag the line does not carry is refused. Narrowing the permissions this way needs no approval, and adding a narrower mode such as "--permission-mode plan" is allowed on a self-restart too.' },
         nudge: { type: 'boolean', description: 'Whether the session reads a nudge once the restart brings it back. Defaults to true, which sends "You were restarted. Please continue." Pass false to leave it at its prompt until something messages it. A self-restart keeps the choice on its request.' },
         nudge_text: { type: 'string', description: 'The words of the nudge, in place of "You were restarted. Please continue.", such as the next step the session should take. Refused with nudge false.' },
+      },
+    },
+  },
+  {
+    name: COMPACT_TOOL,
+    description: 'Compact an agent\'s context: a child of this session by name, id or pane, or yourself when you omit the target. It asks the session to compact itself, with /compact and the instructions when given, so the harness summarizes the conversation into a smaller context. It reports success only when a new compaction boundary shows up in the transcript. Claude Code has no compaction API, so the daemon types /compact into the session\'s own pane through herdr, and only when herdr reports the pane idle or done, no dialog is on screen and the input box reads EMPTY; a draft refuses with a sentence. A pi session compacts through its Bellwether extension\'s ctx.compact(), never typed. The call answers first, so finish your reply: the daemon acts once the caller\'s turn ends, within the five minutes a self-restart waits, and holds the events bound for a session that compacts itself until the compaction ends. A parent naming a child hears as an event how the compaction ended, and why when it did not run; a session whose own compaction failed hears why in its next message. nudge defaults to true, which sends "Your session was compacted. Please continue." in the session once the compaction ran; nudge false sends none, and nudge_text gives other words. A child on another machine compacts itself through its parent\'s daemon, the way a self-restart does, and a parent compacts such a child through that machine\'s daemon.',
+    schema: {
+      type: 'object',
+      properties: {
+        child: { type: 'string', description: 'A child of this session by name, id or pane, and nothing else: one that matches no child refuses the call. Use it or target.' },
+        target: { type: 'string', description: 'The child to compact: a name, id or pane of one of this session\'s children. Omit it to compact this session.' },
+        instructions: { type: 'string', description: 'The text the compaction keeps, as /compact <instructions> takes it on one line (at most 4000 characters), or pi\'s compaction instructions. Omit it for a plain /compact.' },
+        nudge: { type: 'boolean', description: 'Whether the session reads a nudge once it is compacted. Defaults to true, which sends "Your session was compacted. Please continue." Pass false to send none.' },
+        nudge_text: { type: 'string', description: 'The words of the nudge, in place of "Your session was compacted. Please continue.", such as the next step the session should take. Refused with nudge false.' },
       },
     },
   },

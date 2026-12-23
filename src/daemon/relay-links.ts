@@ -14,7 +14,9 @@
 // transcript go over the same connection.
 import { parseHandles, type HandleAsk } from '../core/handle-ask.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
-import { RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import { RELAY_DEPTH_FORWARD, RELAY_SELF_COMPACT, RELAY_SELF_RESTART, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
+import type { RelayCompactAnswer, RelayCompactAsk } from '../core/compact.ts';
+import { COMPACT_ACT_BOUND_MS } from '../core/requests.ts';
 import { toolPath } from '../core/tool-path.ts';
 import { contestedRefusal, farRecordHeld as heldAgain, farRecordLost, reclaimsFarRecord } from '../core/authority.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -106,7 +108,7 @@ export type RelayOutcome = {
 
 interface PendingRead {
   /** The request type, so a far daemon that does not know it can be answered for the requests it refused. */
-  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-answer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth' | 'relay-departure' | 'relay-gateways' | 'relay-search-handles';
+  type: 'relay-read' | 'relay-adopt' | 'relay-confirm' | 'relay-message' | 'relay-message-again' | 'relay-restart' | 'relay-restart-again' | 'relay-compact' | 'relay-knowledge-resume' | 'relay-retire' | 'relay-free' | 'relay-peer' | 'relay-thresholds' | 'relay-answer' | 'relay-give' | 'relay-forward' | 'relay-secret-open' | 'relay-secret' | 'relay-secret-revoke' | 'relay-watch' | 'relay-depth' | 'relay-departure' | 'relay-gateways' | 'relay-search-handles';
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
@@ -637,6 +639,24 @@ export class RelayLinks {
   }
 
   /**
+   * Ask the daemon on a child's machine to compact that child there, once its
+   * turn has ended: for a Claude Code child it types /compact into the pane
+   * behind the pane gate, and for a pi child it asks the session's extension.
+   * The answer says whether the new boundary appeared in the transcript. A
+   * daemon there that predates the request is refused by name.
+   */
+  async compact(host: string, ask: RelayCompactAsk): Promise<RelayCompactAnswer> {
+    if (host === LOCAL_HOST) throw new Error('a child on this machine is compacted here');
+    // The act there types or asks the extension, and waits for the proof in the transcript.
+    const timeoutMs = COMPACT_ACT_BOUND_MS + this.readTimeoutMs;
+    const text = await this.ask(host, 'relay-compact', (id) => ({ type: 'relay-compact', id, parentId: ask.parentId, childId: ask.childId, name: ask.name, kind: ask.kind, paneId: ask.paneId, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.session ? { session: ask.session } : {}), ...(ask.instructions ? { instructions: ask.instructions } : {}) }), timeoutMs);
+    const answer = JSON.parse(text) as Partial<RelayCompactAnswer>;
+    if (answer.compacted === true && typeof answer.at === 'string' && answer.at) return { compacted: true, at: answer.at };
+    if (answer.compacted === false && typeof answer.reason === 'string' && answer.reason) return { compacted: false, reason: answer.reason };
+    throw new Error(`machine ${host} answered the compaction without a boundary or a reason`);
+  }
+
+  /**
    * Ask the daemon on a child's machine what became of a restart whose answer
    * this daemon lost and that machine never kept (issue #366). The answer is
    * the same shape the restart's own answer takes, and carries `unknown` when
@@ -861,7 +881,7 @@ export class RelayLinks {
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => {
           link.reads.delete(id);
-          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-answer' ? 'an answer to a dialog' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : type === 'relay-departure' ? 'a departure check' : type === 'relay-gateways' ? 'a question about gateways' : type === 'relay-search-handles' ? 'a question about signing handles' : 'a message'} within ${timeoutMs} ms`));
+          reject(new RelayAnswerLost(`machine ${host} did not answer ${type === 'relay-read' ? 'a read' : type === 'relay-adopt' ? 'an adoption' : type === 'relay-confirm' ? 'a confirmation' : type === 'relay-restart' ? 'a restart' : type === 'relay-restart-again' ? 'a question about a restart' : type === 'relay-compact' ? 'a compaction' :type === 'relay-knowledge-resume' ? 'a consultation' : type === 'relay-retire' ? 'a retirement' : type === 'relay-free' ? 'a freeing' : type === 'relay-peer' ? 'a peer link' : type === 'relay-thresholds' ? 'a change of thresholds' : type === 'relay-answer' ? 'an answer to a dialog' : type === 'relay-give' ? 'a give' : type === 'relay-forward' ? 'a forwarded report' : type === 'relay-secret-open' ? 'a key request' : type === 'relay-secret' ? 'a sealed grant' : type === 'relay-secret-revoke' ? 'a revocation' : type === 'relay-watch' ? 'a watch' : type === 'relay-depth' ? 'a depth grant' : type === 'relay-departure' ? 'a departure check' : type === 'relay-gateways' ? 'a question about gateways' : type === 'relay-search-handles' ? 'a question about signing handles' : 'a message'} within ${timeoutMs} ms`));
         }, timeoutMs);
         timer.unref?.();
         link.reads.set(id, { type, resolve, reject, timer });
@@ -1179,7 +1199,7 @@ export class RelayLinks {
       const record = readParent(parentId);
       return record !== undefined && record.releasedAt === undefined;
     });
-    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS, RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART] }));
+    this.write(link, formatRequest({ type: 'relay-subscribe', protocol: link.offer, parentIds: link.parentIds, owner, ...(link.childrenByParent.length ? { children: link.childrenByParent } : {}), ...(drain ? {} : { drain: false }), takes: [RELAY_VERDICT, RELAY_VERDICT_ENDS, RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART, RELAY_SELF_COMPACT] }));
     // The lists this connection now holds are the ones this request names, and only those.
     link.sent = { parentIds: [...link.parentIds], childrenByParent: link.childrenByParent.map((list) => ({ parentId: list.parentId, childIds: [...list.childIds] })) };
     if (drain) link.drainedFor = [...link.parentIds];

@@ -162,6 +162,25 @@ After the start, the restart waits for the session's Bellwether adapter to say h
 
 `bellwether doctor` prints a `fail  channel:` line for each session left that way, with the time Claude Code tries the server again. `bellwether restart` then restores its channel and its kept events.
 
+## Compacting a session
+
+`agent_compact` asks a session to compact its context, as `/compact` does, so that a long conversation goes on in a much smaller one. Omit the target to compact yourself. A parent names one of its children with `child`, and `bellwether compact [TARGET]` does the same from a shell. To say what to keep, pass `instructions` on one line.
+
+The call answers at once, and the daemon acts when the session's turn ends. It waits as long as a self-restart does, five minutes. Bellwether holds the events for a session that compacts itself until the compaction ends.
+
+Claude Code has no compaction API, so the daemon types `/compact` into the session's own pane. It types only when all of these hold:
+
+- the pane still holds that session
+- herdr reports the pane idle or done
+- no dialog is on the screen
+- the input box is empty
+
+A draft in the box refuses the request, and the draft stays as it was. A pi session compacts through its Bellwether extension, so the daemon doesn't type into its pane.
+
+Bellwether reports a compaction only when a new compaction entry appears in the session's transcript. It waits up to five minutes for one. A parent hears how the compaction of a child ended as an event. A session whose own compaction failed reads why in its next message. After a compaction, the session reads `Your session was compacted. Please continue.` unless the call passes `nudge: false` or other words in `nudge_text`.
+
+A child on another machine compacts too, through the daemon on that machine. When such a child calls `agent_compact` for itself, the request goes to its parent's daemon, which holds the child's record. `bellwether doctor` shows the request until that daemon takes it.
+
 ## A session that herdr moved
 
 herdr reports a session's pane by session id, and the record keeps what herdr reports. That is not the pane an adapter names when it says hello: the adapter reads its pane from the environment herdr set when the harness started, so a session herdr moved goes on naming the pane it left.

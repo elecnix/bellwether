@@ -35,12 +35,15 @@ function childOn(standing: Standing): ChildRecord {
  * read with the standing named.
  */
 const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
-  started: { message: 'yes', restart: 'yes', resume: 'yes', move: 'yes', teleport: 'yes', retire: 'yes', free: 'yes', give: 'yes', watch: 'yes' },
+  started: { message: 'yes', restart: 'yes', compact: 'yes', resume: 'yes', move: 'yes', teleport: 'yes', retire: 'yes', free: 'yes', give: 'yes', watch: 'yes' },
   adopted: {
     message: 'yes',
     // A restart quits the harness in the pane it has and never closes it
     // (issue #419), so an adopted child may be restarted like one Bellwether started.
     restart: 'yes',
+    // A compaction types /compact into an idle pane behind the pane gate, or
+    // asks the session's own extension, and closes and starts nothing.
+    compact: 'yes',
     resume: 'yes',
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2: a move closes the pane it leaves, and Bellwether closes only panes it started\./,
     // A teleport verifies the copy at the destination before it closes the pane, and then closes
@@ -57,6 +60,7 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
   claimed: {
     message: 'yes',
     restart: 'yes',
+    compact: 'yes',
     resume: 'yes',
     move: /was adopted, not started by Bellwether, so agent_move will not close pane w1:p2/,
     // A teleport verifies the copy at the destination before it closes the pane, and then closes
@@ -67,7 +71,7 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
     give: 'yes',
     watch: /was adopted, so its session started under someone else's settings/,
   },
-  stale: { message: 'yes', restart: 'yes', resume: 'yes', move: 'yes', teleport: 'yes', retire: 'yes', free: 'yes', give: 'yes', watch: 'yes' },
+  stale: { message: 'yes', restart: 'yes', compact: 'yes', resume: 'yes', move: 'yes', teleport: 'yes', retire: 'yes', free: 'yes', give: 'yes', watch: 'yes' },
   unconfirmed: Object.fromEntries(ACTS.map((act) => [act, new RegExp(`is unconfirmed: the relay lost machine child-box's answer to its adoption at ${AT} \\(machine child-box did not answer within 1 ms\\), so this parent does not know whether it holds pane w1:p2 or another parent does\\. The watcher asks that machine again, and ${verb(act)} waits for its answer\\.`)])) as Record<Act, RegExp>,
   contested: Object.fromEntries(ACTS.map((act) => [act, new RegExp(`^Two sources of authority disagree about worker \\(child c-0279\\): this parent's registry holds it in pane w1:p2 on machine child-box, and that machine's claims answer otherwise since ${AT}: pane w1:p2 is already a child of pi-other\\. Bellwether does not pick one, so it refuses ${verb(act)} for worker\\.`)])) as Record<Act, RegExp>,
   replaced: Object.fromEntries(ACTS.map((act) => [act, new RegExp(`was replaced: machine child-box holds its session as child c-new, so ${verb(act)} goes to c-new, not to this record\\.`)])) as Record<Act, RegExp>,
@@ -75,7 +79,7 @@ const EXPECTED: Record<Standing, Record<Act, 'yes' | RegExp>> = {
 };
 
 function verb(act: Act): string {
-  return { message: 'a message', restart: 'agent_restart', resume: 'a resume', move: 'agent_move', teleport: 'agent_teleport', retire: 'retirement', free: 'agent_free', give: 'agent_give', watch: 'a watch' }[act];
+  return { message: 'a message', restart: 'agent_restart', compact: 'agent_compact', resume: 'a resume', move: 'agent_move', teleport: 'agent_teleport', retire: 'retirement', free: 'agent_free', give: 'agent_give', watch: 'a watch' }[act];
 }
 
 test('each record sits on the row it describes', () => {

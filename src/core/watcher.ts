@@ -10,7 +10,7 @@ import { farChildrenSession } from './herdr-link.ts';
 import { sessionOf } from './holder.ts';
 import { childExited } from './delivery.ts';
 import { closingNow, restartFailureText } from './restart.ts';
-import { teleportTold } from './requests.ts';
+import { compactTold, teleportTold } from './requests.ts';
 import fs from 'node:fs';
 import type { HerdrClient, HerdrEvent, Subscription } from './herdr-client.ts';
 import { DEFAULT_LIMITS, advance, isReady, limitsFor, markReported, seedFor, seqHere, type ActivityCall, type ClassifierState, type SettleLimits } from './classifier.ts';
@@ -1518,6 +1518,14 @@ export class Watcher {
           const tell = child.teleportTell;
           updateChild(this.parentId, child.id, (entry) => {
             teleportTold(entry);
+          });
+          this.offer(child, 'report', `${childLabel(child)} ${tell.text}`);
+        }
+        // The parent hears how the compaction it asked for ended, once.
+        if (child.compactTell) {
+          const tell = child.compactTell;
+          updateChild(this.parentId, child.id, (entry) => {
+            compactTold(entry);
           });
           this.offer(child, 'report', `${childLabel(child)} ${tell.text}`);
         }

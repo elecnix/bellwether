@@ -28,7 +28,7 @@ A table below lists what the code stores today.
 | Registry | One record per parent session, with its children inside | `registry.ts`, and the family owners `incarnation.ts`, `delivery.ts`, `authority.ts`, `requests.ts`, `retire.ts`, `placement.ts`, `turn.ts` |
 | Events | herdr states turned into `idle`, `blocked`, `stuck`, `inactive` and `exited`, with each turn's activity read from the harness's own events and transcript, on the child's own machine for a far child | `watcher.ts`, `relay-judge.ts`, `classifier.ts`, `turn-clock.ts`, `transcript-cursor.ts`, `outbox.ts` |
 | Reports | A child's `parent_report`, appended to its parent's spool | `report.ts` |
-| Life cycle | Spawn, resume, restart, stop, retirement, disposition of children | `spawn.ts`, `resume.ts`, `restart.ts`, `retire.ts`, `disposition.ts` |
+| Life cycle | Spawn, resume, restart, compaction, stop, retirement, disposition of children | `spawn.ts`, `resume.ts`, `restart.ts`, `compact.ts`, `retire.ts`, `disposition.ts` |
 | Relations | Adoption, freeing, giving, peer links, depth | `adopt.ts`, `free.ts`, `give.ts`, `peer-link.ts`, `peers.ts`, `pane-claims.ts`, `depth.ts` |
 | Other machines | The relay, relay records, move and teleport | `relay-links.ts`, `relay.ts`, `relay-records.ts`, `carry.ts`, `move.ts`, `teleport.ts`, `parent-crossing.ts` |
 | Launch | Harness entries, routes, channels, read sets, startup dialogs | `harnesses/`, `routes.ts`, `channels.ts`, `reads.ts`, `startup-dialogs.ts` |

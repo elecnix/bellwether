@@ -482,7 +482,6 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.47', {
     'agent_restart.add_args': "A restart adds arguments to a session's launch line, and its record keeps them for every later restart and resume.",
     'agent_restart.remove_args': "A restart takes flags off a session's launch line, and its record keeps them off every later restart and resume.",
-    'agent_restart.args_card': 'A restart that widens what a session may do without asking waits on the operator\'s your-attention card, which the record keeps as the grant.',
     'relay-restart.args': 'A restart of a child on another machine carries the launch arguments the parent decided, and Bellwether refuses it by name when that machine predates the field.',
   }, [PR_RESTART_ARGS]),
   // A job's notice to its owner is an outbox event that names the job, which a

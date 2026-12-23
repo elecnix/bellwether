@@ -34,7 +34,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ChildList.tla` | The child list of a child that crosses machines (issue #817): the start at the destination, the source's release, the destination's take, a failed step that gives the list back, and a daemon that stops at any step |
 | `MovedParent.tla` | A parent's far child after the parent moved to another machine (issue #819): the release, a daemon that keeps collecting for the id it no longer serves, the owner statement in its subscribe and in each answer, a serving daemon connected for a child-list update only, a refusal and a take in either order, and a tombstone that answers nothing |
 | `FarSelfRestart.tla` | A child on another machine restarts itself through its parent's daemon (issue #880): the relay outbox entry and its lost acknowledgement, the request recorded with its receipt, a second delivery of the same receipt, the wait on the far pane, the parent's daemon stopping mid-wait or mid-act, and the one restart |
-| `LaunchArgs.tla` | Launch arguments a restart adds, removes or replays (issue #884): the plan the record keeps, the widening flag, the operator's card a self-restart waits on, a parent's own line that limits what it may give, and the launches that follow |
+| `LaunchArgs.tla` | Launch arguments a restart adds, removes or replays (issue #884): the plan the record keeps, a request from any caller that waits only on the turn, and the launches that follow |
 | `RestartHello.tla` | When a restart counts as done: the act, the new session's hello during or after it, a wait that gives up, the arming a connecting session runs, and a daemon that stops mid-act |
 | `Compact.tla` | A session asked to compact (`agent_compact`): the wait for the turn, the take, the pane gate and the typing, a person's draft, the boundary in the transcript, a daemon that stops mid-wait or mid-act, and a far request the relay delivers twice |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
@@ -1036,20 +1036,17 @@ Issue [#883](https://github.com/elecnix/bellwether/issues/883) sends the bare ha
 
 ### Launch arguments on a restart
 
-Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart add arguments to a session's launch line and remove flags from it, and keeps the plan on the record so every later restart and resume launches the same line. `LaunchArgs.tla` models the plan, one widening flag, the operator's your-attention card that a self-restart waits on, and a parent whose own line limits what it may give its child. The daemon accepts an approval only for the exact card it posted, so the model also has the card's version and content, a revision before the answer, the stored answer and the read-back that an answer event wakes. `SkipCard` turns off the card for a self widening request, `ForgetPlan` makes a restart launch without what the plan added, `ParentUnchecked` lets a parent without the flag give it, and `SkipVersion` judges the card read back without its version.
+Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart add arguments to a session's launch line and remove flags from it, and keeps the plan on the record so every later restart and resume launches the same line. `LaunchArgs.tla` models the plan, one flag, and a request from the session itself, its parent or another session. Bellwether doesn't judge what the flag allows, so every request waits only on the session's turn: the operator's card that a self-restart once waited on, and the parent's own line that once limited what it could give, are gone. `ForgetPlan` makes a restart launch without what the plan added, and `GateSelf` holds a self-restart's add before its turn, as the card did.
 
-The verdicts speak for the change on top of commit `67d3244c`.
+The verdicts speak for the change on top of commit `a5c20d8a`.
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |
-| `PlanSurvives` | Breaks in 4 states on `AskParentAdd, Take, RunAddForget`, with `ForgetPlan` on | **Holds**, 152 distinct states | **Every restart and resume launches the plan's line.** A restart that rebuilt the line without the caller's arguments, as Bellwether did before this change, drops what the plan added. |
-| `WidenHasGrant` | No calibration of its own; breaks with `SkipCard` on, which `SelfWaitsApproval` covers | **Holds**, 152 distinct states | **A widened line runs only with a grant.** |
-| `SelfWaitsApproval` | Breaks in 4 states on `SelfAddNoCard, Take, RunAdd`, with `SkipCard` on | **Holds**, 152 distinct states | **A self-restart's added flag takes effect only after the operator approved on the card.** |
-| `ParentWithinOwnLine` | Breaks in 4 states on `AskParentAdd, Take, RunAdd`, with `ParentUnchecked` on | **Holds**, 152 distinct states | **A parent gives its child only a flag its own launch line carries.** |
-| `AnsweredRan` | No calibration | **Holds**, 152 distinct states | **The record answers what ran.** |
-| `GrantFollowsReadBack` | Breaks in 5 states on `AskSelfAdd, CardRevise, PersonAnswers, ReadGrants`, with `SkipVersion` on | **Holds**, 152 distinct states | **A grant follows only a read-back of the posted version with an Approve answer.** A card revised and revised back holds the posted content, and only its version tells it apart. |
+| `PlanSurvives` | Breaks in 4 states on `AskAdd("self"), Take, RunAdd`, with `ForgetPlan` on | **Holds**, 54 distinct states | **Every restart and resume launches the plan's line.** A restart that rebuilt the line without the caller's arguments, as Bellwether did before issue #884, drops what the plan added. |
+| `AnsweredRan` | No calibration | **Holds**, 54 distinct states | **The record answers what ran.** |
+| `NoGate` | Breaks in 2 states on `AskAdd("self")`, with `GateSelf` on | **Holds**, 54 distinct states | **Nothing but the turn stands between a request and its act**, whoever asks and whatever flag it adds. |
 
-The model assumes that the stored answer is a person's answer. Only the inbox's owner role can post one, so the grant is only as strong as the custody of the owner token. `LaunchArgs.cfg` runs the six invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg`, `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg` and `LaunchArgsSkipVersion-GrantFollowsReadBack.cfg`, each run through `model/check.sh`.
+`LaunchArgs.cfg` runs the three invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsForgetPlan-PlanSurvives.cfg` and `LaunchArgsGateSelf-NoGate.cfg`, each run through `model/check.sh`.
 
 ### When a restart counts as done
 

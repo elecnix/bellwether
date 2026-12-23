@@ -2274,7 +2274,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
     const argChange = checkArgChange(args['add_args'], args['remove_args']);
     // The child's own command line, as its adapter reported it here, so the
-    // parent's daemon can judge a widening against what it runs with now
+    // parent's daemon finds a flag to remove on what it runs with now
     // (issue #884). Its own record on this machine keeps what its hello wrote.
     const ownRecord = hello ? readParent(parentIdOf(hello)) : undefined;
     const argv = ownRecord?.argv;

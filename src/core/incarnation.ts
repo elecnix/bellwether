@@ -149,7 +149,6 @@ export const LIFETIMES = {
   inactiveKind: 'child',
   restartRequestedAt: 'child',
   restartRoute: 'child',
-  restartCard: 'child',
   argv: 'child',
   argPlan: 'child',
   restartNudge: 'child',

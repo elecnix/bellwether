@@ -2114,7 +2114,7 @@ function parseChannelPlan(value: unknown): { added?: string[]; removed?: string[
 }
 
 /** What a restart made of a session's launch arguments, from the record that keeps it (issue #884). */
-function parseArgPlan(value: unknown): { spawn?: string[]; added?: string[]; removed?: string[]; changes?: { at: string; by: 'self' | 'parent' | 'other'; who: string; add?: string[]; remove?: string[]; widening: boolean; approved?: { card: string; at: string } }[] } | undefined {
+function parseArgPlan(value: unknown): { spawn?: string[]; added?: string[]; removed?: string[]; changes?: { at: string; by: 'self' | 'parent' | 'other'; who: string; add?: string[]; remove?: string[] }[] } | undefined {
   if (!isRecord(value)) return undefined;
   const spawn = Array.isArray(value['spawn']) ? (value['spawn'] as unknown[]).filter((entry): entry is string => typeof entry === 'string') : undefined;
   const added = stringList(value['added']);
@@ -2128,8 +2128,7 @@ function parseArgPlan(value: unknown): { spawn?: string[]; added?: string[]; rem
         if (!at || !who || !by) return [];
         const add = stringList(raw['add']);
         const drop = stringList(raw['remove']);
-        const approved = isRecord(raw['approved']) && text(raw['approved']['card']) && text(raw['approved']['at']) ? { card: text(raw['approved']['card']) as string, at: text(raw['approved']['at']) as string } : undefined;
-        return [{ at, by, who, ...(add ? { add } : {}), ...(drop ? { remove: drop } : {}), widening: raw['widening'] === true, ...(approved ? { approved } : {}) }];
+        return [{ at, by, who, ...(add ? { add } : {}), ...(drop ? { remove: drop } : {}) }];
       })
     : undefined;
   if (!spawn?.length && !added && !removed && !changes?.length) return undefined;

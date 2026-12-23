@@ -86,7 +86,14 @@ On a machine that still asks, Claude Code can put either of these to the child w
 | `Allow this read outside the working directories?` | `No, and ask again next time` | The read is beyond what the launch gave the child. The other No would save a block into the operator's settings, and both Yes answers grant the read. |
 | A shell command under `Dangerous rm operation not ruled out` | `No, and tell Claude what to do differently` | Claude Code's parser could not rule out a dangerous rm. Only a person approves such a command, never Bellwether. |
 
-A launch that adds a directory with `--add-dir` can bring a third question, `Adding a new directory:`, one per directory the session has not trusted. Bellwether always takes the selected `No, start without it`, and the reply to the spawn or restart names each directory left out, even one on the parent's own launch line. To add a directory, a person starts Claude Code in it once and trusts it there.
+Two more questions come from flags on the launch line. Bellwether answers Yes to both, since the caller asked for what each one confirms:
+
+| Question | Answer | When it comes |
+| -- | -- | -- |
+| `Adding a new directory:` | `Yes, add it` | Once for each directory that `--add-dir` names and that the session has not trusted. |
+| `WARNING: Claude Code running in Bypass Permissions mode` | `Yes, I accept` | When the line includes `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`, until the machine's settings record the acceptance. |
+
+Bellwether never adds either flag itself, so a launch that names neither brings neither question. Each answer goes on the child record as a decision, which the reply to the spawn, resume or restart names. The daemon log keeps one line for it as well. The daemon log also keeps one line for each harness Bellwether starts, with its pane, its directory and its arguments.
 
 In a folder that Claude Code has not trusted, it shows `Trust this folder?`, or `Trust this repository?` in a worktree, with `No, exit` selected. The spawn moves to the Yes option by its label and presses Enter only once the screen shows that option selected. When herdr refuses a key for an agent it doesn't know yet, Bellwether reads the screen again and retries within the startup bound.
 

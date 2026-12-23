@@ -23,8 +23,6 @@ const kiloArguments: HarnessArguments = {
     '--model': 'use model',
     '--session': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
   },
-  baseRank: 0,
-  widening: { flags: [], ordered: [], lists: [] },
 };
 
 export const kilo: HarnessEntry = {

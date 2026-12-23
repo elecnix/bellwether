@@ -440,37 +440,6 @@ export interface HarnessArguments {
   resume?: Readonly<Record<string, 'servers' | 'apply'>>;
   /** Flags a spawn refuses, each with the sentence that says what to use. A spawn passes every other argument. */
   spawnRefused?: Readonly<Record<string, string>>;
-  /**
-   * The rank a line runs at with no widening flag on it, on the ladder the
-   * harness's modes share: a higher rank lets the session do more without
-   * asking.
-   */
-  baseRank: number;
-  /**
-   * The flags that widen what the session may do without asking: a flag that
-   * stands alone, an ordered flag whose value's rank decides, or a flag that
-   * widens with each value it is given.
-   */
-  /**
-   * The keys of a settings document a caller hands in `args` that widen what
-   * the session may do, each with the flag that asks for the same thing.
-   */
-  settings?: {
-    /** The key that names a permission mode, judged as this flag's value is. */
-    mode: { key: string; flag: string };
-    /** Keys refused whenever they hold anything but false or an empty list. */
-    refused: readonly { key: string; flag: string }[];
-  };
-  /** Other spellings the harness reads for a flag, each with the name `widening` uses. */
-  aliases?: Readonly<Record<string, string>>;
-  widening: {
-    /** Flags that stand alone, each with the rank it puts the line at. */
-    flags: readonly { flag: string; rank: number }[];
-    /** Flags whose value is one of an ordered set, each value with its rank. */
-    ordered: readonly { flag: string; default: string; levels: readonly { value: string; rank: number }[] }[];
-    /** Flags that widen with each value, and never narrow the line when one goes. */
-    lists: readonly string[];
-  };
 }
 
 /** One session's state, as a harness that runs its sessions on a server of its own reports it. */

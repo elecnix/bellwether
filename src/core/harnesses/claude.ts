@@ -133,13 +133,7 @@ const claudeChannels: ChannelForm = {
   admits: (entry) => policyAllows(entry, readChannelPolicy()),
 };
 
-/**
- * Claude Code's own arguments, for a restart that adds or removes some (issue
- * #884). The modes of `--permission-mode` run from `plan`, which asks the most,
- * to `bypassPermissions`, which asks nothing. `--allow-dangerously-skip-permissions`
- * lets a session turn bypass on from its own permissions screen, so it widens
- * too.
- */
+/** Claude Code's own arguments, for a restart that adds or removes some (issue #884). */
 const claudeArguments: HarnessArguments = {
   values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--tools', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '-r', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
   resume: { '--mcp-config': 'servers' },
@@ -156,37 +150,6 @@ const claudeArguments: HarnessArguments = {
     '--channels': 'use add_channels and remove_channels',
     '--dangerously-load-development-channels': 'use add_channels and remove_channels',
     '--model': 'use model',
-  },
-  baseRank: 1,
-  settings: {
-    mode: { key: 'permissions.defaultMode', flag: '--permission-mode' },
-    refused: [
-      { key: 'permissions.allow', flag: '--allowedTools' },
-      { key: 'permissions.additionalDirectories', flag: '--add-dir' },
-      { key: 'skipDangerousModePermissionPrompt', flag: '--dangerously-skip-permissions' },
-    ],
-  },
-  aliases: { '--allowed-tools': '--allowedTools' },
-  widening: {
-    flags: [
-      { flag: '--dangerously-skip-permissions', rank: 5 },
-      { flag: '--allow-dangerously-skip-permissions', rank: 4 },
-    ],
-    ordered: [
-      {
-        flag: '--permission-mode',
-        default: 'default',
-        levels: [
-          { value: 'plan', rank: 0 },
-          { value: 'default', rank: 1 },
-          { value: 'acceptEdits', rank: 2 },
-          { value: 'dontAsk', rank: 3 },
-          { value: 'auto', rank: 4 },
-          { value: 'bypassPermissions', rank: 5 },
-        ],
-      },
-    ],
-    lists: ['--add-dir', '--allowedTools'],
   },
 };
 

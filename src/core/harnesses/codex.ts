@@ -76,8 +76,6 @@ const codexArguments: HarnessArguments = {
     '-c': "Bellwether writes the child's own server and folder-trust overrides there",
     '--config': "Bellwether writes the child's own server and folder-trust overrides there",
   },
-  baseRank: 0,
-  widening: { flags: [], ordered: [], lists: [] },
 };
 
 export const codex: HarnessEntry = {

@@ -31,6 +31,7 @@
 // draft never reaches the answer below. The spawn and the watcher's blocked
 // path answer only a screen whose own line matches a known dialog's `shows`.
 import path from 'node:path';
+import { writeDaemonLog } from './daemon-record.ts';
 import { HerdrApiError, type HerdrClient, type Subscription } from './herdr-client.ts';
 import type { ModalView } from './modal.ts';
 import { BLANK_SCREEN, type Screen } from './screen.ts';
@@ -85,9 +86,12 @@ const MARKER = /^[❯›>]\s*/u;
 const NUMBERED = /^(?:(\d)|\d{2,})\.\s+(?=\S)/u;
 
 /**
- * Claude Code's startup questions, the folder-trust question, the added-directory
- * question and the development-channel confirmation, and two questions it asks while it works,
- * each answered No. The launch settings give the child the Bellwether home as
+ * Claude Code's startup questions, each answered Yes: the folder-trust question,
+ * the added-directory question, the Bypass Permissions warning and the
+ * development-channel confirmation. The harness that calls Bellwether has full
+ * authority over the line it asks for, so a question that line brings is the
+ * caller's to answer, and Bellwether answers it as the caller asked. Two
+ * questions Claude Code asks while it works are answered No. The launch settings give the child the Bellwether home as
  * a working directory (src/core/claude-hooks.ts), so a read there never asks:
  * a read question is for a path beyond what the spawn gave, and Bellwether
  * declines it with the answer that saves nothing to the operator's settings.
@@ -111,10 +115,19 @@ export const CLAUDE_STARTUP: StartupDialogSet = {
       id: 'add-dir',
       name: 'the question about an added directory',
       shows: /Adding a new directory:/,
-      accept: 'No, start without it',
-      decides: 'started without the directory, which Bellwether never adds',
-      outcome: 'declined',
+      accept: 'Yes, add it',
+      decides: 'added the directory its launch line names, for this session',
       names: 'directory',
+    },
+    // Claude Code 2.1.357 asks this of a line with --dangerously-skip-permissions or
+    // --permission-mode bypassPermissions. Only the caller's own flag brings it up,
+    // and Bellwether never puts either flag on a line.
+    {
+      id: 'bypass',
+      name: 'the Bypass Permissions warning',
+      shows: /WARNING: Claude Code running in Bypass Permissions mode/,
+      accept: 'Yes, I accept',
+      decides: 'accepted Bypass Permissions mode, which its launch line asked for',
     },
     { id: 'channel', name: 'the development-channel question', shows: /WARNING: Loading development channels/, accept: 'I am using this for local development' },
     {
@@ -494,8 +507,8 @@ export interface StartupWatchOptions {
    * the record holds the decision before any event the answer causes.
    */
   onDecision?: (decision: DialogDecision) => void;
-  /** Whether the launch line adds directories, whose questions may follow the set's last dialog. */
-  addsDirs?: boolean;
+  /** Whether the launch line brings a question that may follow the set's last dialog, as `asksLate` in src/core/launch-args.ts decides. */
+  asksLate?: boolean;
 }
 
 /** How many reads in a row must show the same unknown question, or the same ambiguous block, before the start fails on it. */
@@ -620,6 +633,8 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
             }
             if (confirms(key)) {
               if (!answered.includes(dialog)) answered.push(dialog);
+              // An audit line for each question Bellwether answered on the caller's behalf.
+              writeDaemonLog(`answered ${known?.name ?? dialog} in pane ${paneId} with "${wanted}"${directory ? ` for ${directory}` : ''}`);
               if (known?.names === 'directory') answeredOn = screen;
               // The answer is complete. The same question asked again is a decision of its own.
               if (pending) {
@@ -637,9 +652,9 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
         // last, so once it is answered and gone the child is at its prompt. A
         // child that never shows it is ready when herdr's status says so.
         if ((set.last !== undefined && answered.includes(set.last)) || READY.has(status)) {
-          // A launch that adds directories may still draw their question, so the screen must stay clear for a few reads.
+          // A launch that adds directories or asks for Bypass Permissions mode may still draw a question, so the screen must stay clear for a few reads.
           clean += 1;
-          if (!options.addsDirs || clean >= UNKNOWN_READS) return answered;
+          if (!options.asksLate || clean >= UNKNOWN_READS) return answered;
           await sleep(redrawMs);
           continue;
         }

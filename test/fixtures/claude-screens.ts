@@ -221,3 +221,24 @@ export const addedDirScreen = (dir: string, yes = false): string => `───�
 
  enter to confirm · esc to exit
 `;
+
+// Claude Code 2.1.357, captured from a real pane at 110 columns: the warning a
+// launch with --dangerously-skip-permissions or --permission-mode
+// bypassPermissions shows until the person's settings record that they accepted it.
+export const BYPASS_WARNING_357 = `──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  WARNING: Claude Code running in Bypass Permissions mode
+
+  In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially
+  dangerous commands.
+  This mode should only be used in a sandboxed container/VM that has restricted internet access and can
+  easily be restored if damaged.
+
+  By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.
+
+  https://code.claude.com/docs/en/security
+
+  ❯ No, exit
+    Yes, I accept
+
+  enter to confirm · esc to cancel
+`;

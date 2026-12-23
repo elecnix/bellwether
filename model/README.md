@@ -35,6 +35,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `MovedParent.tla` | A parent's far child after the parent moved to another machine (issue #819): the release, a daemon that keeps collecting for the id it no longer serves, the owner statement in its subscribe and in each answer, a serving daemon connected for a child-list update only, a refusal and a take in either order, and a tombstone that answers nothing |
 | `FarSelfRestart.tla` | A child on another machine restarts itself through its parent's daemon (issue #880): the relay outbox entry and its lost acknowledgement, the request recorded with its receipt, a second delivery of the same receipt, the wait on the far pane, the parent's daemon stopping mid-wait or mid-act, and the one restart |
 | `LaunchArgs.tla` | Launch arguments a restart adds, removes or replays (issue #884): the plan the record keeps, the widening flag, the operator's card a self-restart waits on, a parent's own line that limits what it may give, and the launches that follow |
+| `RestartHello.tla` | When a restart counts as done: the act, the new session's hello during or after it, a wait that gives up, the arming a connecting session runs, and a daemon that stops mid-act |
 | `Compact.tla` | A session asked to compact (`agent_compact`): the wait for the turn, the take, the pane gate and the typing, a person's draft, the boundary in the transcript, a daemon that stops mid-wait or mid-act, and a far request the relay delivers twice |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
@@ -1049,6 +1050,20 @@ The verdicts speak for the change on top of commit `67d3244c`.
 | `GrantFollowsReadBack` | Breaks in 5 states on `AskSelfAdd, CardRevise, PersonAnswers, ReadGrants`, with `SkipVersion` on | **Holds**, 152 distinct states | **A grant follows only a read-back of the posted version with an Approve answer.** A card revised and revised back holds the posted content, and only its version tells it apart. |
 
 The model assumes that the stored answer is a person's answer. Only the inbox's owner role can post one, so the grant is only as strong as the custody of the owner token. `LaunchArgs.cfg` runs the six invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsNoCard-WidenHasGrant.cfg`, `LaunchArgsForgetPlan-PlanSurvives.cfg`, `LaunchArgsParentUnchecked-ParentWithinOwnLine.cfg` and `LaunchArgsSkipVersion-GrantFollowsReadBack.cfg`, each run through `model/check.sh`.
+
+### When a restart counts as done
+
+`RestartHello.tla` models the act of a restart and the hello that finishes it. `AnswerOnStart` writes the answer once the harness has started, `LiveIsLost` lets a connecting session record a running act as lost, and `WaitAfterStart` begins the wait after the harness started.
+
+The verdicts speak for the change on top of commit `40e99f27`.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `AnsweredHeard` | Breaks in 3 states with `AnswerOnStart` on | **Holds**, 12 distinct states | **`restartedAt` follows the new session's hello.** |
+| `LiveNeverLost` | Breaks in 3 states with `LiveIsLost` on | **Holds**, 12 distinct states | **A running act is never recorded as lost.** One a stopped daemon left still is. |
+| `HelloCounts` | Breaks in 6 states with `WaitAfterStart` on | **Holds**, 12 distinct states | **A hello that comes while the act runs is heard.** |
+
+`RestartHello.cfg` runs the three invariants together, and each `RestartHello-<Invariant>.cfg` runs one alone. The calibrations are the three `RestartHello<Fault>-<Invariant>.cfg` files, each run through `model/check.sh`.
 
 ### A session compacting itself, or a parent its child
 

@@ -33,7 +33,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { HerdrClient, Subscription } from './herdr-client.ts';
+import { HerdrApiError, type HerdrClient, type Subscription } from './herdr-client.ts';
 import type { ModalView } from './modal.ts';
 import { BLANK_SCREEN, type Screen } from './screen.ts';
 import type { DialogDecision } from './types.ts';
@@ -159,6 +159,9 @@ export const CLAUDE_STARTUP: StartupDialogSet = {
 export function dialogName(id: StartupDialog, set: StartupDialogSet = CLAUDE_STARTUP): string {
   return set.dialogs.find((dialog) => dialog.id === id)?.name ?? id;
 }
+
+/** herdr's refusal of a key for a pane whose agent it does not know yet. */
+const NOT_YET_AN_AGENT = /is not an active named agent/;
 
 /** herdr's statuses for a child that is past its dialogs. */
 const READY = new Set(['idle', 'working', 'done']);
@@ -629,15 +632,24 @@ export async function watchStartup(client: HerdrClient, paneId: string, signal?:
           const wanted = approved ? (known?.approve ?? '') : known ? chosenLabel(screen, known.accept, known.shows) : '';
           const key = known ? answerKey(read, wanted, known.shows) : undefined;
           if (key) {
-            // TODO(api): keys typed into the pane answer a question no API reaches. A
-            // documented way to pre-answer Claude Code's development-channel and
-            // folder-trust questions, or a managed-settings allowlist (`channelsEnabled`,
-            // `allowedChannelPlugins`) that removes the channel question, would retire them.
-            // The read and dangerous-rm questions reach a PermissionRequest hook, but its
-            // input names only the tool, not why Claude Code asks, so a hook cannot tell
-            // them from a question the operator owns: a reason field there would retire
-            // these keys too.
-            await client.sendKeys(paneId, [key]);
+            // herdr can answer agent.start before it takes keys for the agent. Only that
+            // refusal is tried again, and the next pass reads the screen first, so a
+            // key never goes out for a screen that is gone.
+            try {
+              // TODO(api): keys typed into the pane answer a question no API reaches. A
+              // documented way to pre-answer Claude Code's development-channel and
+              // folder-trust questions, or a managed-settings allowlist (`channelsEnabled`,
+              // `allowedChannelPlugins`) that removes the channel question, would retire them.
+              // The read and dangerous-rm questions reach a PermissionRequest hook, but its
+              // input names only the tool, not why Claude Code asks, so a hook cannot tell
+              // them from a question the operator owns: a reason field there would retire
+              // these keys too.
+              await client.sendKeys(paneId, [key]);
+            } catch (error) {
+              if (!(error instanceof HerdrApiError) || !NOT_YET_AN_AGENT.test(error.message)) throw error;
+              await sleep(redrawMs);
+              continue;
+            }
             if (known?.decides) {
               // Every key goes on the record, so the parent learns exactly what was typed.
               const asked = known.names === 'path' ? dialogPath(screen) : directory;

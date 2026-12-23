@@ -25,6 +25,7 @@ import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolE
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, readParent } from '../core/registry.ts';
+import { restartConnected } from '../core/requests.ts';
 import { onStoreChanged, onParentReleased } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
@@ -681,6 +682,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const arrivals = new Map<string, Set<() => void>>();
   // A restart waits on these for the session it brought back to take the notice that carries its nudge.
   const noticeWaits = new Map<string, (answer: InboxAnswer) => void>();
+  // The deferred restarts this daemon is running, which a session that connects mid-act must not read as lost.
+  const liveActs = new Set<string>();
   // A restart waits for its session's hello, keyed by the parent record (issue #860).
   const helloWaits = new Map<string, Set<() => void>>();
 
@@ -1802,6 +1805,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       signal.addEventListener('abort', ended, { once: true });
     });
 
+  /** Resolve true at the next hello of this child's adapter, never at one already connected, which may be the harness a restart is replacing. */
+  const childHello = (childId: string, signal: AbortSignal): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      if (signal.aborted) return resolve(false);
+      const set = arrivals.get(childId) ?? new Set<() => void>();
+      arrivals.set(childId, set);
+      const finish = (said: boolean): void => {
+        set.delete(arrive);
+        if (!set.size) arrivals.delete(childId);
+        signal.removeEventListener('abort', ended);
+        resolve(said);
+      };
+      const arrive = (): void => finish(true);
+      const ended = (): void => finish(false);
+      set.add(arrive);
+      signal.addEventListener('abort', ended, { once: true });
+    });
+
   const serviceFor = (parent: ParentHello): Session => {
     const id = parentIdOf(parent);
     const existing = services.get(id);
@@ -1845,6 +1866,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       noticeTold,
       sessionWaitMs,
       sessionHello,
+      childHello,
+      liveActs,
       // A target here answers a link request from another machine through this machine's relay outbox, which the asker's daemon collects (issue #836).
       peerAnswer: (answer) => outbox.peer({ childId: answer.from.address }, answer.registryId, { to: answer.peer.to, token: answer.peer.token, id: `m-${crypto.randomBytes(4).toString('hex')}`, name: answer.from.name, kind: answer.from.kind, answer: answer.peer.answer, at: answer.peer.at, askedAt: answer.peer.askedAt }, answer.text, answer.toName),
       sessionGateway: paneGateway,
@@ -3767,6 +3790,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // says hello from its own child server with its child id, and the notice
         // sits on its own record all the same, so that hello tells it too: without
         // it, the failure line doctor prints for the session never clears.
+        if (readParent(session.parentId)?.restartStalled?.unconnected) mutateParent(session.parentId, (parentRecord) => void restartConnected(parentRecord));
         if (request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
         // A refused session hears once why it is not the child its environment names.
         if (refusal && request.parent.accepts?.includes('message') && socket.writable) {
@@ -3789,6 +3813,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         if (replayTo && request.parent.accepts?.includes('message')) {
           replayMessages(socket, replayTo);
+          // A restart that gave up on this session's hello is done now that it came.
+          const owner = localParentOf(replayTo);
+          if (owner) updateChild(owner.parent.id, replayTo, (entry) => void restartConnected(entry));
           // A start that waits to hand this child its brief goes on now.
           for (const arrive of [...(arrivals.get(replayTo) ?? [])]) arrive();
         }

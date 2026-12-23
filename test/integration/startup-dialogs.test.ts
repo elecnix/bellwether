@@ -50,20 +50,21 @@ class ClaudePane {
   screen: Screen;
   status = 'unknown';
   seq = 0;
+  attempts = 0;
   readonly keys: { key: string; on: Screen }[] = [];
   fake!: FakeHerdr;
-  readonly options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean };
+  readonly options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean; refusals?: number; moves?: Screen };
 
   /**
    * `glyphPrompt` draws each screen under a shell prompt that starts with ❯,
    * and `channel` replaces the channel question's screen, as issue #160 needs.
    */
-  constructor(first: Screen, options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean } = {}) {
+  constructor(first: Screen, options: { stubborn?: boolean; glyphPrompt?: boolean; channel?: string; stuckMarker?: boolean; refusals?: number; moves?: Screen } = {}) {
     this.screen = first;
     this.options = options;
   }
 
-  respond = (request: RecordedRequest): { result: unknown } | undefined => {
+  respond = (request: RecordedRequest): { result: unknown } | { error: { code: string; message: string } } | undefined => {
     if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, this.text(), PANE) };
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: this.agentInfo() } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [this.agentInfo()] } } };
@@ -75,6 +76,11 @@ class ClaudePane {
       return undefined;
     }
     if (request.method === 'agent.send_keys') {
+      this.attempts += 1;
+      if (this.attempts <= (this.options.refusals ?? 0)) {
+        if (this.options.moves) this.screen = this.options.moves;
+        return { error: { code: 'agent_not_found', message: `agent ${PANE} is not an active named agent` } };
+      }
       for (const key of request.params['keys'] as string[]) this.press(key);
       return { result: { type: 'ok' } };
     }
@@ -465,6 +471,42 @@ test('a marker that will not move fails the spawn with the screen quoted, and En
   try {
     await assert.rejects(spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 400 }), /folder-trust question[\s\S]*No, exit/);
     assert.ok(pane.keys.length > 0 && pane.keys.every(({ key }) => key === 'Down'));
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a key herdr refuses while it does not know the agent yet goes out again, after a fresh read', async () => {
+  const pane = new ClaudePane('channel', { refusals: 3 });
+  const r = await rig(pane);
+  try {
+    await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000 });
+    assert.equal(pane.screen, 'prompt');
+    assert.equal(pane.attempts, 4);
+    assert.deepEqual(pane.keys.map(({ key }) => key), ['1']);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a refusal that lasts past the bound fails the start and names the question left unanswered', async () => {
+  const pane = new ClaudePane('channel', { refusals: Number.POSITIVE_INFINITY });
+  const r = await rig(pane);
+  try {
+    await assert.rejects(spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 300 }), /still on the development-channel question/);
+    assert.deepEqual(pane.keys, []);
+  } finally {
+    await r.stop();
+  }
+});
+
+test('a screen that changes between two attempts is judged anew, and the old key never goes out', async () => {
+  const pane = new ClaudePane('trust-yes', { refusals: 1, moves: 'channel' });
+  const r = await rig(pane);
+  try {
+    await spawnChild(r.client, r.parent, { kind: 'claude', name: 'kid', prompt: 'go', redrawMs: 10, startupTimeoutMs: 5_000 });
+    // The Enter the trust question called for was refused, and the channel question that replaced it took its own digit.
+    assert.deepEqual(pane.keys, [{ key: '1', on: 'channel' }]);
   } finally {
     await r.stop();
   }

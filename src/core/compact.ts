@@ -837,7 +837,6 @@ export async function compactForRelay(ask: RelayCompactAsk, options: { herdr?: H
   };
   const herdr = options.herdr ?? new HerdrClient({ socketPath: resolveSocketPath() });
   const result = await compactAct({ herdr, place, plan, ...(instructions ? { instructions } : {}), hooks, boundMs: options.proofTimeoutMs ?? COMPACT_ACT_BOUND_MS });
-  options.log?.(`relay-compact of ${place.label}: ${result.compacted ? `compacted at ${result.at}` : result.reason}`);
   return result;
 }
 

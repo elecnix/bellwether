@@ -129,7 +129,7 @@ Type == /\ (rec = "acted" /\ waiters > 0) \/ adrift
         /\ UNCHANGED <<adrift, asked, outbox, receipt, rec, waiters, draft, boundary>>
 
 \* A refusal of an act adrift reaches nobody, so the request stays as it ended.
-Refuse == /\ token > 0
+Refuse == /\ token > 0 /\ (~Older \/ adrift)
           /\ draft \/ turn = "working"
           /\ \/ rec = "acted" /\ waiters > 0 /\ rec' = "stalled" /\ waiters' = 0
              \/ adrift /\ waiters = 0 /\ UNCHANGED <<rec, waiters>>

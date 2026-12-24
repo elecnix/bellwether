@@ -3447,8 +3447,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           try {
             answer = await compactForRelay({ parentId: request.parentId, childId: request.childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.cwd ? { cwd: request.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(request.instructions ? { instructions: request.instructions } : {}) }, { door: compactDoor, log });
           } catch (error) {
-            // The act answers for its own throws, so this one came before it.
-            answer = { compacted: false, outcome: 'not-run', reason: `the compaction there failed: ${(error as Error).message}` };
+            // The act answers for its own throws, and nothing here says how far this one got.
+            answer = { compacted: false, outcome: 'unknown', reason: `the compaction there failed: ${(error as Error).message}` };
           }
         }
         log(`relay-compact of child ${request.childId} for ${request.parentId}: ${answer.compacted ? `compacted at ${answer.at}` : answer.reason}`);

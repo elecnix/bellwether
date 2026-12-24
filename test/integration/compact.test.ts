@@ -13,6 +13,7 @@ import test from 'node:test';
 import { HerdrApiError, HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
+import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
@@ -493,7 +494,7 @@ test('a far child whose own compaction lost its answer reads that the result is 
   const text = ctx.pushed[0]?.text ?? '';
   assert.doesNotMatch(text, /did not run/, text);
   assert.match(text, /^The compaction you asked for at .* has an unknown result: .*the connection to machine child-box ended/, text);
-  assert.match(text, /check whether a summary replaced your context, and call agent_compact again only if none did/, text);
+  assert.match(text, /don't ask for another compaction on this message alone\. First check whether a summary replaced your context: if one did, the compaction ran\./, text);
   assert.match(text, /The request left this note for after a compaction: "Carry on with the parser\."$/, text);
   assert.equal(readParent(id)?.children[0]?.compactTell, undefined, 'the parent did not ask');
 
@@ -584,15 +585,32 @@ test('the far act answers unknown only once it may have asked the session', asyn
 
   // A throw that comes before the keys proves nothing was typed.
   const typed = calls(rig.fake, 'agent.prompt').length;
-  rig.client.request = () => {
-    throw new Error('the example herdr client broke');
-  };
-  rig.client.paneRead = () => {
-    throw new Error('the example herdr client broke');
-  };
+  const request = rig.client.request.bind(rig.client);
+  let looks = 0;
+  rig.client.request = ((method: string, ...rest: [Record<string, unknown>]) => {
+    // The gate's own look goes through, and the check of the session right before the keys breaks.
+    if (method === 'agent.get' && (looks += 1) > 1) throw new Error('the example herdr client broke');
+    return request(method, ...rest);
+  }) as typeof rig.client.request;
   const before = await act();
   assert.ok(!before.compacted && before.outcome === 'not-run', JSON.stringify(before));
+  assert.match(before.reason, /the compaction of .* failed: the example herdr client broke/);
   assert.equal(calls(rig.fake, 'agent.prompt').length, typed);
+  rig.client.request = request;
+
+  // A pi extension whose door breaks as it takes the ask may have the request already.
+  const file = path.join(cwd, 'pi-kid.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'session', id: 'pi-kid', cwd })}\n`);
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'child-pi', name: 'helper', kind: 'pi', parentId: id, cwd, registeredAt: new Date().toISOString() });
+  const door = {
+    reach: () => undefined,
+    ask: () => {
+      throw new Error('the example door broke');
+    },
+  };
+  const asked = await compactForRelay({ ...ask, childId: 'child-pi', name: 'helper', kind: 'pi', session: { kind: 'path', value: file } }, { herdr: rig.client, door, proofTimeoutMs: 100 });
+  assert.ok(!asked.compacted && asked.outcome === 'unknown', JSON.stringify(asked));
+  assert.match(asked.reason, /the example door broke/);
 });
 
 test('a /compact that herdr provably never typed did not run, and one it may have typed is unknown', async (t) => {
@@ -638,4 +656,18 @@ test('a compaction whose daemon stopped mid-act is unknown, whether the next ser
   take(Date.now() - 3_600_000);
   await pruneState({ connected: new Set(), now: Date.now() });
   unknown();
+});
+
+test('an outcome this release does not know, in a far answer, is read as unknown', async () => {
+  const links = new RelayLinks({ resolve: async (label) => ({ id: label, label, target: label, session: 'default', enabled: true }) });
+  let answer: Record<string, unknown> = {};
+  (links as unknown as { ask: () => Promise<string> }).ask = async () => JSON.stringify({ compacted: false, reason: 'an example reason', ...answer });
+  const heard = async (outcome?: unknown) => {
+    answer = outcome === undefined ? {} : { outcome };
+    return links.compact('child-box', { parentId: 'p-1', childId: 'child-worker', name: 'worker', kind: 'claude', paneId: 'w1:p3' });
+  };
+  assert.deepEqual(await heard('not-run'), { compacted: false, reason: 'an example reason', outcome: 'not-run' });
+  assert.deepEqual(await heard('unknown'), { compacted: false, reason: 'an example reason', outcome: 'unknown' });
+  assert.deepEqual(await heard('example-later-word'), { compacted: false, reason: 'an example reason', outcome: 'unknown' });
+  assert.deepEqual(await heard(), { compacted: false, reason: 'an example reason' }, 'an older machine names none');
 });

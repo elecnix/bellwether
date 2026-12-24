@@ -598,7 +598,7 @@ const COMPACT_ENDINGS: Record<CompactOutcome, (subject: string, reason: string, 
   unknown: (subject, reason, reader) =>
     `${subject} has an unknown result: ${reason.replace(/\.$/, '')}. ${
       reader === 'session'
-        ? 'This session may have compacted all the same: check whether a summary replaced your context, and call agent_compact again only if none did.'
+        ? "This session may have compacted all the same, so don't ask for another compaction on this message alone. First check whether a summary replaced your context: if one did, the compaction ran."
         : 'The session may have compacted all the same: check its context or transcript first, and ask for another compaction only if it did not compact.'
     }`,
 };

@@ -63,7 +63,7 @@ export interface LaunchInput {
   provider?: string;
   /** The caller's own extra arguments, which go last. */
   extra?: string[];
-  /** The session the spawn named, for a harness whose session the spawn picks. */
+  /** The session the spawn chose before the launch. A resume and a restart pass `resume` and never this. */
   session?: ChildSession;
   /** The arguments that reopen a session, on a resume or restart. */
   resume?: string[];
@@ -239,7 +239,7 @@ export type SessionSource =
    * install` takes. Without it on the child's machine, herdr reports no
    * session, so a move, a restart or a resume by session cannot work.
    */
-  | { from: 'herdr'; kind: 'id' | 'path'; integration?: string }
+  | { from: 'herdr'; kind: 'id' | 'path'; integration?: string; launchId?: LaunchId }
   /**
    * The harness's own store. herdr reports no agent_session for such a
    * harness. When the harness takes a session id on its launch line, the
@@ -265,6 +265,22 @@ export type SessionSource =
        */
       confirm(input: { store: string; session?: string; cwd: string; briefFile: string; since: string }, hooks: HarnessHooks): Promise<string>;
     };
+
+/**
+ * How a harness whose session herdr reports takes an id on its launch line, so
+ * a spawn can write the session on the record before the harness starts
+ * (src/core/launch-session.ts).
+ */
+export interface LaunchId {
+  /** The flag that names the id of a new session, as `--help` lists it. */
+  flag: string;
+  /** Every other flag that names or chooses a session. A spawn whose args carry one chooses no id. */
+  rivals: readonly string[];
+  /** A new id in the harness's own form. */
+  mint(): string;
+  /** The line a harness from before the flag prints as it exits. */
+  unknown: RegExp;
+}
 
 /** How Bellwether reads what a child said, and whether it moved. */
 export interface Conversation {

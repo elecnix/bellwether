@@ -827,7 +827,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const pinned = farChildrenSession(record, options.host ?? LOCAL_HOST);
     // Resolve the machine before anything is written, so a typo leaves no record.
     const client = await clientFor(ctx, options.host ?? LOCAL_HOST, pinned);
-    const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, channelNote, integrationNote, inheritNote, decisions } = await spawnChild(client, record, options, undefined, {
+    const { child, link, modelNote, harnessNote, envNote, startNote, briefNote, channelNote, sessionNote, integrationNote, inheritNote, decisions } = await spawnChild(client, record, options, undefined, {
       forget: (childId) => ctx.watcher.forget(childId),
       registerRemote: registrar(ctx, record),
       resolveRemoteRoute: routeThere(ctx),
@@ -862,6 +862,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     if (startNote) lines.push(startNote);
     if (envNote) lines.push(envNote);
     if (channelNote) lines.push(channelNote);
+    if (sessionNote) lines.push(sessionNote);
     if (integrationNote) lines.push(integrationNote);
     if (decisions?.length) lines.push(describeDecisions(child.name, decisions));
     return lines.join('\n');

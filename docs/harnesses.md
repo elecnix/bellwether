@@ -7,7 +7,7 @@ Each `agent_spawn` kind names the harness a child runs in, and Bellwether's harn
 | Kind | Starts | Brief | Session | Conversation | Reports through | Dialogs | Resume | Move | Other machine | Adopt |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `pi` | yes | a message through the Bellwether pi extension, typed as the fallback | herdr, as a file path | session file | the Bellwether pi extension, loaded with `-e` | pi's extension | `--session` | yes | yes | if its settings load the package |
-| `claude` | yes | a message through its own Bellwether server, typed as the fallback | herdr, as an id | transcript file | its own MCP server, through `--mcp-config` | a `Notification` hook | `--resume` | yes | yes | if a plugin or a user-level server loads |
+| `claude` | yes | a message through its own Bellwether server, typed as the fallback | [chosen at the spawn](#the-session-id-of-a-claude-code-child), or herdr, as an id | transcript file | its own MCP server, through `--mcp-config` | a `Notification` hook | `--resume` | yes | yes | if a plugin or a user-level server loads |
 | `opencode` | yes | a sentence that references a file in the working directory | the spawn picks the id and finds it in OpenCode's store | OpenCode's store | its own MCP server, named in `OPENCODE_CONFIG` | the screen | no | no | no | no |
 | `omp` | yes, after you run `herdr integration install omp` | a message through the Bellwether pi extension, typed as the fallback | herdr, as a file path | session file | the Bellwether pi extension, loaded with `-e` | herdr's omp integration, then the screen | `--session` | no | yes | if its settings load the extension |
 | `codex` | yes | a sentence that references a file | the spawn finds it in Codex's rollouts | the rollout | its own MCP server, defined in a `-c` override on its launch line | the screen | `codex resume` | no | no | no |
@@ -136,6 +136,25 @@ Bellwether finds a spawned cline child's session in `~/.bellwether/cline/<child 
 ## An older daemon
 
 When a release changes a kind's entry, the running daemon must serve the argument `agent_spawn.kind=<kind>`. If the daemon predates the change, the call fails and reports the operation and the release that brought it. It never falls back to the old launch method ([upgrading](upgrading.md)). Bellwether has applied this check to the OpenCode, omp, Codex, kilo and Cline kinds since 0.1.5.
+
+## The session id of a Claude Code child
+
+A spawn picks the session id of a Claude Code child.
+
+It writes the id on the child's record and passes it as `--session-id`. The record is then right even when herdr hasn't named a session yet, or names another agent that someone started in that pane. A resume and a restart reopen that session with `--resume`, and never pass `--session-id`.
+
+Claude Code 1.0.80 has the flag, and 1.0.50 exits on it. So Bellwether runs `claude --help` before the spawn writes a record, and passes the flag only when that page lists it. The check covers the first `claude` on the daemon's `PATH`, or else the one in a usual install folder, and it doesn't start a session.
+
+In every other case, the child starts without the flag. Bellwether observes the id herdr reports, and the reply to `agent_spawn` says why:
+
+- The `claude` that Bellwether found lacks the flag, or gave no clear answer.
+- The `args` of the spawn have a flag that names or chooses a session, such as `--continue`.
+- The child starts through a [route](routes.md), whose launcher may run another `claude`.
+- The child runs on another machine ([#963](https://github.com/elecnix/bellwether/issues/963)).
+
+The shell in the child's tab can still run an older `claude` than the one Bellwether asked. When that copy exits with `unknown option '--session-id'`, the spawn starts it once more without the flag and observes the id.
+
+Any other exit fails the spawn.
 
 ## Launch details
 

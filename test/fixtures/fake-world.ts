@@ -201,7 +201,7 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
   };
   /** Put an agent in a pane, the way agent.start or a typed launch does. */
   const start = (world: FakeWorld, pane: FakePane, kind: string, args: string[]): void => {
-    const flag = args.findIndex((arg) => arg === '--resume' || arg === '--session');
+    const flag = args.findIndex((arg) => arg === '--resume' || arg === '--session' || arg === '--session-id');
     const value = flag >= 0 ? String(args[flag + 1]) : `fresh-${pane.pane_id}`;
     pane.agent = kind;
     pane.args = args;

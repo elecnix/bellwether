@@ -207,6 +207,10 @@ process.env['PI_CODING_AGENT_DIR'] = path.join(ISOLATION_ROOT, 'pi-agent');
 // servers, which a Claude Code spawn reads to keep a second Bellwether server
 // out of the child. A case that needs some writes its own here.
 process.env['CLAUDE_CONFIG_DIR'] = path.join(ISOLATION_ROOT, 'claude-config');
+// A Claude Code spawn asks the claude it finds whether it takes a session id.
+// The machine's own claude stays out of every case, so a spawn observes the
+// session unless the case names a fake claude here.
+process.env['BELLWETHER_LAUNCH_ID_BINARY'] = '';
 // Cline's directory holds the operator's session store, which agent_read and
 // the watcher read for an adopted cline child. A case that needs a store
 // writes its own here.

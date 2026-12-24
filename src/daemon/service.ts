@@ -52,8 +52,8 @@ export interface ParentService {
    * A roster this returns counts as sent.
    */
   roster?(named: string[]): RosterChild[] | undefined;
-  /** Clean up after a child that asked to be retired and has exited, as its exit would (issue #227). */
-  retire?(childId: string): void;
+  /** Clean up after a child that asked to be retired and has exited, as its exit would (issue #227). It settles once the cleanup ends. */
+  retire?(childId: string): Promise<void>;
   /** Start the wait for a teleport a child on another machine asked for, which the record now holds (issue #226). */
   teleport?(childId: string): void;
   /** Start the wait for a restart a child on another machine asked for, which the record now holds (issue #880). */
@@ -353,9 +353,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       });
       return due;
     },
-    retire: (childId) => {
-      void watcher.childStopped(childId);
-    },
+    retire: (childId) => watcher.childStopped(childId),
     teleport: (childId) => {
       armTeleportFor(teleportDeps, record.id, childId, restart);
     },

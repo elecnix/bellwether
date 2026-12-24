@@ -455,6 +455,8 @@ export class WatchSupervisor {
       stateDir,
       instance: instanceOf(record),
       ...(machines ? { machines } : {}),
+      // This daemon marks a resume it starts, so a plugin may ask the next one again (issue #971).
+      resumeMarks: true,
     });
     this.armStall(run);
     // A lines plugin says nothing about its health, so a start counts as running.

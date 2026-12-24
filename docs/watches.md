@@ -91,7 +91,7 @@ A command may name `{instance}` and `{stateDir}` in an argument. Bellwether fill
 
 Each frame is one line of JSON, 64 KiB at most.
 
-The daemon sends `init` first. It carries the watch's id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` with `hasCursor`, `since`, `stateDir` and `instance`. A daemon watch's `init` also carries `machines`, the other machines where the daemon holds child records. After that, the daemon sends `ack` once an event and its cursor are on disk. Other frames are `delivered` and `read` for a plugin with feedback, `call`, `resume-result`, `pause`, `resume` and `stop`, and `machines` when that list changes.
+The daemon sends `init` first. It carries the watch's id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` with `hasCursor`, `since`, `stateDir` and `instance`. A daemon watch's `init` also carries `machines`, the other machines where the daemon holds child records. From 0.1.49, `resumeMarks` says that the daemon marks each resume it starts. After that, the daemon sends `ack` once an event and its cursor are on disk. Other frames are `delivered` and `read` for a plugin with feedback, `call`, `resume-result`, `pause`, `resume` and `stop`, and `machines` when that list changes.
 
 The plugin sends `event` with `id`, `cursor`, `at`, `kind`, `text`, and optional `meta`, `coalesce` and `files`. Besides that, it sends `cursor` for progress with no event, `status` with `ok`, `degraded` or `waiting` and a reason, `heartbeat`, `result` for a call, `resume-request` for a preset with `mayResume`, and `done` with a reason.
 

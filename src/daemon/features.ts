@@ -151,6 +151,8 @@ const PR_RESUME = 545;
 
 /** The pull request that lets a person's answer bring a session back where its parent link says (issue #596). */
 const PR_RESUME_PERSON = 620;
+/** The pull request that marks each resume before it starts, so the next daemon runs one that waited (issue #971). */
+const PR_RESUME_MARKS = 1020;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
@@ -562,6 +564,14 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.41', {
     'resume-request.host': "A plugin names the machine a resume request starts the session on, so a person's request for a session no record answers brings it back as a root from its transcript on that machine, when the request carries no text.",
   }, [PR_RESUME_TRANSCRIPT]),
+  // The daemon marks a resume it starts, so a plugin may keep a request with
+  // no outcome and send it to the next daemon (issue #971). A plugin that hears
+  // no `resumeMarks` keeps none, and an older daemon ignores `asked`.
+  ...brought('argument', 6, '0.1.49', {
+    'init.resumeMarks': 'The daemon tells a watch plugin that it marks each resume it starts, so the plugin can send a request with no outcome to the next daemon under the same key, and a marked key never starts anything again.',
+    'resume-request.asked': 'A plugin says when a request was made, for one that waited before it reached the daemon. When an earlier start of the same session, one that is not a child, was cut off, a request made before that answer gets `cut off` too, and a later one may start the session.',
+    'resume-result.cut-off': 'The daemon refuses with `cut off` when an earlier daemon stopped while it started the session and herdr does not show it, and with `not started` when it could not record the start first.',
+  }, [PR_RESUME_MARKS]),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it
   // does not list the tool, and the adapter refuses it by name.

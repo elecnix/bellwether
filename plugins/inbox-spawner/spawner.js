@@ -23,14 +23,18 @@ export const INBOX_REASONS = ['no such agent', 'already live', 'consulted now', 
 const KEPT_STARTS = 500;
 const DETAIL_MAX = 500;
 const PROTOCOL = 1;
+/** How long a start with no outcome is asked again, which is as long as the inbox holds a queued one. */
+const ASK_AGAIN_MS = 24 * 60 * 60_000;
+/** The fields of a start request the plugin reads, and so the ones it keeps. */
+const START_FIELDS = ['type', 'id', 'key', 'card', 'harness', 'session', 'host', 'machine', 'by', 'at'];
 const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
 
 /**
- * @typedef {{ key: string, to: string, text: string, card?: string, by: 'person', host?: string }} ResumeRequest
+ * @typedef {{ key: string, to: string, text: string, card?: string, by: 'person', host?: string, asked?: string }} ResumeRequest
  * @typedef {{ outcome: 'resumed', paneId?: string, session?: string, text?: string } | { outcome: 'queued', position: number, reason: string } | { outcome: 'refused', reason: string }} ResumeAnswer
  * @typedef {Record<string, any> & { type: string }} Frame
  * @typedef {Record<string, unknown> & { type: string, id: string }} Step
- * @typedef {{ id: string, steps: Step[], at: string }} Kept
+ * @typedef {{ id: string, steps: Step[], at: string, start?: Frame, untold?: true }} Kept A start with no outcome keeps its request, so the next run of the plugin can ask again. `untold` stands until the inbox acknowledges the last step.
  * @typedef {{ url: string, token: string, id: string, hosts: string[], machines?: { host: string, id: string }[], inbox?: string, askedAgain?: boolean }} Pairing
  */
 
@@ -200,6 +204,17 @@ export function resumeRequestOf(start) {
 }
 
 /**
+ * When the person asked: the time on the inbox's request, which may have
+ * waited there for this spawner, and never later than the plugin took it.
+ * @param {Frame} start
+ * @param {string} taken
+ */
+function askedAt(start, taken) {
+  const at = typeof start['at'] === 'number' ? start['at'] : Number.NaN;
+  return at > 0 && at < Date.parse(taken) ? new Date(at).toISOString() : taken;
+}
+
+/**
  * The inbox's reason for a daemon refusal, `<reason>: <detail>`. The daemon
  * words a session file that has gone as a refusal of its own, and the plugin
  * names it `transcript gone`. A
@@ -239,6 +254,7 @@ export const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signa
  * @property {string} [machineId] This machine's key id, as your-attention stamps it; read or made from the key when absent. A key that cannot be read or made leaves the spawner serving its hosts by name.
  * @property {() => string[]} machines The other machines where this daemon has child records.
  * @property {(request: ResumeRequest, queued: (answer: ResumeAnswer) => void) => Promise<ResumeAnswer>} resume
+ * @property {boolean} [keepRequests] Whether the daemon marks a resume it starts, so a request with no outcome is kept for the next daemon.
  * @property {(state: 'ok' | 'degraded' | 'waiting', reason?: string) => void} status
  * @property {(line: string) => void} [log]
  * @property {AbortSignal} signal
@@ -269,6 +285,8 @@ export class InboxSpawner {
     this.startsFile = path.join(options.stateDir, 'starts.json');
     /** @type {Record<string, Kept>} */
     this.starts = readJson(this.startsFile) ?? {};
+    /** @type {Map<string, number>} The steps sent on this socket that the inbox has not acknowledged, by request id. */
+    this.unacked = new Map();
     /** @type {Map<string, Promise<void>>} The keys whose request is with the daemon now. */
     this.inFlight = new Map();
     /** @type {((frame: unknown) => void) | undefined} */
@@ -488,6 +506,8 @@ export class InboxSpawner {
         send({ type: 'spawner-hello', protocol: PROTOCOL, self: hosts.includes(this.self) ? this.self : hosts[0], hosts, ...(this.machineIds.length ? { machines: this.machineIds } : {}), harnesses: Object.keys(HARNESSES), capabilities: ['resume'], instance: this.instance });
         send({ type: 'start-state', requests: Object.values(this.starts).map((kept) => ({ id: kept.id, state: String(kept.steps.at(-1)?.type ?? '').replace(/^start-/, '') })) });
         this.send = send;
+        this.unacked.clear();
+        this.tellAgain();
         this.rehello = () => {
           rehello = true;
           ws.close(1000, 'the hosts changed');
@@ -495,6 +515,7 @@ export class InboxSpawner {
         beat = setInterval(() => send({ type: 'ping' }), this.o.pingMs ?? 20_000);
         this.o.status('ok');
         this.log(`connected to ${pairing.url} for ${hosts.join(', ')}`);
+        this.askAgain();
       });
       ws.addEventListener('message', (event) => {
         /** @type {Frame} */
@@ -505,7 +526,12 @@ export class InboxSpawner {
           return;
         }
         if (frame?.type === 'start') void this.handleStart(frame).catch((/** @type {Error} */ error) => this.log(`start ${String(frame['id'])}: ${error.message}`));
-        else if (frame?.type === 'error') this.log(`the inbox says: ${String(frame['error']).slice(0, 300)}`);
+        else if (frame?.type === 'ack') this.told(String(frame['id']));
+        else if (frame?.type === 'error') {
+          // The inbox holds no such request, so nobody waits for its last step.
+          if (typeof frame['id'] === 'string') this.told(frame['id']);
+          this.log(`the inbox says: ${String(frame['error']).slice(0, 300)}`);
+        }
       });
       ws.addEventListener('error', () => {});
       ws.addEventListener('close', (event) => {
@@ -524,15 +550,16 @@ export class InboxSpawner {
    * joins it. The daemon's own dedupe by key holds across a restart of this
    * plugin as well.
    * @param {Frame} start
+   * @param {boolean} [again] The plugin asks for a start it kept, whose steps the inbox has already.
    */
-  async handleStart(start) {
+  async handleStart(start, again = false) {
     if (typeof start['id'] !== 'string' || typeof start['key'] !== 'string') return;
     const key = start['key'];
     const kept = this.starts[key];
     if (kept) {
       kept.id = start['id'];
       this.keep();
-      for (const step of kept.steps) this.send?.({ ...step, id: kept.id });
+      if (!again) for (const step of kept.steps) this.tell(kept, step);
       if (FINAL_STEPS.includes(String(kept.steps.at(-1)?.type)) || this.inFlight.has(key)) return;
     }
     const request = resumeRequestOf(start);
@@ -540,20 +567,31 @@ export class InboxSpawner {
     this.starts[key] = record;
     const step = (/** @type {Record<string, unknown> & { type: string }} */ frame) => {
       record.steps.push({ ...frame, id: record.id });
+      if (FINAL_STEPS.includes(frame.type)) {
+        delete record.start;
+        record.untold = true;
+      }
       this.keep();
-      this.send?.({ ...frame, id: record.id });
+      this.tell(record, /** @type {Step} */ (record.steps.at(-1)));
     };
     if ('refused' in request) return step({ type: 'start-refused', ...request.refused });
     const byId = typeof start['machine'] === 'string' && this.machineIds.some((one) => one.id === start['machine']);
     if (!byId && start['host'] !== this.self && !this.hosts.includes(String(start['host']))) return step({ type: 'start-refused', reason: 'not allowed', detail: `this spawner does not serve ${cut(String(start['host']), 64)}, and the card carries no machine id it approved` });
+    if (this.o.keepRequests) record.start = /** @type {Frame} */ (Object.fromEntries(START_FIELDS.filter((field) => start[field] !== undefined).map((field) => [field, start[field]])));
+    this.keep();
     if (!record.steps.length) step({ type: 'start-accepted' });
     const work = this.o
-      .resume(request, (queued) => {
+      .resume({ ...request, ...(this.o.keepRequests ? { asked: askedAt(start, record.at) } : {}) }, (queued) => {
         if (queued.outcome === 'queued') step({ type: 'start-queued', position: queued.position, reason: queued.reason });
       })
       .then((answer) => {
         if (answer.outcome === 'resumed') step({ type: 'start-started', host: this.self, place: answer.paneId ? `pane ${answer.paneId}` : `session ${answer.session ?? start['session']}` });
-        else if (answer.outcome === 'refused') step({ type: 'start-refused', ...refusalOf(answer.reason) });
+        else if (answer.outcome === 'refused') {
+          const refusal = refusalOf(answer.reason);
+          // The card gives a refusal a fixed sentence and a failure our own words. A start that was cut
+          // off tells the person where to look, and one that never began says why, so both go as a failure.
+          step({ type: ['cut off', 'not started'].includes(refusal.reason) ? 'start-failed' : 'start-refused', ...refusal });
+        }
       })
       .catch((/** @type {Error} */ error) => step({ type: 'start-failed', reason: 'spawner error', detail: cut(error.message, DETAIL_MAX) }))
       .finally(() => this.inFlight.delete(key));
@@ -561,10 +599,75 @@ export class InboxSpawner {
     await work;
   }
 
-  /** Keep the newest keys on disk, so a restarted plugin lists them in `start-state` and answers a repeat. */
+  /**
+   * Ask the daemon again for each start with no outcome, under its own key. The daemon's line ends with
+   * the daemon, and the inbox sends no request again that `start-state` lists (issue #971). The daemon
+   * answers a key it has run with the first outcome, so no start runs twice.
+   */
+  askAgain() {
+    if (!this.o.keepRequests) return;
+    // The oldest goes first, so the daemon's line keeps the order the person asked in.
+    for (const [key, kept] of Object.entries(this.starts).sort((a, b) => a[1].at.localeCompare(b[1].at))) {
+      if (!kept.start || this.inFlight.has(key)) continue;
+      if (Date.now() - Date.parse(kept.at) > ASK_AGAIN_MS) {
+        delete kept.start;
+        const step = { type: 'start-failed', id: kept.id, reason: 'too old', detail: 'the request waited more than 24 hours, so the spawner dropped it. Ask again to start the session' };
+        kept.steps.push(step);
+        kept.untold = true;
+        this.tell(kept, step);
+        continue;
+      }
+      void this.handleStart({ ...kept.start, id: kept.id }, true).catch((/** @type {Error} */ error) => this.log(`start ${kept.id}: ${error.message}`));
+    }
+    try {
+      this.keep();
+    } catch (error) {
+      this.log(`could not keep the starts: ${/** @type {Error} */ (error).message}`);
+    }
+  }
+
+  /** Send each last step the inbox never acknowledged, for as long as it holds an open request. */
+  tellAgain() {
+    for (const kept of Object.values(this.starts)) {
+      if (!kept.untold) continue;
+      if (Date.now() - Date.parse(kept.at) > ASK_AGAIN_MS) delete kept.untold;
+      else this.tell(kept, /** @type {Step} */ (kept.steps.at(-1)));
+    }
+  }
+
+  /**
+   * Send a step, and count the acknowledgement it waits for.
+   * @param {Kept} kept
+   * @param {Step} step
+   */
+  tell(kept, step) {
+    if (!this.send) return;
+    this.unacked.set(kept.id, (this.unacked.get(kept.id) ?? 0) + 1);
+    this.send({ ...step, id: kept.id });
+  }
+
+  /**
+   * The inbox took one step of a request. Once it took every step sent, the last one needs no repeat on the next socket.
+   * @param {string} id
+   */
+  told(id) {
+    const left = (this.unacked.get(id) ?? 0) - 1;
+    if (left > 0) return void this.unacked.set(id, left);
+    this.unacked.delete(id);
+    const kept = Object.values(this.starts).find((one) => one.id === id);
+    if (!kept?.untold) return;
+    delete kept.untold;
+    try {
+      this.keep();
+    } catch (error) {
+      this.log(`could not keep the starts: ${/** @type {Error} */ (error).message}`);
+    }
+  }
+
+  /** Keep the newest keys on disk, and every start with no outcome, so a restarted plugin lists them in `start-state` and answers a repeat. */
   keep() {
     const entries = Object.entries(this.starts).sort((a, b) => b[1].at.localeCompare(a[1].at));
-    this.starts = Object.fromEntries(entries.slice(0, KEPT_STARTS));
+    this.starts = Object.fromEntries(entries.filter(([, kept], index) => index < KEPT_STARTS || kept.start));
     writePrivate(this.startsFile, this.starts);
   }
 }

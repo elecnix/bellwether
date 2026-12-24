@@ -22,6 +22,8 @@ interface Rig {
   machines: string[];
   answers: ((request: Request, queued: (answer: Answer) => void) => Promise<Answer>)[];
   /** How many listeners the spawner's abort signal holds. */
+  /** Whether the daemon said that it marks each resume it starts. */
+  keepRequests: boolean;
   listeners(): number;
   start(): { spawner: InboxSpawner; stop: () => Promise<void> };
 }
@@ -39,6 +41,7 @@ async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: Fa
     statuses: [],
     machines: [],
     answers: [],
+    keepRequests: true,
     listeners: () => (signal ? getEventListeners(signal, 'abort').length : 0),
     start() {
       const stop = new AbortController();
@@ -59,6 +62,7 @@ async function rig(t: test.TestContext, options: { stateDir?: string; inbox?: Fa
         WebSocket: globalThis.WebSocket,
         reconnectMs: 20,
         pairPollMs: 10,
+        keepRequests: self.keepRequests,
       });
       signal = stop.signal;
       const running = spawner.run();
@@ -128,15 +132,21 @@ test('a start resumes the session through the daemon once, and a second frame of
     { type: 'start-started', id: 's_example1', host: 'example-self', place: 'pane w1:p7' },
   ]);
   assert.equal(r.requests.length, 1);
-  assert.deepEqual({ ...r.requests[0], text: undefined }, { key: 'inbox:c1:1', to: 'session:claude-code-example-8d93', card: 'c1', by: 'person', host: 'example-self', text: undefined });
+  assert.equal((r.requests[0] as { asked?: string }).asked, new Date(1764694922000).toISOString(), 'the request says when the person asked, however long it waited in the inbox');
+  assert.deepEqual({ ...r.requests[0], text: undefined, asked: undefined }, { asked: undefined, key: 'inbox:c1:1', to: 'session:claude-code-example-8d93', card: 'c1', by: 'person', host: 'example-self', text: undefined });
   assert.equal(r.requests[0]?.text, '', 'the request carries no text of its own');
   r.inbox.start(start({ id: 's_example2' }));
   await r.inbox.until('the repeat', () => steps(r.inbox, 's_example2').length === 2);
   assert.deepEqual(steps(r.inbox, 's_example2').map((frame) => frame.type), ['start-accepted', 'start-started']);
   assert.equal(r.requests.length, 1, 'a key seen before starts nothing');
+  const before = Date.now();
+  r.inbox.start(start({ id: 's_example3', key: 'c3:1', at: before + 3_600_000 }));
+  await r.inbox.until('the request of a clock that runs ahead', () => r.requests.length === 2);
+  const ahead = Date.parse(String((r.requests[1] as { asked?: string }).asked));
+  assert.ok(ahead >= before && ahead <= Date.now(), 'which counts from when the plugin took it');
   r.inbox.closeSockets(1001, 'example restart');
   await r.inbox.until('start-state on the next hello', () => r.inbox.framesOf('start-state').length === 2);
-  assert.deepEqual(r.inbox.framesOf('start-state')[1]?.['requests'], [{ id: 's_example2', state: 'started' }]);
+  assert.deepEqual((r.inbox.framesOf('start-state')[1]?.['requests'] as { id: string }[]).find((one) => one.id === 's_example2'), { id: 's_example2', state: 'started' });
 });
 
 test('a start the daemon queues reports its place, then starts', async (t) => {
@@ -284,4 +294,125 @@ test('a machine key that cannot be read leaves the spawner pairing and serving i
   assert.equal(r.inbox.framesOf('spawner-hello')[0]?.['machines'], undefined);
   r.inbox.start(start());
   await r.inbox.until('the start', () => steps(r.inbox).at(-1)?.type === 'start-started');
+});
+
+const keptStart = (r: Rig, key = 'c1:1') => (JSON.parse(fs.readFileSync(path.join(r.stateDir, 'starts.json'), 'utf8')) as Record<string, { at: string; start?: Frame; steps: Frame[] }>)[key];
+
+test('a start with no outcome is asked again by the next run of the plugin, under its key, and its request leaves the file once answered', async (t) => {
+  const r = await rig(t);
+  const first = await paired(r);
+  r.answers.push((_request, queued) => {
+    queued({ outcome: 'queued', position: 1, reason: 'example line' });
+    return new Promise<Answer>(() => {});
+  });
+  r.inbox.start(start());
+  await r.inbox.until('start-queued', () => steps(r.inbox).length === 2);
+  assert.equal(keptStart(r)?.start?.['session'], 'example-8d93', 'the request waits on disk');
+  assert.equal(fs.statSync(path.join(r.stateDir, 'starts.json')).mode & 0o777, 0o600);
+  await first.stop();
+
+  r.start();
+  await r.inbox.until('the outcome', () => steps(r.inbox).some((frame) => frame.type === 'start-started'));
+  assert.equal(r.requests.length, 2);
+  assert.deepEqual(r.requests[1], r.requests[0], 'the same request, under the same key');
+  assert.deepEqual(steps(r.inbox).map((frame) => frame.type), ['start-accepted', 'start-queued', 'start-started'], 'no step goes twice');
+  assert.equal(keptStart(r)?.start, undefined, 'an answered request leaves the file');
+
+  r.inbox.closeSockets(1001, 'example restart');
+  await r.inbox.until('the next hello', () => r.inbox.framesOf('start-state').length === 3);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.requests.length, 2, 'a finished start is not asked again');
+});
+
+test('a socket that comes back while the daemon still works on a start asks nothing again', async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  r.answers.push(() => new Promise<Answer>(() => {}));
+  r.inbox.start(start());
+  await r.inbox.until('the request', () => r.requests.length === 1);
+  r.inbox.closeSockets(1001, 'example restart');
+  await r.inbox.until('the next hello', () => r.inbox.framesOf('start-state').length === 2);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.requests.length, 1);
+});
+
+test('a start older than a day is dropped, with a step that says so', async (t) => {
+  const r = await rig(t);
+  const first = await paired(r);
+  r.answers.push(() => new Promise<Answer>(() => {}));
+  r.inbox.start(start());
+  await r.inbox.until('the request', () => r.requests.length === 1);
+  await first.stop();
+  const file = path.join(r.stateDir, 'starts.json');
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, { at: string }>;
+  (kept['c1:1'] as { at: string }).at = new Date(Date.now() - 25 * 3_600_000).toISOString();
+  fs.writeFileSync(file, JSON.stringify(kept));
+
+  r.start();
+  await r.inbox.until('the last step', () => steps(r.inbox).some((frame) => frame.type === 'start-failed'));
+  assert.deepEqual(steps(r.inbox).at(-1), { type: 'start-failed', id: 's_example1', reason: 'too old', detail: 'the request waited more than 24 hours, so the spawner dropped it. Ask again to start the session' });
+  assert.equal(r.requests.length, 1, 'the daemon never hears of it');
+  assert.equal(keptStart(r)?.start, undefined);
+});
+
+test('a resume that was cut off reaches the card as a failure, in the words the daemon gave', async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  const said = 'the daemon stopped while it was starting writer, which may or may not run now. Look at herdr pane w1:p50. If the session does not run there, close that pane, then ask again';
+  r.answers.push(async () => ({ outcome: 'refused', reason: `cut off: ${said}` }));
+  r.inbox.start(start());
+  await r.inbox.until('the last step', () => steps(r.inbox).length === 2);
+  // The inbox prints a failure's detail as it stands (your-attention, web/start-line.js, `case 'failed'`), and only a fixed sentence for a refusal it lists.
+  assert.deepEqual(steps(r.inbox)[1], { type: 'start-failed', id: 's_example1', reason: 'cut off', detail: said });
+});
+
+test('under a daemon that leaves no mark on a resume, the plugin keeps no request and asks nothing again', async (t) => {
+  const r = await rig(t);
+  r.keepRequests = false;
+  const first = await paired(r);
+  r.answers.push(() => new Promise<Answer>(() => {}));
+  r.inbox.start(start());
+  await r.inbox.until('the request', () => r.requests.length === 1);
+  assert.equal(keptStart(r)?.start, undefined);
+  assert.equal((r.requests[0] as { asked?: string }).asked, undefined);
+  await first.stop();
+  r.start();
+  await r.inbox.until('the next hello', () => r.inbox.framesOf('start-state').length === 2);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.requests.length, 1);
+});
+
+test('an outcome that comes while the socket is down reaches the inbox on the next one, once', async (t) => {
+  const r = await rig(t);
+  const { spawner } = await paired(r);
+  let answer: (given: Answer) => void = () => {};
+  r.answers.push(() => new Promise<Answer>((resolve) => (answer = resolve)));
+  r.inbox.start(start());
+  await r.inbox.until('the request', () => r.requests.length === 1);
+  r.inbox.closeSockets(1001, 'example restart');
+  while (spawner.send) await new Promise((resolve) => setImmediate(resolve));
+  answer({ outcome: 'resumed', paneId: 'w1:p50', session: 'example-session', text: 'resumed' });
+  await r.inbox.until('the outcome', () => steps(r.inbox).some((frame) => frame.type === 'start-started'));
+  const hellos = r.inbox.framesOf('start-state').length;
+  r.inbox.closeSockets(1001, 'example restart');
+  await r.inbox.until('another hello', () => r.inbox.framesOf('start-state').length > hellos);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(steps(r.inbox).filter((frame) => frame.type === 'start-started').length, 1, 'an acknowledged step goes once');
+});
+
+test('five hundred newer starts do not push out a start with no outcome', async (t) => {
+  const r = await rig(t);
+  const first = await paired(r);
+  r.answers.push(() => new Promise<Answer>(() => {}));
+  r.inbox.start(start());
+  await r.inbox.until('the request', () => r.requests.length === 1);
+  await first.stop();
+  const file = path.join(r.stateDir, 'starts.json');
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+  for (let n = 0; n < 500; n += 1) kept[`c-new-${n}:1`] = { id: `s_new${n}`, at: new Date(Date.now() + 60_000).toISOString(), steps: [{ type: 'start-started', id: `s_new${n}` }] };
+  fs.writeFileSync(file, JSON.stringify(kept));
+  r.answers.push(() => new Promise<Answer>(() => {}));
+  r.start();
+  await r.inbox.until('the request again', () => r.requests.length === 2);
+  assert.ok(keptStart(r)?.start, 'it still waits on disk');
 });

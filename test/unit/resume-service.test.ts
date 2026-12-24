@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { HerdrApiError, HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { parentId } from '../../src/core/paths.ts';
@@ -19,7 +20,10 @@ import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { ResumeService, type Requester, type ResumeAnswer } from '../../src/daemon/resume-service.ts';
 import type { WatchService } from '../../src/daemon/watch-service.ts';
 import type { WatchEvent } from '../../src/core/watch-types.ts';
+import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { fakeWorld } from '../fixtures/fake-world.ts';
 import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
+import { until } from '../fixtures/until.ts';
 
 const trusted: Requester = { plugin: 'example-inbox', mayResume: true, sees: () => true };
 
@@ -477,3 +481,294 @@ test('a start the request names for another machine keeps no such agent even whe
   assert.deepEqual(children, []);
   assert.deepEqual(sessions, []);
 });
+
+// A resume that its daemon left halfway: the key keeps a mark, and the next
+// daemon looks for the session before it answers a repeat of that key.
+
+type Pane = { paneId: string; agent?: string; agentSessionId?: string; formerId?: string };
+
+/** A herdr that lists `panes`, and finds a moved pane by the id it had before, as `pane.get` does. */
+const herdrOf = (panes: () => Pane[]): never =>
+  ({
+    paneList: async () => panes(),
+    paneGet: async (id: string) => {
+      const found = panes().find((pane) => pane.paneId === id || pane.formerId === id);
+      if (!found) throw new HerdrApiError('pane_not_found', `no pane ${id}`);
+      return found;
+    },
+  }) as never;
+
+/** One daemon's service over the store both share: `cut` leaves a resume where its daemon stopped, before or after the pane is known. */
+function daemonOf(panes: () => Pane[], cut?: 'before-pane' | 'after-pane', now?: () => number): { service: ResumeService; started: string[] } {
+  const started: string[] = [];
+  const service = new ResumeService({
+    watches: { deliver: () => {} } as unknown as WatchService,
+    clientFor: async () => herdrOf(panes),
+    ...(now ? { now } : {}),
+    reading: () => ({ at: 'now', load: 0.1 }),
+    resumeChild: async (holder, target, onPane) => {
+      started.push(target.id);
+      if (cut === 'before-pane') return new Promise<never>(() => {});
+      // As src/core/resume.ts writes it: the run first, then the pane, and from there on the record shows no exit.
+      upsertChild(holder.id, { ...target, paneId: '' });
+      onPane?.('w1:p50');
+      upsertChild(holder.id, { ...target, paneId: 'w1:p50', exitedAt: undefined });
+      if (cut === 'after-pane') return new Promise<never>(() => {});
+      return { paneId: 'w1:p50', session: String(target.session?.value), text: 'resumed' };
+    },
+    resumeSession: async (record) => {
+      started.push(record.id);
+      if (cut) return new Promise<never>(() => {});
+      return { session: 'example-root', text: 'resumed' };
+    },
+  });
+  return { service, started };
+}
+
+async function cutShort(service: ResumeService, started: string[], request: { key: string; to: string }): Promise<void> {
+  void service.request({ ...request, text: '' }, trusted);
+  while (!started.length) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+const withSession = (id: string) => child(id, { session: { kind: 'id', value: `example-${id}` } });
+
+test('a resume cut off after its harness started is answered as resumed, and nothing starts again', async () => {
+  setup([withSession('c-cut-runs')]);
+  const request = { key: 'cut-runs', to: 'child:c-cut-runs' };
+  const first = daemonOf(() => [], 'after-pane');
+  await cutShort(first.service, first.started, request);
+  const next = daemonOf(() => [{ paneId: 'w1:p50', agent: 'claude', agentSessionId: 'example-c-cut-runs' }]);
+  const answer = await next.service.request({ ...request, text: '' }, trusted);
+  assert.equal(answer.outcome, 'resumed', JSON.stringify(answer));
+  assert.equal((answer as { paneId?: string }).paneId, 'w1:p50');
+  assert.deepEqual(next.started, []);
+  assert.deepEqual(await next.service.request({ ...request, text: '' }, trusted), answer, 'and the key keeps that answer');
+});
+
+test('a cut start ends as cut off and starts no second copy, whether its pane is there, gone, moved or was never opened', async () => {
+  const cases: { id: string; cut: 'before-pane' | 'after-pane'; panes: Pane[] }[] = [
+    { id: 'c-cut-there', cut: 'after-pane', panes: [{ paneId: 'w1:p50' }] },
+    { id: 'c-cut-gone', cut: 'after-pane', panes: [{ paneId: 'w1:p1' }] },
+    { id: 'c-cut-moved', cut: 'after-pane', panes: [{ paneId: 'w2:p3', formerId: 'w1:p50' }] },
+    { id: 'c-cut-early', cut: 'before-pane', panes: [] },
+  ];
+  setup(cases.map((one) => withSession(one.id)));
+  for (const { id, cut, panes } of cases) {
+    const request = { key: id, to: `child:${id}` };
+    const first = daemonOf(() => [], cut);
+    await cutShort(first.service, first.started, request);
+    const next = daemonOf(() => panes);
+    const answer = (await next.service.request({ ...request, text: '' }, trusted)) as { outcome: string; reason: string };
+    assert.match(answer.reason ?? answer.outcome, new RegExp(`^cut off: .*worker-${id}, which may or may not run now`), id);
+    if (id === 'c-cut-moved') assert.match(answer.reason, /Its pane was w2:p3\./, 'the text gives the id the pane has now');
+    assert.deepEqual(await next.service.request({ ...request, text: '' }, trusted), answer, 'and the key keeps that answer');
+    // Another request finds the record of a start that got as far as its pane.
+    if (cut === 'after-pane') assert.match(((await next.service.request({ ...request, key: `${id}-new`, text: '' }, trusted)) as { reason: string }).reason, /^already live: .*look for the tab of .*run `bellwether list`/, id);
+    assert.deepEqual(next.started, [], id);
+  }
+});
+
+test('a resume cut off where nothing shows whether a harness started is refused, and the reason says where to look', async () => {
+  setup([withSession('c-cut-unsure')]);
+  const request = { key: 'cut-unsure', to: 'child:c-cut-unsure' };
+  const first = daemonOf(() => [], 'after-pane');
+  await cutShort(first.service, first.started, request);
+  const next = daemonOf(() => [{ paneId: 'w1:p50' }]);
+  const answer = await next.service.request({ ...request, text: '' }, trusted);
+  assert.deepEqual(answer, { outcome: 'refused', reason: 'cut off: the daemon stopped while it was starting worker-c-cut-unsure, which may or may not run now. Its pane was w1:p50. Look for the tab of worker-c-cut-unsure in herdr, also under another pane id. If the session does not run, close its own pane if that is still open, run `bellwether list` in a terminal on this machine, then ask again' });
+  assert.deepEqual(next.started, []);
+
+  const deaf = daemonOf(() => { throw new Error('example: herdr is gone'); });
+  setup([withSession('c-cut-deaf')]);
+  const second = daemonOf(() => [], 'after-pane');
+  await cutShort(second.service, second.started, { key: 'cut-deaf', to: 'child:c-cut-deaf' });
+  const unheard = (await deaf.service.request({ key: 'cut-deaf', to: 'child:c-cut-deaf', text: '' }, trusted)) as { reason: string };
+  assert.match(unheard.reason, /^cut off: .*herdr did not answer/);
+  assert.deepEqual(deaf.started, []);
+});
+
+test('a root session has no pane on its mark, so a cut resume of one starts again only when a person asks again', async () => {
+  const root = saveParent({ ...emptyParent('claude-code', 'example-root', os.tmpdir(), {}), host: hostName() });
+  const request = { key: 'cut-root', to: `session:${root.id}` };
+  const first = daemonOf(() => [], 'before-pane');
+  await cutShort(first.service, first.started, request);
+  const next = daemonOf(() => []);
+  const answer = (await next.service.request({ ...request, text: '' }, trusted)) as { outcome: string; reason: string };
+  assert.equal(answer.outcome, 'refused');
+  assert.match(answer.reason, /^cut off: .*Look for session example-root in herdr/);
+  assert.deepEqual(next.started, []);
+});
+
+test('a resume whose mark cannot be written does not start', async () => {
+  setup([withSession('c-unmarked')]);
+  const real = store();
+  const started: string[] = [];
+  const service = new ResumeService({
+    store: () => new Proxy(real, { get: (target, key) => (key === 'putMeta' ? () => { throw new Error('example: no space left') } : (Reflect.get(target, key) as unknown)) }),
+    watches: { deliver: () => {} } as unknown as WatchService,
+    clientFor: async () => ({ paneList: async () => [] }) as never,
+    reading: () => ({ at: 'now', load: 0.1 }),
+    resumeChild: async (_holder, target) => {
+      started.push(target.id);
+      return { text: 'resumed' };
+    },
+  });
+  const answer = (await service.request({ key: 'unmarked', to: 'child:c-unmarked', text: '' }, trusted)) as { outcome: string; reason: string };
+  assert.equal(answer.outcome, 'refused');
+  assert.match(answer.reason, /^not started: .*no space left/);
+  assert.deepEqual(started, []);
+});
+
+test('a cut resume leaves alone a child that another act brought back since, whose pane shows no session yet', async () => {
+  setup([withSession('c-cut-taken')]);
+  const request = { key: 'cut-taken', to: 'child:c-cut-taken' };
+  const first = daemonOf(() => [], 'before-pane');
+  await cutShort(first.service, first.started, request);
+  const holder = listParents().find((parent) => parent.children.some((entry) => entry.id === 'c-cut-taken'));
+  assert.ok(holder);
+  upsertChild(holder.id, { ...withSession('c-cut-taken'), paneId: 'w1:p77', exitedAt: undefined });
+  const next = daemonOf(() => [{ paneId: 'w1:p77', agent: 'claude' }]);
+  const answer = await next.service.request({ ...request, text: '' }, trusted);
+  assert.deepEqual(answer, { outcome: 'refused', reason: 'already live: worker-c-cut-taken (child c-cut-taken) still runs in pane w1:p77. If you see nothing there: look for the tab of worker-c-cut-taken in herdr, also under another pane id. If the session does not run, close its own pane if that is still open, run `bellwether list` in a terminal on this machine, then ask again' });
+  assert.deepEqual(next.started, []);
+});
+
+test('a second request for a root whose start was cut starts no second copy, and one made after the person read so does', async () => {
+  const root = saveParent({ ...emptyParent('claude-code', 'example-root-two', os.tmpdir(), {}), host: hostName() });
+  const to = `session:${root.id}`;
+  let clock = Date.parse('2026-01-01T10:00:00.000Z');
+  const now = (): number => (clock += 1_000);
+  const first = daemonOf(() => [], 'before-pane', now);
+  await cutShort(first.service, first.started, { key: 'two-a', to });
+  const waited = new Date(now()).toISOString();
+  const next = daemonOf(() => [], undefined, now);
+  // The one that waited in line is asked first, and nobody has asked for the cut one yet.
+  const b = (await next.service.request({ key: 'two-b', to, text: '', asked: waited }, trusted)) as { outcome: string; reason: string };
+  assert.match(b.reason ?? b.outcome, /^cut off: .*for another request.*Look for it in herdr/);
+  assert.match(((await next.service.request({ key: 'two-a', to, text: '' }, trusted)) as { reason: string }).reason, /^cut off: /);
+  const later = (await next.service.request({ key: 'two-c', to, text: '', asked: waited }, trusted)) as { outcome: string; reason: string };
+  assert.match(later.reason ?? later.outcome, /^cut off: /, 'the answer to the first key does not free the others that waited');
+  assert.deepEqual(next.started, []);
+  assert.equal((await next.service.request({ key: 'two-d', to, text: '' }, trusted)).outcome, 'resumed', 'a request the person made since passes');
+  assert.deepEqual(next.started, [root.id]);
+});
+
+/** Every refusal a marked key can get before anything looks for its session. A new one belongs in this table. */
+const BEFORE_THE_LOOK: readonly { name: string; reason: RegExp; inLine?: 'waits too long' | 'record goes'; to?: string; requester?: Partial<Requester> }[] = [
+  { name: 'the plugin may not resume any more', reason: /^not allowed: .* may not resume/, requester: { mayResume: false } },
+  { name: 'the plugin may not see the session any more', reason: /^not allowed: the visibility of plugin/, requester: { sees: () => false } },
+  { name: 'nothing answers to the target now', reason: /^no such agent: nothing on this machine/, to: 'session:example-nobody' },
+  { name: 'nothing answers to the target once a place frees', reason: /^no such agent: nothing on this machine/, inLine: 'record goes' },
+  { name: 'the request waited too long in line', reason: /^machine busy: the request waited 15 minutes/, inLine: 'waits too long' },
+];
+
+test('a refusal given before the look keeps the mark of a cut root, so no other request starts a second harness', async (t) => {
+  for (const [n, row] of BEFORE_THE_LOOK.entries()) {
+    await t.test(row.name, async () => {
+      const name = `example-root-early-${n}`;
+      const root = saveParent({ ...emptyParent('claude-code', name, os.tmpdir(), {}), host: hostName() });
+      const to = `session:${root.id}`;
+      let clock = Date.parse('2026-01-01T10:00:00.000Z');
+      const now = (): number => (clock += 1_000);
+      const first = daemonOf(() => [], 'before-pane', now);
+      await cutShort(first.service, first.started, { key: `${name}-a`, to });
+      assert.deepEqual(first.started, [root.id], 'the first daemon started a harness and stopped');
+
+      const kids = [`c-early-${n}-1`, `c-early-${n}-2`];
+      setup(kids.map((id) => child(id)));
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const starts: string[] = [];
+      let holding = 0;
+      const next = new ResumeService({
+        watches: { deliver: () => {} } as unknown as WatchService,
+        clientFor: async () => herdrOf(() => []),
+        now,
+        reading: () => ({ at: 'now', load: 0.1 }),
+        resumeChild: async () => {
+          holding += 1;
+          await held;
+          return { paneId: 'w1:p9', session: 'example-held', text: 'resumed' };
+        },
+        resumeSession: async (record) => {
+          starts.push(record.id);
+          return { session: name, text: 'resumed' };
+        },
+      });
+      const again = { key: `${name}-a`, to, text: '' };
+      let answer: ResumeAnswer;
+      if (row.inLine) {
+        const busy = kids.map((id) => next.request({ key: `${name}-${id}`, to: `child:${id}`, text: '' }, trusted));
+        await until('both places to be taken', () => holding === 2);
+        const waiting = next.request(again, trusted);
+        if (row.inLine === 'waits too long') clock += 16 * 60_000;
+        else store().removeParent(root.id);
+        release();
+        answer = await waiting;
+        await Promise.all(busy);
+        if (row.inLine === 'record goes') saveParent(root);
+      } else {
+        answer = await next.request({ ...again, ...(row.to ? { to: row.to } : {}) }, { ...trusted, ...row.requester });
+      }
+      assert.match((answer as { reason: string }).reason, row.reason);
+
+      const other = (await next.request({ key: `${name}-b`, to, text: '' }, trusted)) as { outcome: string; reason: string };
+      assert.deepEqual(starts, [], 'another request started a second harness on the session');
+      assert.match(other.reason, /^cut off: .*for another request/);
+      assert.match(((await next.request(again, trusted)) as { reason: string }).reason, /^cut off: /, 'a repeat of the first key says where to look');
+    });
+  }
+});
+
+test('a session the person opened in a pane of their own is answered as resumed, and its holder hears no false notice', async () => {
+  setup([withSession('c-cut-own')]);
+  const request = { key: 'cut-own', to: 'child:c-cut-own' };
+  const first = daemonOf(() => [], 'before-pane');
+  await cutShort(first.service, first.started, request);
+  const holder = listParents().find((parent) => parent.children.some((entry) => entry.id === 'c-cut-own'));
+  assert.ok(holder);
+  const next = daemonOf(() => [{ paneId: 'w1:p88', agent: 'claude', agentSessionId: 'example-c-cut-own' }]);
+  assert.equal((await next.service.request({ ...request, text: '' }, trusted)).outcome, 'resumed');
+  assert.equal((store().reportsSince(holder.id, { bytes: 0, units: 0 })?.reports ?? []).filter((report) => report.resumed?.childId === 'c-cut-own').length, 0);
+});
+
+test('the packaged resume puts the pane on the mark before the harness starts', async (t) => {
+  const world = fakeWorld('w1');
+  let held = false;
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request), wait: (request) => (['agent.start', 'pane.send_input'].includes(request.method) ? ((held = true), new Promise<void>(() => {})) : undefined) });
+  t.after(() => fake.stop());
+  setup([withSession('c-wired')]);
+  const service = new ResumeService({ watches: { deliver: () => {} } as unknown as WatchService, clientFor: async () => new HerdrClient({ socketPath: fake.socketPath }), reading: () => ({ at: 'now', load: 0.1 }) });
+  void service.request({ key: 'wired', to: 'child:c-wired', text: '' }, trusted);
+  await until('the start command', () => held);
+  const mark = store().meta<{ began?: { paneId?: string } }>('resume', 'wired')?.began;
+  assert.ok(mark?.paneId, 'the mark names the pane by the time a start command goes out');
+});
+
+test('a request that says it was made after it arrived counts from its arrival', async () => {
+  const root = saveParent({ ...emptyParent('claude-code', 'example-root-clock', os.tmpdir(), {}), host: hostName() });
+  const to = `session:${root.id}`;
+  let clock = Date.parse('2026-01-01T10:00:00.000Z');
+  const now = (): number => clock;
+  const first = daemonOf(() => [], 'before-pane', now);
+  await cutShort(first.service, first.started, { key: 'clock-a', to });
+  const next = daemonOf(() => [], undefined, now);
+  await next.service.request({ key: 'clock-a', to, text: '' }, trusted);
+  const ahead = (await next.service.request({ key: 'clock-b', to, text: '', asked: '2026-01-02T00:00:00.000Z' }, trusted)) as { outcome: string; reason: string };
+  assert.match(ahead.reason ?? ahead.outcome, /^cut off: /);
+  clock += 1_000;
+  assert.equal((await next.service.request({ key: 'clock-c', to, text: '' }, trusted)).outcome, 'resumed');
+});
+
+test('a cut start whose pane moved to another workspace is still the child, and its holder hears that it is back', async () => {
+  setup([withSession('c-cut-away')]);
+  const request = { key: 'cut-away', to: 'child:c-cut-away' };
+  const first = daemonOf(() => [], 'after-pane');
+  await cutShort(first.service, first.started, request);
+  const holder = listParents().find((parent) => parent.children.some((entry) => entry.id === 'c-cut-away'));
+  assert.ok(holder);
+  const next = daemonOf(() => [{ paneId: 'w2:p3', formerId: 'w1:p50', agent: 'claude', agentSessionId: 'example-c-cut-away' }]);
+  assert.equal((await next.service.request({ ...request, text: '' }, trusted)).outcome, 'resumed');
+  assert.equal((store().reportsSince(holder.id, { bytes: 0, units: 0 })?.reports ?? []).filter((report) => report.resumed?.childId === 'c-cut-away').length, 1);
+});
+

@@ -16,6 +16,8 @@ await runPlugin(async (host) => {
     resume: (request, queued) => host.resume(request, queued),
     status: (state, reason) => host.status(state, reason),
     signal: host.signal,
+    // An older daemon leaves no mark on a resume it was starting, so a repeat to the next one could start a second copy.
+    keepRequests: host.init.resumeMarks === true,
     WebSocket: globalThis.WebSocket,
   });
   host.onMachines(() => spawner.machinesChanged());

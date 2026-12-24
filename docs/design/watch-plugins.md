@@ -271,9 +271,9 @@ A resume runs on the machine with the agent's record and its worktree, the daemo
 
 - **Load.** A resume is a spawn. It runs under the machine band policy in [load](../load.md), and a machine in `high` refuses with the band and the reading.
 - **Cap.** At most two resumes run at once on one machine (`RESUME_CAP`). A request over the cap queues, and it says where it stands.
-- **One live copy.** A resume never starts a second copy of a session that still runs. The daemon checks the registry, the pane named on the record, and the harness's own session store before it starts anything.
+- **One live copy.** A resume never starts a second copy of a session that herdr shows in a pane. The daemon checks the registry and herdr's panes before it starts anything.
 - **Dedupe.** Each request has a key, which the plugin sets from the card id and the answer's id. The daemon keeps the last 1,000 keys or a day, whichever is longer, and a repeated key returns the first outcome instead of resuming again. When two answers arrive for one card, the agent resumes once.
-- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now` or `not allowed`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it.
+- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now`, `not allowed`, `cut off` or `not started`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it. When a daemon ends with a request in line, nobody answers it. So the plugin keeps the request, and sends it to the next daemon under the same key.
 
 ### The resumed message
 
@@ -297,7 +297,7 @@ The daemon sends to a supervised plugin:
 
 | Frame | Meaning |
 | --- | --- |
-| `init` | First frame. Watch id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` or none, `since`, and `stateDir`, a directory of the plugin's own under the Bellwether home |
+| `init` | First frame. Watch id and name, the owner's registry id as `owner`, `params`, `secrets`, the last committed `cursor` or none, `since`, `stateDir`, a directory of the plugin's own under the Bellwether home, and `resumeMarks` when the daemon marks each resume it starts |
 | `ack` | The event with this id and its cursor are on disk |
 | `delivered`, `read` | The event arrived at the session, then the model, for a plugin with `feedback` |
 | `call` | A request id, a tool name and its arguments, already validated against the manifest |
@@ -315,7 +315,7 @@ A supervised plugin sends:
 | `status` | `ok`, `degraded`, or `waiting`, with a reason |
 | `heartbeat` | Still alive, with nothing to say |
 | `result` | The answer to a `call`, with `ok` and a text or an error |
-| `resume-request` | `key`, `to`, `text`, an optional `card`, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent, when the preset sets `mayResume` |
+| `resume-request` | `key`, `to`, `text`, an optional `card`, an optional `asked` that says when somebody made the request, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent, when the preset sets `mayResume` |
 | `done` | The source ended, with a reason |
 
 A supervised plugin may have up to 32 events without an `ack` in flight, and waits once the window fills. It emits events in cursor order. It exits when its standard input closes, so a daemon that exits takes its plugins with it.
@@ -326,7 +326,7 @@ An attached plugin sends `plugin-hello` first, with `name`, `token`, `protocol`,
 | --- | --- |
 | `plugin-tools` | The full tool list again, after a change |
 | `message` | `id`, `to`, `text`, `at` and optional `meta` |
-| `resume-request` | `key`, `to`, `text`, an optional `card`, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent |
+| `resume-request` | `key`, `to`, `text`, an optional `card`, an optional `asked` that says when somebody made the request, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent |
 | `heartbeat` | Still alive |
 | `tool-result` | The answer to a `tool-call`, with `ok` and a text or an error |
 | `bye` | Closing on purpose |

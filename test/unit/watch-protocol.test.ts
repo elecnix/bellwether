@@ -90,3 +90,10 @@ test('a resume-request carries by: person and nothing else in by, and the host a
   assert.deepEqual(parsePluginFrame(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes' })), { type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes' });
   assert.throws(() => parsePluginFrame(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: 'yes', by: 'agent' })), /by is person or absent/);
 });
+
+test('a resume-request carries the time its plugin took it in UTC, and drops a value that is no time (issue #971)', () => {
+  const frame = (asked: unknown) => parsePluginFrame(JSON.stringify({ type: 'resume-request', key: 'c1:a1', to: 'session:x', text: '', asked })) as { asked?: string };
+  assert.equal(frame('2026-01-01T12:00:00+02:00').asked, '2026-01-01T10:00:00.000Z');
+  assert.equal('asked' in frame('example'), false);
+  assert.equal('asked' in frame(5), false);
+});

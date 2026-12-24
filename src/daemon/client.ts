@@ -10,7 +10,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { BELLWETHER_BUILD_ID, BELLWETHER_PACKAGE_DIR, BELLWETHER_VERSION } from '../core/version.ts';
 import { missingFeatureMessage, featureNamed, serves, unservedArgument, unservedSessionRestart, type DaemonOffer } from './features.ts';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type DaemonReply, type DaemonRequest, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type AdoptRequest, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_DAEMON_PROTOCOL, formatRequest, type CompactAckRequest, type CompactPush, type DaemonReply, type DaemonRequest, type InboxMessage, type MessageAckRequest, type ObserveRequest, type ObservingReply, type ParentHello, type AdoptRequest, type KnowledgeRequest, type RelayHostState, type ReportRequest, type ServedTool, type SessionsReply, type TopologyPush, type WatchEventPush } from './protocol.ts';
 import type { SecretDelivery } from '../core/secrets.ts';
 import { fallbackTools } from '../integrations/tool-definitions.ts';
 import { isAlive, readLock, type DaemonStarter } from './lock.ts';
@@ -238,6 +238,9 @@ export class DaemonClient {
   private readonly watchHandlers = new Set<(push: WatchEventPush) => void>();
   /** Watch events that arrived before the adapter set its handler, as the hello's replay does. */
   private readonly heldWatchEvents: WatchEventPush[] = [];
+  private readonly compactHandlers = new Set<(push: CompactPush) => void>();
+  /** Compact pushes that arrived before the adapter set its handler. */
+  private readonly heldCompact: CompactPush[] = [];
   private sequence = 0;
   private stopped = false;
   private reconnecting = false;
@@ -592,6 +595,26 @@ export class DaemonClient {
   /** Tell the daemon the harness holds a watch event, or the model has it. */
   watchAck(watchId: string, eventId: string, outcome: 'queued' | 'read'): void {
     const line = formatRequest({ type: 'watch-ack', watchId, eventId, outcome });
+    if (!this.connection) {
+      this.unsentAcks.push(line);
+      return;
+    }
+    this.write(line);
+  }
+
+  /**
+   * Hear the daemon ask this session to compact itself (agent_compact). The
+   * daemon pushes one only to a session whose hello accepts `compact`.
+   */
+  onCompact(handler: (push: CompactPush) => void): () => void {
+    this.compactHandlers.add(handler);
+    for (const held of this.heldCompact.splice(0)) handler(held);
+    return () => this.compactHandlers.delete(handler);
+  }
+
+  /** Tell the daemon what became of a compact push: pi finished the compaction, or could not run one. */
+  compactAck(id: string, outcome: CompactAckRequest['outcome'], detail: { reason?: string; tokensBefore?: number; tokensAfter?: number } = {}): void {
+    const line = formatRequest({ type: 'compact-ack', id, outcome, ...detail });
     if (!this.connection) {
       this.unsentAcks.push(line);
       return;
@@ -1021,6 +1044,21 @@ export class DaemonClient {
         return;
       }
       for (const handler of this.messageHandlers) handler(message, replay);
+      return;
+    }
+    if (reply.type === 'compact') {
+      const push = reply as unknown as CompactPush;
+      if (typeof push.id !== 'string' || !push.id) {
+        this.warnOnce('compact-shape', 'the daemon sent a compact push without an id; it was ignored');
+        return;
+      }
+      const normalized: CompactPush = { type: 'compact', id: push.id, ...(typeof push.instructions === 'string' && push.instructions ? { instructions: push.instructions } : {}) };
+      if (!this.compactHandlers.size) {
+        if (this.parent.accepts?.includes('compact')) this.heldCompact.push(normalized);
+        else this.compactAck(normalized.id, 'failed', { reason: 'this session has no handler for compaction' });
+        return;
+      }
+      for (const handler of this.compactHandlers) handler(normalized);
       return;
     }
     if (reply.type === 'watch-event') {
@@ -1753,6 +1791,36 @@ export async function daemonConsult(request: { target: string; from?: string; pa
  * the session in its registry or its relay records. Resolves with the daemon's
  * answer, which names the entry and what a reader sees beside it.
  */
+/**
+ * Push lines to the daemon: `bellwether knowledge put`. Each of at most
+ * `KNOWLEDGE_PUT_BATCH_MAX` entries is one JSON line, and the daemon answers
+ * one outcome per line, in order, as JSON text.
+ */
+export async function postKnowledgePuts(entries: Record<string, unknown>[], ifAbsent: boolean, options: ConnectOptions = {}): Promise<string> {
+  const home = options.home ?? bellwetherHome();
+  const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
+  await ensureDaemon(home, socketPath, options.entry, options.log);
+  const line = formatRequest({ type: 'knowledge-put', id: 'kp1', ifAbsent, entries });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const reply = await askOnce(socketPath, line, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (reply.type === 'result' && reply.retry) {
+      await waitWhileMarkerHeld(startingMarker(home), Date.now() + HANDOVER_TIMEOUT_MS);
+      continue;
+    }
+    if (reply.type === 'result') {
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.text ?? '';
+    }
+    if (reply.type === 'error' && reply.code === 'unknown_type') {
+      const lock = readLock(home);
+      throw new Error(missingFeatureMessage('knowledge-put', { protocol: lock?.protocol ?? 0, ...versionOf(lock) }));
+    }
+    if (reply.type === 'error') throw new Error(`${reply.code}: ${reply.message}`);
+    throw new Error(`the daemon answered ${reply.type} to a knowledge push`);
+  }
+  throw new Error(`the daemon on ${socketPath} did not take the knowledge push`);
+}
+
 export async function postKnowledge(knowledge: KnowledgeRequest['knowledge'], options: ConnectOptions = {}): Promise<string> {
   const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);

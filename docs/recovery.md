@@ -71,6 +71,14 @@ Pi sessions restart with the file under `~/.pi/agent/sessions` passed to `--sess
 
 Both harnesses also load their own list from the machine's channel config in `~/.config/bellwether/config.json`, so an entry added there once arrives in every future session of that harness, and a restart adds or removes an entry for one target with `add_channels` and `remove_channels`. The record keeps what the restart decided, so later restarts load the same entries, and the reply prints the launch line it built. Bellwether refuses a change to a harness whose launch takes no channel, and a pi removal says what pi's own settings still load. [channels.md](channels.md) gives the forms, the commands and the refusals.
 
+### Launch arguments a restart adds or removes
+
+A spawn or a resume gives the harness arguments that go last on its launch line, and the record keeps them as `argPlan` so every later restart and resume launches them again (issue [#884](https://github.com/elecnix/bellwether/issues/884)). A restart changes them for a child, a parent session, itself or a child on another machine, through `add_args` and `remove_args`, and `bellwether restart TARGET` offers `--add-arg` and `--remove-arg`. `add_args` takes arguments as the harness reads them, with a flag and its value either as two entries or as one `--flag=value` entry. An added flag replaces the value on the line, so the flag appears once. `remove_args` takes a flag alone, and the removal drops every occurrence together with all its values, in either form. For a flag such as `--add-dir`, which takes a list, that means every word up to the next flag. Bellwether refuses to remove or replace a flag it doesn't know when a word follows it, because the harness could take a leftover word as a prompt. A resume refuses the same way when its `args` repeat such a flag after a restart added or removed it. Bellwether refuses both a removal of a flag that is absent and an argument that Bellwether itself writes. Such a failure tells the caller which parameter to pass instead: `model`, `via`, `provider` or `add_channels`. Bellwether keeps those flags because the launch breaks without them: `--resume`, `--session-id` and `--continue` name which session the harness reopens, and the channel flags load the session's own channel. Bellwether passes `--settings` and `--mcp-config` through. Bellwether reads a `--settings` document where the caller names it, keeps it on the plan as inline JSON and merges it into the child's own settings file at every launch, because Claude Code keeps only the last `--settings` on its line. Each `--mcp-config` goes on the line next to the configuration Bellwether writes for the child's own server. `agent_list` prints a `launch args:` line for each child whose arguments differ from its spawn, and `bellwether doctor` prints an `info` line for each such session.
+
+A restart doesn't judge what a flag allows, and it runs for any caller, near or far: the session itself, its parent or another session. A flag such as `--dangerously-skip-permissions`, a wider `--permission-mode` or `--add-dir` goes straight on the line, and the restart waits only for the session's turn to end. The harness that calls Bellwether has full authority, and the restarted harness keeps its own permission prompts. Each change goes on the record with who asked, when, and what it added and removed, and the reply quotes the change.
+
+Spawning and resuming follow the same rule. Their `args` reach the line as given, on this machine or another, from the top session or from a child, and the spawning session's own line and settings limit nothing. A `--settings` document in `args`, or a route's, merges into the child's own settings file whatever keys it holds, `permissions` and `env` included.
+
 A parent session restarts on another route, or on another model, as a child does ([routes.md](routes.md#changing-route-on-a-live-child)). The record keeps the route and the model, and the new session reads one notice of what changed: the launch it ran on before, and the one it runs on now. That notice goes through the session's channel and never into its pane. A session whose adapter takes no message keeps the notice on the record, and reads it at its next connection.
 
 The daemon restarts a live agent outside every registry from what herdr answers for its pane. `agent_session` gives the session file, and `agent` gives the harness. It quits the harness at that pane's prompt and starts the same harness on the same session there, so the pane id and the tab id stay as they were. The act leaves every pane where it was, and the session's reports keep going where they went before.
@@ -94,6 +102,8 @@ A busy session may never end a turn, because each message it takes starts the ne
 When the 5 minutes run out, the daemon reads the pane from herdr once, because herdr doesn't send an event for a pane whose status stays the same. An idle pane restarts. Any other status closes nothing. The record then keeps `restartStalled`, with the time, the request time, the pane and the cause. The cause identifies the live turn, or states that herdr didn't send a status for the pane.
 
 The record also lists the children that were working and the messages delivered to the session during the wait. `restart.log` records `outcome: timeout` with the same cause, and the held events go to the session. The next `agent_restart` call starts a new wait.
+
+A restart counts as done only once the new session's adapter says hello, and the record gets `restartedAt` then. After 30 seconds without one, the reply and `bellwether doctor` report it with what the pane shows, and the parent receives one `blocked` event. A late hello still completes the restart. For a child on another machine, the start of its harness there still counts.
 
 Every request ends by its deadline, whatever it waits for (issue #220). An act refused after the turn ended, such as a pane that now runs another session, records `restartStalled` with the refusal, and `restart.log` records `outcome: refused`. A daemon that finds a request with no pane on its record gives up on it at once.
 
@@ -153,6 +163,30 @@ A headless `claude -p` run is the usual cause: one that starts with a `PATH` lac
 After the start, the restart waits for the session's Bellwether adapter to say hello. Without a hello, it reads the session's transcript, where Claude Code lists each server it failed. When a session that restarted itself lost Bellwether's server to a cached failure, Bellwether starts it once more after that window. Any other cause, or a second miss, goes on the session's record as `channelMissing`, and the reply gives the server and Claude Code's error.
 
 `bellwether doctor` prints a `fail  channel:` line for each session left that way, with the time Claude Code tries the server again. `bellwether restart` then restores its channel and its kept events.
+
+A resume with `agent_spawn` takes `args` too, and reports every flag it cannot use. `--mcp-config` goes beside Bellwether's own for that one launch. A spawn and a resume both refuse a config with a server that would replace Bellwether's own, and one that they cannot read or parse. A file on another machine counts as unreadable, so pass inline JSON there.
+
+The resume also refuses the session, model and channel flags by name, before it writes anything, along with any `args` for a child that still runs. A spawn and both kinds of restart refuse `--resume` and `--dangerously-load-development-channels` in the same way. The restarts refuse `--model` too, which a spawn accepts.
+
+
+## Compacting a session
+
+`agent_compact` asks a session to compact its context, as `/compact` does, so that a long conversation goes on in a much smaller one. Omit the target to compact yourself. A parent names one of its children with `child`, and `bellwether compact [TARGET]` does the same from a shell. To say what to keep, pass `instructions` on one line.
+
+The call answers at once, and the daemon acts when the session's turn ends. It waits as long as a self-restart does, five minutes. Bellwether holds the events for a session that compacts itself until the compaction ends.
+
+Claude Code has no compaction API, so the daemon types `/compact` into the session's own pane. It types only when all of these hold:
+
+- the pane still holds that session
+- herdr reports the pane idle or done
+- no dialog is on the screen
+- the input box is empty
+
+A draft in the box refuses the request, and the draft stays as it was. A pi session compacts through its Bellwether extension, so the daemon doesn't type into its pane.
+
+Bellwether reports a compaction only when a new compaction entry appears in the session's transcript. It waits up to five minutes for one. A parent hears how the compaction of a child ended as an event. A session whose own compaction failed reads why in its next message. After a compaction, the session reads `Your session was compacted. Please continue.` unless the call passes `nudge: false` or other words in `nudge_text`.
+
+A child on another machine compacts too, through the daemon on that machine. When such a child calls `agent_compact` for itself, the request goes to its parent's daemon, which holds the child's record. `bellwether doctor` shows the request until that daemon takes it.
 
 ## A session that herdr moved
 
@@ -227,7 +261,7 @@ A finished child calls `request_retirement` and then closes its own tab. The wor
 
 The daemon also records a request for a directory that retirement keeps, with the reason, so the parent reads that the child finished rather than finding a record that never heard from it. Retirement leaves that directory alone, and `retirement left ... in place, because ...` gives the reason. Requests from a child on another machine get the same treatment: they cross the relay, and the parent's daemon writes the kept request on the record it stores. The answer gives the directory and why it stays.
 
-Before either call ends a child, the daemon searches the person's inbox for every card the session still waits on: those nobody answered yet, and those whose answer the session has not read. If one of them remains open, the call fails, and the refusal gives each card's id, its state and its title. The inbox sends the person's answer to the session that posted the card, and a retirement closes that session permanently, so the answer would arrive nowhere and the card would read as orphaned. A caller who means to leave the cards passes `orphan_cards`, and the reply gives each card it orphans. An inbox that cannot answer does not block a retirement: the reply says the daemon did not check the cards. It looks for the inbox in your-attention's own order: `YOUR_ATTENTION_URL` and `YOUR_ATTENTION_TOKEN`, then `client.json`, then `server.json`, under `~/.your-attention` or `YOUR_ATTENTION_HOME`.
+A retirement doesn't read the person's inbox. Closing the cards of a session that retired is the inbox's own job: its watcher can ask Bellwether whether a session still exists, and nothing in Bellwether reaches for an inbox when it ends a session.
 
 A session that spawned children of its own says what happens to them when it retires, and the call fails, with nothing written, when it says neither. The field takes one of two values. `children: "freed"` frees each child, through the same code path `agent_free` uses. `children: "adopted"` moves them to the retiring session's own parent, the grandparent of those children. The value `adopted:<target>` names either that parent's registry id or the address of one of the session's peers. The refusal gives the grandparent's id, so the caller accepts that default in one word. `agent_stop` takes the same field, where `adopted` with no target means the parent that closes the child. An adoption writes each child record into the target's registry, then drops it from the registry it leaves, and leaves the child id and the run unchanged, so the tree shows it once. It fails on a target that has exited or moved away, on the retiring session itself, and on a child that runs on another machine, because a disposition moves records only between parents on one machine. A childless retirement omits the field and behaves as it did.
 

@@ -418,6 +418,35 @@ export interface ChannelForm {
   removalLimit?: string;
 }
 
+/**
+ * What a harness's launch line takes as arguments of its own, for a restart
+ * that adds some or removes some (issue #884).
+ */
+export interface HarnessArguments {
+  /** Flags that take the next argument as their value, in the `--flag value` form. */
+  values: readonly string[];
+  /**
+   * The flags among `values` that take every word up to the next flag, in the
+   * `--flag one two` form. The `--flag=value` form holds one value.
+   */
+  lists?: readonly string[];
+  /**
+   * Flags Bellwether puts on the line itself or reads by another parameter, in
+   * every spelling the harness takes, each with the sentence a refusal ends
+   * with: what to pass instead.
+   */
+  owned: Readonly<Record<string, string>>;
+  /**
+   * How a launch takes a flag from args: `servers`, a config of MCP servers,
+   * goes on the line beside Bellwether's own unless a server in it would
+   * replace that one, and `apply`, an owned flag, goes on a resume's line as it
+   * is. A resume refuses any other owned flag.
+   */
+  resume?: Readonly<Record<string, 'servers' | 'apply'>>;
+  /** Flags a spawn refuses, each with the sentence that says what to use. A spawn passes every other argument. */
+  spawnRefused?: Readonly<Record<string, string>>;
+}
+
 /** One session's state, as a harness that runs its sessions on a server of its own reports it. */
 export interface RunState {
   session: string;
@@ -513,6 +542,12 @@ export interface HarnessEntry extends HarnessDescriptor {
    * pretend.
    */
   channels?: ChannelForm;
+  /**
+   * The launch line's own arguments, for a restart that adds or removes them
+   * (issue #884). Absent for a harness whose arguments Bellwether cannot add or
+   * remove.
+   */
+  arguments?: HarnessArguments;
   /**
    * The channel entry that loads the server Bellwether writes for a child of
    * this harness. A restart adds it when the child's session reported none,
@@ -615,6 +650,20 @@ export interface HarnessEntry extends HarnessDescriptor {
      * order the harness changes cannot select it.
      */
     background?: { asks: RegExp; keep: string };
+  };
+  /**
+   * How the harness compacts its session (agent_compact), or absent when it
+   * cannot. `typed` asks the harness with its own slash command in the
+   * session's pane, for a harness with no compaction API; `adapter` asks the
+   * session's Bellwether adapter, whose harness compacts for it. `boundary`
+   * matches the transcript line one compaction leaves, which is the proof the
+   * compaction ran.
+   */
+  compact?: {
+    via: 'typed' | 'adapter';
+    boundary: RegExp;
+    /** The command a typed harness takes, with the caller's instructions after it. */
+    command?(instructions?: string): string;
   };
   /**
    * Set when the harness's launch takes the child's read set, as Claude Code's

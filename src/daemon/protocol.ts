@@ -67,6 +67,15 @@ export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 //    relay-subscribe lists `relay-report.restart`: one that predates the field
 //    takes it as a needs-input report, so the child's machine refuses by name
 //    instead of sending it.
+//    Later still, without a bump: a session that names `accepts: ["compact"]`
+//    in its hello takes a `compact` push from the daemon and answers it with
+//    compact-ack, for a pi session's self-compaction (agent_compact). A daemon
+//    that predates it never pushes one, so the daemon refuses that session's
+//    compaction by name. A parent's daemon asks the daemon on a child's machine
+//    to compact it there (relay-compact), and a child on another machine asks
+//    to be compacted through a relay report that names `compact`, which goes
+//    only to a parent's daemon whose relay-subscribe lists
+//    `relay-report.compact`.
 //    Later still, without a bump: a parent's daemon asks the daemon on a
 //    child's far machine to retire a worktree there (relay-retire, issue
 //    #242), and that daemon keeps its answer in the relay outbox as a relay
@@ -169,6 +178,9 @@ export const PROTOCOL_HISTORY: readonly { protocol: number; breaks: boolean; cha
  * every protocol back to the last breaking bump, and a bump marked
  * `breaks: false` leaves the floor where it is.
  */
+/** The most lines one `knowledge-put` request carries, so one push stays one short read and write. */
+export const KNOWLEDGE_PUT_BATCH_MAX = 200;
+
 export const MIN_CLIENT_PROTOCOL = Math.max(1, ...PROTOCOL_HISTORY.filter((entry) => entry.breaks).map((entry) => entry.protocol));
 
 /**
@@ -259,6 +271,12 @@ export interface ParentHello {
    * daemon that predates the field ignores it.
    */
   channels?: string[];
+  /**
+   * The harness process's own command line as its adapter read it, which says
+   * which arguments the session runs with now (issue #884). Added without a
+   * protocol bump, like `channels`.
+   */
+  argv?: string[];
   /**
    * The adapter process behind this connection, an id it makes once. The
    * daemon keeps it with each secret request and grant, because the private
@@ -374,6 +392,22 @@ export interface KnowledgeRequest {
     wouldReread: string;
     doNotResume: string;
   };
+}
+
+/**
+ * `bellwether knowledge put`: push one or more sessions' entries from outside
+ * (issue #501). Each entry is one JSON line as the command read it, and the
+ * daemon stores what a line gives it: it opens no transcript and knows no
+ * tool. Needs no hello. A daemon that predates it answers unknown_type, and
+ * the command names the release that brought it.
+ */
+export interface KnowledgePutRequest {
+  type: 'knowledge-put';
+  id: string;
+  /** Leave every paragraph an entry already holds, whoever pushed it. */
+  ifAbsent: boolean;
+  /** The lines as read from standard input, each checked by the daemon. */
+  entries: Record<string, unknown>[];
 }
 
 /**
@@ -852,6 +886,32 @@ export interface RelayRestartRequest {
 }
 
 /**
+ * A parent's daemon asks the daemon on a child's machine to compact the child
+ * there (agent_compact), once the parent's daemon has seen its turn end. The
+ * daemon there types `/compact` into a Claude Code child's pane, or asks a pi
+ * child's extension, and proves the compaction by the new boundary in the
+ * transcript, which is its answer.
+ */
+export interface RelayCompactRequest {
+  type: 'relay-compact';
+  id: string;
+  parentId: string;
+  childId: string;
+  name: string;
+  kind: string;
+  paneId: string;
+  cwd?: string;
+  session?: { kind: string; value: string };
+  instructions?: string;
+}
+
+/** A far child's self-compaction request inside a relay report: what it asked the compaction to keep, and its nudge. */
+export interface SelfCompactAsk {
+  instructions?: string;
+  nudge?: string | false;
+}
+
+/**
  * A parent's daemon asks a machine that holds a knowledge entry to resume that
  * entry as a consultation there (issue #501), one reply with the pane. That
  * machine reads its own entry, sets its `consulting` marker, copies the session
@@ -981,6 +1041,33 @@ export interface MessageAckRequest {
   via?: string;
   /** For refused: why. */
   reason?: string;
+}
+
+/**
+ * The daemon asks a pi session's adapter to compact the session with pi's
+ * `ctx.compact()` (agent_compact). Sent only to a session whose hello accepts
+ * `compact`. Added without a protocol bump: an adapter that predates it never
+ * names `compact`, so the daemon refuses that session's compaction by name.
+ */
+export interface CompactPush {
+  type: 'compact';
+  /** The request id the adapter answers in a compact-ack. */
+  id: string;
+  /** The text pi's compaction keeps, as `/compact <instructions>` takes it. */
+  instructions?: string;
+}
+
+/**
+ * An adapter's answer to a `compact` push: `compacted` when pi finished the
+ * compaction, `failed` with the reason when it could not. Needs no hello.
+ */
+export interface CompactAckRequest {
+  type: 'compact-ack';
+  id: string;
+  outcome: 'compacted' | 'failed';
+  reason?: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
 }
 
 /**
@@ -1399,7 +1486,7 @@ export interface TopologyPush {
   events: TopologyEvent[];
 }
 
-export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
+export type DaemonRequest = ObserveRequest | HelloRequest | GatewayRequest | RelayGatewaysRequest | RelaySearchHandlesRequest | CallRequest | ReceiptRequest | ByeRequest | DrainRequest | WatchRequest | ReportRequest | KnowledgeRequest | KnowledgePutRequest | KnowledgeConsultRequest | AdoptRequest | RelaySubscribeRequest | CronRequest | RelayAckRequest | RelayForwardRequest | RelayReadRequest | RelayAdoptRequest | RelayConfirmRequest | RelayStatusRequest | SessionsRequest | AncestryRequest | MessageAckRequest | CompactAckRequest | RelayMessageRequest | RelayRestartRequest | RelayRestartAgainRequest | RelayCompactRequest | RelayKnowledgeResumeRequest | RelayRetireRequest | ResumeRequest | RelayFreeRequest | RelayPeerRequest | RelayThresholdsRequest | RelayAnswerRequest | RelayPingRequest | RelayGiveRequest | RelaySecretOpenRequest | RelaySecretRequest | RelaySecretRevokeRequest | CrossingCopyRequest | CrossingTakeRequest | CrossingTellRequest | CrossingTreeRequest | WatchAckRequest | RelayWatchRequest | RelayDepthRequest | RelayDepartureRequest | WatchRemoveRequest | RelayRegisterRequest | RelayCleanupRequest | PluginHelloRequest | PluginToolsRequest | ToolResultRequest | PluginMessageRequest | PluginHeartbeatRequest | PluginGrantRequest | PluginRevokeRequest | PluginResumeRequest;
 
 /**
  * Every request type this protocol serves, for a reader that must cover them
@@ -1418,6 +1505,7 @@ export const REQUEST_TYPES = [
   'watch',
   'report',
   'knowledge',
+  'knowledge-put',
   'knowledge-consult',
   'adopt',
   'relay-subscribe',
@@ -1430,10 +1518,12 @@ export const REQUEST_TYPES = [
   'sessions',
   'ancestry',
   'message-ack',
+  'compact-ack',
   'relay-message',
   'relay-message-again',
   'relay-restart',
   'relay-restart-again',
+  'relay-compact',
   'relay-knowledge-resume',
   'relay-retire',
   'resume',
@@ -1747,7 +1837,7 @@ export interface SecretRevokePush {
   reason: string;
 }
 
-export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush | PluginReadyReply | MessageResultReply | ResumeResultReply;
+export type DaemonReply = HelloReply | ResultReply | EventsPush | ErrorReply | ClosedReply | StatusPush | RelayHelloReply | RelayReportPush | RelayDrainedPush | RelayStatusReply | SessionsReply | AncestryReply | MessagePush | CompactPush | ToolsPush | SecretKeyPush | SecretGrantPush | SecretRevokePush | ObservingReply | TopologyPush | WatchEventPush | PluginReadyReply | MessageResultReply | ResumeResultReply;
 
 /** A report as it crosses from a child's machine to its parent's. The receipt makes it unique. */
 export interface RelayReport {
@@ -1793,6 +1883,13 @@ export interface RelayReport {
    * that predates the field.
    */
   restart?: SelfRestartAsk;
+  /**
+   * Set on an entry that asks the parent's daemon to compact the child, which
+   * the machine that runs the child does once its turn ends. Its status and
+   * text read as a request for input, for a parent's daemon that predates the
+   * field.
+   */
+  compact?: SelfCompactAsk;
   /**
    * Set on an entry that carries no report but the answer of a relay-retire,
    * kept until the parent's daemon takes it (issue #242).
@@ -1878,6 +1975,7 @@ export function parseRelayReport(value: unknown): RelayReport | undefined {
     ...(isRecord(value['retire']) ? { retire: value['retire'] as RelayReport['retire'] } : {}),
     ...(isRecord(value['teleport']) ? { teleport: value['teleport'] as RelayReport['teleport'] } : {}),
     ...(selfRestartOf(value['restart']) ? { restart: selfRestartOf(value['restart']) as SelfRestartAsk } : {}),
+    ...(selfCompactOf(value['compact']) ? { compact: selfCompactOf(value['compact']) } : {}),
     ...(isRecord(value['retireAnswer']) ? { retireAnswer: value['retireAnswer'] as RelayReport['retireAnswer'] } : {}),
     ...(isRecord(value['peer']) ? { peer: value['peer'] as RelayReport['peer'] } : {}),
     ...(isRecord(value['verdict']) ? { verdict: value['verdict'] as unknown as RelayReport['verdict'] } : {}),
@@ -1895,6 +1993,9 @@ function selfRestartOf(value: unknown): SelfRestartAsk | undefined {
   const provider = text(value['provider']);
   const addChannels = list(value['addChannels']);
   const removeChannels = list(value['removeChannels']);
+  const addArgs = list(value['addArgs']);
+  const removeArgs = list(value['removeArgs']);
+  const argv = Array.isArray(value['argv']) ? (value['argv'] as unknown[]).filter((entry): entry is string => typeof entry === 'string') : undefined;
   const nudge = typeof value['nudge'] === 'string' && value['nudge'].trim() ? value['nudge'] : value['nudge'] === false ? false : undefined;
   return {
     ...(via ? { via } : {}),
@@ -1903,8 +2004,19 @@ function selfRestartOf(value: unknown): SelfRestartAsk | undefined {
     ...(provider ? { provider } : {}),
     ...(addChannels ? { addChannels } : {}),
     ...(removeChannels ? { removeChannels } : {}),
+    ...(addArgs ? { addArgs } : {}),
+    ...(removeArgs ? { removeArgs } : {}),
+    ...(argv?.length ? { argv } : {}),
     ...(nudge !== undefined ? { nudge } : {}),
   };
+}
+
+/** A far child's compaction request inside a relay report, with only the fields the tool takes. */
+function selfCompactOf(value: unknown): SelfCompactAsk | undefined {
+  if (!isRecord(value)) return undefined;
+  const instructions = text(value['instructions']);
+  const nudge = typeof value['nudge'] === 'string' && value['nudge'].trim() ? value['nudge'] : value['nudge'] === false ? false : undefined;
+  return { ...(instructions ? { instructions } : {}), ...(nudge !== undefined ? { nudge } : {}) };
 }
 
 /** A far child's depth request inside a forwarded report, when it carries every field (issue #610). */
@@ -1999,6 +2111,28 @@ function parseChannelPlan(value: unknown): { added?: string[]; removed?: string[
   const listed = stringList(value['listed']);
   if (!added && !removed && !listed) return undefined;
   return { ...(added ? { added } : {}), ...(removed ? { removed } : {}), ...(listed ? { listed } : {}) };
+}
+
+/** What a restart made of a session's launch arguments, from the record that keeps it (issue #884). */
+function parseArgPlan(value: unknown): { spawn?: string[]; added?: string[]; removed?: string[]; changes?: { at: string; by: 'self' | 'parent' | 'other'; who: string; add?: string[]; remove?: string[] }[] } | undefined {
+  if (!isRecord(value)) return undefined;
+  const spawn = Array.isArray(value['spawn']) ? (value['spawn'] as unknown[]).filter((entry): entry is string => typeof entry === 'string') : undefined;
+  const added = stringList(value['added']);
+  const removed = stringList(value['removed']);
+  const changes = Array.isArray(value['changes'])
+    ? (value['changes'] as unknown[]).flatMap((raw) => {
+        if (!isRecord(raw)) return [];
+        const at = text(raw['at']);
+        const who = text(raw['who']);
+        const by: 'self' | 'parent' | 'other' | undefined = raw['by'] === 'self' || raw['by'] === 'parent' || raw['by'] === 'other' ? raw['by'] : undefined;
+        if (!at || !who || !by) return [];
+        const add = stringList(raw['add']);
+        const drop = stringList(raw['remove']);
+        return [{ at, by, who, ...(add ? { add } : {}), ...(drop ? { remove: drop } : {}) }];
+      })
+    : undefined;
+  if (!spawn?.length && !added && !removed && !changes?.length) return undefined;
+  return { ...(spawn?.length ? { spawn } : {}), ...(added ? { added } : {}), ...(removed ? { removed } : {}), ...(changes?.length ? { changes } : {}) };
 }
 
 /** The channel entries a restart asks to add or remove, each a name alone (issue #574). */
@@ -2104,6 +2238,18 @@ export function parseRequest(line: string): DaemonRequest {
       if (!childId) throw new ProtocolError('invalid_knowledge', 'a knowledge write needs a child id');
       const part = (name: string): string => (typeof knowledge[name] === 'string' ? (knowledge[name] as string) : '');
       return { type: 'knowledge', id, knowledge: { childId, workedOn: part('workedOn'), canAnswer: part('canAnswer'), wouldReread: part('wouldReread'), doNotResume: part('doNotResume') } };
+    }
+    case 'knowledge-put': {
+      const id = text(value['id']);
+      if (!id) throw new ProtocolError('invalid_knowledge', 'a knowledge push needs an id');
+      const ifAbsent = value['ifAbsent'];
+      if (typeof ifAbsent !== 'boolean') throw new ProtocolError('invalid_knowledge', 'a knowledge push needs ifAbsent, true or false');
+      const entries = value['entries'];
+      if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== 'object' || entry === null || Array.isArray(entry))) {
+        throw new ProtocolError('invalid_knowledge', 'a knowledge push needs entries, an array of JSON objects');
+      }
+      if (entries.length > KNOWLEDGE_PUT_BATCH_MAX) throw new ProtocolError('invalid_knowledge', `a knowledge push takes at most ${KNOWLEDGE_PUT_BATCH_MAX} entries; send the rest in another request`);
+      return { type: 'knowledge-put', id, ifAbsent, entries: entries as Record<string, unknown>[] };
     }
     case 'knowledge-consult': {
       const id = text(value['id']);
@@ -2316,6 +2462,7 @@ export function parseRequest(line: string): DaemonRequest {
       // about them, which that machine's launch line then carries (issue #561).
       const channels = stringList(child['channels']);
       const channelPlan = parseChannelPlan(child['channelPlan']);
+      const argPlan = parseArgPlan(child['argPlan']);
       const channelsAsked = child['channelsAsked'] === true ? { channelsAsked: true } : {};
       // What the caller asked this restart to change about the child's
       // channels, which the machine that runs the child resolves there
@@ -2324,7 +2471,7 @@ export function parseRequest(line: string): DaemonRequest {
       const reported = stringList(child['reported']);
       const childMachine = text(child['machine']);
       const bareModel = text(child['bareModel']);
-      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(bareModel ? { bareModel } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...(channelChange ? { channelChange } : {}), ...(reported ? { reported } : {}), ...(childMachine ? { machine: childMachine } : {}), ...channelsAsked };
+      const parsed: RelayRestartChild = { name, kind, harness, paneId, depth, session: { kind: sessionKind, value: text(session['value']) }, ...optional('tabId'), ...optional('workspaceId'), ...optional('workspaceLabel'), ...optional('cwd'), ...(child['ownsWorkspace'] === true ? { ownsWorkspace: true } : {}), ...maxDepth, ...reads, ...(route ? { route } : {}), ...(model ? { model } : {}), ...(bareModel ? { bareModel } : {}), ...(change ? { change } : {}), ...(channels ? { channels } : {}), ...(channelPlan ? { channelPlan } : {}), ...(argPlan ? { argPlan } : {}), ...(channelChange ? { channelChange } : {}), ...(reported ? { reported } : {}), ...(childMachine ? { machine: childMachine } : {}), ...channelsAsked };
       const herdrSession = text(value['herdrSession']);
       const waitTimeoutMs = typeof value['waitTimeoutMs'] === 'number' && value['waitTimeoutMs'] > 0 ? { waitTimeoutMs: value['waitTimeoutMs'] } : {};
       const requestId = text(value['requestId']);
@@ -2586,6 +2733,30 @@ export function parseRequest(line: string): DaemonRequest {
       const reason = text(value['reason']);
       return { type: 'message-ack', id, outcome, ...(via ? { via } : {}), ...(reason ? { reason } : {}) };
     }
+    case 'compact-ack': {
+      const id = text(value['id']);
+      const outcome = value['outcome'];
+      if (!id || (outcome !== 'compacted' && outcome !== 'failed')) throw new ProtocolError('invalid_compact_ack', 'a compact acknowledgement needs an id and an outcome of compacted or failed');
+      const reason = text(value['reason']);
+      const tokensBefore = typeof value['tokensBefore'] === 'number' ? value['tokensBefore'] : undefined;
+      const tokensAfter = typeof value['tokensAfter'] === 'number' ? value['tokensAfter'] : undefined;
+      return { type: 'compact-ack', id, outcome, ...(reason ? { reason } : {}), ...(tokensBefore === undefined ? {} : { tokensBefore }), ...(tokensAfter === undefined ? {} : { tokensAfter }) };
+    }
+    case 'relay-compact': {
+      const id = text(value['id']);
+      const parentId = text(value['parentId']);
+      const childId = text(value['childId']);
+      const name = text(value['name']);
+      const kind = text(value['kind']);
+      const paneId = text(value['paneId']);
+      if (!id || !parentId || !childId || !name || !kind || !paneId) throw new ProtocolError('invalid_relay_compact', 'a relay compact needs an id, a parent id, a child id, a name, a kind and a pane id');
+      const optional = (key: string): string | undefined => text(value[key]);
+      const cwd = optional('cwd');
+      const instructions = optional('instructions');
+      const rawSession = value['session'];
+      const session = isRecord(rawSession) && text(rawSession['value']) ? { kind: rawSession['kind'] === 'path' ? ('path' as const) : ('id' as const), value: text(rawSession['value']) as string } : undefined;
+      return { type: 'relay-compact', id, parentId, childId, name, kind, paneId, ...(cwd ? { cwd } : {}), ...(instructions ? { instructions } : {}), ...(session ? { session } : {}) };
+    }
     case 'watch': {
       const paneId = text(value['paneId']);
       if (!paneId) throw new ProtocolError('invalid_watch', 'a watch needs a pane id');
@@ -2640,12 +2811,13 @@ function parseHello(value: Record<string, unknown>): HelloRequest {
   const gateway = parseGatewayReport(parent['gateway']);
   const channel = parent['channel'] === null ? null : optional('channel');
   const channels = Array.isArray(parent['channels']) ? [...new Set(parent['channels'].filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => entry.trim()))] : undefined;
+  const argv = Array.isArray(parent['argv']) ? parent['argv'].filter((entry): entry is string => typeof entry === 'string') : undefined;
   return {
     type: 'hello',
     protocol,
     client: text(value['client']) || 'unknown',
     ...(text(value['build']) ? { build: text(value['build']) } : {}),
-    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}), ...(harnessPid === undefined ? {} : { harnessPid }) },
+    parent: { harness, session, cwd, host, depth, herdrSocket, paneId: optional('paneId'), workspaceId: optional('workspaceId'), childId: optional('childId'), ...(gateway ? { gateway } : {}), ...(maxDepth === undefined ? {} : { maxDepth }), ...(optional('reportsTo') ? { reportsTo: optional('reportsTo') } : {}), ...(accepts.length ? { accepts } : {}), ...(channel === undefined ? {} : { channel }), ...(channels ? { channels } : {}), ...(argv?.length ? { argv } : {}), ...(optional('instance') ? { instance: optional('instance') } : {}), ...(harnessPid === undefined ? {} : { harnessPid }) },
   };
 }
 

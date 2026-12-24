@@ -25,6 +25,7 @@ import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolE
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, readParent } from '../core/registry.ts';
+import { restartConnected } from '../core/requests.ts';
 import { onStoreChanged, onParentReleased } from '../core/store/listeners.ts';
 import { store } from '../core/store/index.ts';
 import { verifyObserver, type ObserverConnection } from '../core/observers.ts';
@@ -48,7 +49,11 @@ import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
+import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, COMPACT_TOOL, type CompactAck, type CompactDoor } from '../core/compact.ts';
+import type { SelfCompactAsk } from './protocol.ts';
+import { COMPACT_ACT_BOUND_MS } from '../core/requests.ts';
 import { checkChannelChange } from '../core/channels.ts';
+import { checkArgChange } from '../core/launch-args.ts';
 import { RelayLinks, relayInbox } from './relay-links.ts';
 import { remoteOps } from '../core/remote.ts';
 import { departuresOf } from '../core/departures.ts';
@@ -69,7 +74,6 @@ import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.t
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { serveTreeOp } from '../core/child-tree.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
-import { cardAgent, cardGate, openCardsOf } from '../core/open-cards.ts';
 import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
 import { disposeNow, type DispositionAsk } from '../core/disposition.ts';
 import type { RosterChild } from '../core/roster.ts';
@@ -80,6 +84,7 @@ import { updateChild } from '../core/registry.ts';
 import { MUTE_GRACE_MS, judgedForMute, muteText, refusedHelloRemedy } from '../core/mute.ts';
 import { muteEnded, muteFound } from '../core/incarnation.ts';
 import { writeKnowledgeByChildId } from '../core/knowledge-write.ts';
+import { applyKnowledgePut, parseKnowledgePut } from '../core/knowledge-put.ts';
 import { adoptFromShell } from '../core/adopt-shell.ts';
 import { consultKnowledge } from '../core/knowledge-consult.ts';
 import { backfillKnowledgeHandles, endStaleConsultations } from '../core/knowledge-lineage.ts';
@@ -676,6 +681,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const arrivals = new Map<string, Set<() => void>>();
   // A restart waits on these for the session it brought back to take the notice that carries its nudge.
   const noticeWaits = new Map<string, (answer: InboxAnswer) => void>();
+  // The deferred restarts this daemon is running, which a session that connects mid-act must not read as lost.
+  const liveActs = new Set<string>();
   // A restart waits for its session's hello, keyed by the parent record (issue #860).
   const helloWaits = new Map<string, Set<() => void>>();
 
@@ -1179,9 +1186,54 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       );
     });
 
+  /** The compact acks this daemon waits on, by the id of the push it sent. */
+  const compactWaits = new Map<string, (ack: CompactAck) => void>();
+
+  /**
+   * The door into a pi session's adapter for agent_compact: the adapter that
+   * said hello accepting `compact`, newest first, for a parent session's own
+   * connection or a child's. A session whose adapter predates the push is
+   * refused by name, and one with no adapter connected is refused for that.
+   */
+  const compactDoor: CompactDoor = {
+    reach(session) {
+      const mine = (): [net.Socket, Attached][] =>
+        session.childId
+          ? childSockets(session.childId)
+          : [...attached].filter(([socket, entry]) => socket.writable && parentIdOf(entry.parent) === session.parentId && childIdOf(entry) === undefined);
+      const takers = mine().filter(([, entry]) => entry.parent.accepts?.includes('compact'));
+      if (takers.length) return undefined;
+      return mine().length > 0
+        ? 'its Bellwether adapter predates the compact push, so it cannot compact the session; update Bellwether in the install that started this session\'s adapter, then start a new session'
+        : 'its Bellwether adapter is not connected to this daemon now';
+    },
+    ask(session, instructions) {
+      const socket = (session.childId
+        ? childSockets(session.childId)
+        : [...attached].filter(([s, entry]) => s.writable && parentIdOf(entry.parent) === session.parentId && childIdOf(entry) === undefined)
+      )
+        .filter(([, entry]) => entry.parent.accepts?.includes('compact'))
+        .at(-1)?.[0];
+      if (!socket) return Promise.reject(new Error('this session\'s Bellwether adapter is not connected to this daemon now'));
+      const id = `c_${crypto.randomBytes(4).toString('hex')}`;
+      return new Promise<CompactAck>((resolve) => {
+        // The adapter answers when pi finishes the compaction, which the act's own bound covers; this timer only keeps the map from growing.
+        const timer = setTimeout(() => {
+          compactWaits.delete(id);
+          resolve({ compacted: false, reason: 'its Bellwether extension did not answer in time' });
+        }, COMPACT_ACT_BOUND_MS + 10_000);
+        timer.unref?.();
+        compactWaits.set(id, (ack) => {
+          clearTimeout(timer);
+          resolve(ack);
+        });
+        socket.write(formatReply({ type: 'compact', id, ...(instructions ? { instructions } : {}) }));
+      });
+    },
+  };
+
   /** Keep a message that crossed from the parent's machine on the child's relay record until its model reads it, or drop it. */
-  const keepRelayMessage = (childId: string, message: InboxMessage | undefined, drop?: string): void => {
-    updateRelayRecord(childId, (record) => {
+  const keepRelayMessage = (childId: string, message: InboxMessage | undefined, drop?: string): void => {    updateRelayRecord(childId, (record) => {
       const kept = (record.messages ?? []).filter((entry) => entry.id !== (message?.id ?? drop));
       if (message) kept.push({ id: message.id, text: message.text, from: message.from, at: message.at });
       if (kept.length) record.messages = kept.slice(-20);
@@ -1752,6 +1804,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       signal.addEventListener('abort', ended, { once: true });
     });
 
+  /** Resolve true at the next hello of this child's adapter, never at one already connected, which may be the harness a restart is replacing. */
+  const childHello = (childId: string, signal: AbortSignal): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      if (signal.aborted) return resolve(false);
+      const set = arrivals.get(childId) ?? new Set<() => void>();
+      arrivals.set(childId, set);
+      const finish = (said: boolean): void => {
+        set.delete(arrive);
+        if (!set.size) arrivals.delete(childId);
+        signal.removeEventListener('abort', ended);
+        resolve(said);
+      };
+      const arrive = (): void => finish(true);
+      const ended = (): void => finish(false);
+      set.add(arrive);
+      signal.addEventListener('abort', ended, { once: true });
+    });
+
   const serviceFor = (parent: ParentHello): Session => {
     const id = parentIdOf(parent);
     const existing = services.get(id);
@@ -1791,9 +1861,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       sessionReach,
       sessionMessages,
+      compactDoor,
       noticeTold,
       sessionWaitMs,
       sessionHello,
+      childHello,
+      liveActs,
       // A target here answers a link request from another machine through this machine's relay outbox, which the asker's daemon collects (issue #836).
       peerAnswer: (answer) => outbox.peer({ childId: answer.from.address }, answer.registryId, { to: answer.peer.to, token: answer.peer.token, id: `m-${crypto.randomBytes(4).toString('hex')}`, name: answer.from.name, kind: answer.from.kind, answer: answer.peer.answer, at: answer.peer.at, askedAt: answer.peer.askedAt }, answer.text, answer.toName),
       sessionGateway: paneGateway,
@@ -2092,8 +2165,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * the answer says whose child it is. A child this daemon holds a parent
    * record for is served locally, by the session's own tool.
    */
-  const orphanCards = (args: Record<string, unknown>): boolean => args['orphan_cards'] === true;
-
   const relayRetire = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
     const childId = caller.childId;
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
@@ -2124,15 +2195,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           disposed = { kind: disposition.kind, ...(disposition.kind === 'adopted' ? { to: disposition.to, toName: disposition.toName } : {}), ids: disposition.childIds };
         }
       }
-      // A retirement ends the session that posted the cards, so the person's
-      // answer would reach nobody: the gate names each card it still waits on,
-      // and `orphan_cards` is the caller's word to leave them.
-      const agent = cardAgent(record.kind, record.session);
-      const cards = agent ? cardGate(record.name, agent, await openCardsOf(agent), orphanCards(args)) : {};
-      if (cards.refusal) throw new Error(cards.refusal);
       await workflowTools.stopOwned(running.map((workflow) => workflow.id), reason ? `its owner retired: ${reason}` : 'its owner retired');
       const answer = [await outbox.retire(record, reason, worktree, disposed), stoppedLine(running), respawnLine(homeStore(), { childId, ...(record.session ? { session: record.session } : {}) })].filter(Boolean).join('\n');
-      return cards.note ? `${answer}\n${cards.note}` : answer;
+      return answer;
     } finally {
       release();
     }
@@ -2190,7 +2255,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    * the record, which answers it. A child this daemon holds a parent record
    * for, or a call that names a target, restarts through its own session's tool.
    */
-  const relayRestart = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+  const relayRestart = async (args: Record<string, unknown>, caller: CallerIdentity, hello?: ParentHello): Promise<string | undefined> => {
     const childId = caller.childId;
     if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
     if (restartNamed(args).target) return undefined;
@@ -2198,6 +2263,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!record || record.retiredAt) return undefined;
     // The same checks the tool makes, so a bad argument is refused before anything is kept.
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
+    const argChange = checkArgChange(args['add_args'], args['remove_args']);
+    // The child's own command line, as its adapter reported it here, so the
+    // parent's daemon finds a flag to remove on what it runs with now
+    // (issue #884). Its own record on this machine keeps what its hello wrote.
+    const ownRecord = hello ? readParent(parentIdOf(hello)) : undefined;
+    const argv = ownRecord?.argv;
     const chosen = args['nudge'] !== undefined || args['nudge_text'] !== undefined;
     const nudge = checkNudge(args['nudge'], args['nudge_text']);
     if (args['reads'] !== undefined) throw new RestartRefused('reads changes what a child reads, which a child on another machine cannot ask for itself: ask its parent to run agent_restart with reads. Nothing was restarted.');
@@ -2213,9 +2284,29 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(provider ? { provider } : {}),
       ...(channels?.add ? { addChannels: channels.add } : {}),
       ...(channels?.remove ? { removeChannels: channels.remove } : {}),
+      ...(argChange?.add ? { addArgs: argChange.add } : {}),
+      ...(argChange?.remove ? { removeArgs: argChange.remove } : {}),
+      ...(argv?.length ? { argv } : {}),
       ...(chosen ? { nudge } : {}),
     };
     return outbox.restart(record, ask);
+  };
+
+  /**
+   * agent_compact with no target, from a child whose record belongs to a
+   * parent on another machine: the request waits in the relay outbox for the
+   * daemon that holds the record, as a self-restart does.
+   */
+  const relayCompact = async (args: Record<string, unknown>, caller: CallerIdentity): Promise<string | undefined> => {
+    const childId = caller.childId;
+    if (!childId || localParentOf(childId) || freeNow(childId)) return undefined;
+    if (typeof args['target'] === 'string' && (args['target'] as string).trim()) return undefined;
+    if (typeof args['child'] === 'string' && (args['child'] as string).trim()) return undefined;
+    const record = readRelayRecord(childId);
+    if (!record || record.retiredAt) return undefined;
+    const instructions = checkInstructions(args['instructions']);
+    const nudge = checkCompactNudge(args['nudge'], args['nudge_text']);
+    return outbox.compact(record, { ...(instructions ? { instructions } : {}), nudge });
   };
 
   /**
@@ -2408,12 +2499,31 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const acceptRestart = async (host: string, parentId: string, childId: string, request: SelfRestartAsk, receipt: string): Promise<{ answer: string }> => {
     try {
-      const answer = await acceptRestartFromAfar(parentId, childId, request, receipt, { log });
+      const answer = await acceptRestartFromAfar(parentId, childId, request, receipt, { log, ...(services.get(parentId)?.restartHooks?.() ?? {}) });
       log(`restart of child ${childId} requested from machine ${host} for parent ${parentId}`);
       services.get(parentId)?.restart?.(childId);
       return { answer };
     } catch (error) {
       log(`restart of child ${childId} from machine ${host} refused: ${(error as Error).message}`);
+      return { answer: (error as Error).message };
+    }
+  };
+
+  /**
+   * A compaction request that crossed from the machine a child runs on. It
+   * goes on the child's record here, and the parent's connected service waits
+   * for the child's turn to end on that machine and then asks that machine to
+   * compact it. With no service of that parent connected, the next one that
+   * starts arms it. A refusal writes nothing and goes back as the answer.
+   */
+  const acceptCompact = async (host: string, parentId: string, childId: string, request: SelfCompactAsk, receipt: string): Promise<{ answer: string }> => {
+    try {
+      const answer = acceptCompactFromAfar(parentId, childId, request, receipt, { log });
+      log(`compaction of child ${childId} requested from machine ${host} for parent ${parentId}`);
+      services.get(parentId)?.compact?.(childId);
+      return { answer };
+    } catch (error) {
+      log(`compaction of child ${childId} from machine ${host} refused: ${(error as Error).message}`);
       return { answer: (error as Error).message };
     }
   };
@@ -2531,6 +2641,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (report.teleport) return acceptTeleport(place, route.parent.id, route.child.id, report.teleport);
     // Not a report: the child asks from that machine to be restarted.
     if (report.restart) return acceptRestart(place, route.parent.id, route.child.id, report.restart, report.receipt);
+    // Not a report: the child asks from that machine to be compacted.
+    if (report.compact) return acceptCompact(place, route.parent.id, route.child.id, report.compact, report.receipt);
     if (report.retireAnswer) {
       // Not a report: the answer of a far retirement this daemon asked for there, kept after a lost connection (issue #242).
       log(learnRelayRetire(route.parent.id, route.child.id, place, report.retireAnswer.requestId, report.retireAnswer.answer, log));
@@ -2970,6 +3082,27 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         return;
       }
+      if (request.type === 'knowledge-put') {
+        // A pusher writes entries from outside. Bellwether stores only what a line gives it.
+        if (drainingSince !== undefined) {
+          reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; push the knowledge entries again in a moment', retry: true });
+          return;
+        }
+        inFlight += 1;
+        try {
+          const outcomes = request.entries.map((entry) => {
+            const parsed = parseKnowledgePut(entry);
+            if (!parsed.ok) return [{ result: 'refused' as const, ...(parsed.key ? { key: parsed.key } : {}), findings: parsed.findings }];
+            return applyKnowledgePut(parsed.put, request.ifAbsent);
+          });
+          reply({ type: 'result', id: request.id, text: JSON.stringify(outcomes.flat()) });
+        } catch (error) {
+          reply({ type: 'result', id: request.id, error: (error as Error).message });
+        } finally {
+          inFlight -= 1;
+        }
+        return;
+      }
       if (request.type === 'knowledge-consult') {
         // `bellwether knowledge consult`: a retired agent comes back to answer questions, not as work.
         if (drainingSince !== undefined) {
@@ -3295,6 +3428,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;
       }
+      if (request.type === 'relay-compact') {
+        // A parent's daemon on another machine asks this daemon to compact its child here.
+        let answer: { compacted: true; at: string } | { compacted: false; reason: string };
+        const freed = freeingRefusal({ childId: request.childId }, 'a compaction');
+        if (freed) answer = { compacted: false, reason: freed };
+        else {
+          try {
+            answer = await compactForRelay({ parentId: request.parentId, childId: request.childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.cwd ? { cwd: request.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(request.instructions ? { instructions: request.instructions } : {}) }, { door: compactDoor, log });
+          } catch (error) {
+            answer = { compacted: false, reason: `the compaction there failed: ${(error as Error).message}` };
+          }
+        }
+        log(`relay-compact of child ${request.childId} for ${request.parentId}: ${answer.compacted ? `compacted at ${answer.at}` : answer.reason}`);
+        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        return;
+      }
       if (request.type === 'relay-give') {
         // A parent's daemon on another machine gives its child to another parent (issue #600). This machine's
         // relay record is what routes the child's reports, so it names the recipient once this returns.
@@ -3411,6 +3560,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'message-ack') {
         messageAck(socket, request);
+        return;
+      }
+      if (request.type === 'compact-ack') {
+        const wait = compactWaits.get(request.id);
+        compactWaits.delete(request.id);
+        wait?.(
+          request.outcome === 'compacted'
+            ? { compacted: true, ...(request.tokensBefore === undefined ? {} : { tokensBefore: request.tokensBefore }), ...(request.tokensAfter === undefined ? {} : { tokensAfter: request.tokensAfter }) }
+            : { compacted: false, reason: request.reason ?? 'pi could not compact the session' },
+        );
         return;
       }
       if (request.type === 'watch-ack') {
@@ -3566,9 +3725,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         // Every channel the session's command line loaded, which its own
         // restarts rebuild, so no channel is lost (issue #517).
+        // A child's record sits in its parent's registry, so it takes the list there too (issue #910).
         if (hello.channels) {
-          if (hello.childId) updateChild(session.parentId, hello.childId, (child) => { child.channels = [...hello.channels as string[]]; });
-          else mutateParent(session.parentId, (parentRecord) => { parentRecord.channels = [...hello.channels as string[]]; });
+          const channels = [...hello.channels];
+          mutateParent(session.parentId, (parentRecord) => { parentRecord.channels = channels; });
+          const held = hello.childId ? localParentOf(hello.childId) : undefined;
+          if (hello.childId && held) updateChild(held.parent.id, hello.childId, (child) => { child.channels = channels; });
+        }
+        // The harness's command line, as its adapter read it, which says which
+        // arguments the session runs with now (issue #884).
+        // The session's own record keeps it, which limits what it may give a child, and a child's record in its parent's registry keeps it too.
+        if (hello.argv?.length) {
+          const argv = [...hello.argv];
+          mutateParent(session.parentId, (parentRecord) => { parentRecord.argv = argv; });
+          const held = hello.childId ? localParentOf(hello.childId) : undefined;
+          if (hello.childId && held) updateChild(held.parent.id, hello.childId, (child) => { child.argv = argv; });
         }
         // The hello's pane is where the adapter started, not necessarily where herdr reports the session now.
         void session.service.followPane?.();
@@ -3610,6 +3781,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // says hello from its own child server with its child id, and the notice
         // sits on its own record all the same, so that hello tells it too: without
         // it, the failure line doctor prints for the session never clears.
+        if (readParent(session.parentId)?.restartStalled?.unconnected) mutateParent(session.parentId, (parentRecord) => void restartConnected(parentRecord));
         if (request.parent.accepts?.includes('message')) tellRestartNotice(session.parentId, socket);
         // A refused session hears once why it is not the child its environment names.
         if (refusal && request.parent.accepts?.includes('message') && socket.writable) {
@@ -3632,6 +3804,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
         if (replayTo && request.parent.accepts?.includes('message')) {
           replayMessages(socket, replayTo);
+          // A restart that gave up on this session's hello is done now that it came.
+          const owner = localParentOf(replayTo);
+          if (owner) updateChild(owner.parent.id, replayTo, (entry) => void restartConnected(entry));
           // A start that waits to hand this child its brief goes on now.
           for (const arrive of [...(arrivals.get(replayTo) ?? [])]) arrive();
         }
@@ -3712,7 +3887,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             reply({ type: 'result', id: request.id, text });
             return;
           }
-          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
+          const relayed = request.tool === 'parent_report' ? await relayCall(request.args, caller, hello?.session) : request.tool === RETIRE_TOOL ? await relayRetire(request.args, caller) : request.tool === 'agent_teleport' ? await relayTeleport(request.args, caller) : request.tool === RESTART_TOOL ? await relayRestart(request.args, caller, hello) : request.tool === COMPACT_TOOL ? await relayCompact(request.args, caller) : request.tool === FREE_TOOL ? await relayFreeSelf(request.args, caller) : request.tool === PEER_SEND_TOOL || request.tool === 'agent_send' ? await relayPeerSend(request.args, caller, hello, request.tool) : request.tool === SECRET_REQUEST_TOOL ? await relaySecretRequest(request.args, caller) : request.tool === REQUEST_DEPTH_TOOL ? relayDepthRequest(request.args, caller) : request.tool === SECRET_TAKEN_NOTICE ? relaySecretTaken(request.args, caller) : request.tool === SECRET_DROPPED_NOTICE ? relaySecretDropped(request.args, caller) : undefined;
           const text = relayed ?? (await session.service.tool(request.tool, request.args, caller));
           reply({ type: 'result', id: request.id, text });
           // A spawn or a stop may have added or removed the last child on a host.

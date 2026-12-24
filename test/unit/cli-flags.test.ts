@@ -67,3 +67,14 @@ test('restart passes the nudge by default, --no-nudge turns it off, and --nudge-
   assert.deepEqual(restartToolInput(channels.positional.slice(1), channels.flags), { target: 'worker', add_channels: ['server:a', 'server:b'], remove_channels: ['server:c'] });
   assert.throws(() => restartToolInput([], parseArgs(['restart']).flags), /restart needs a target/);
 });
+
+test('--args, --add-arg and --remove-arg take their value after = as well as in the next word', () => {
+  for (const key of ['args', 'add-arg', 'remove-arg']) {
+    const { flags, positional } = parseArgs([`--${key}=--permission-mode=acceptEdits`, `--${key}`, '--verbose', 'worker']);
+    assert.deepEqual(flags[key], ['--permission-mode=acceptEdits', '--verbose'], key);
+    assert.deepEqual(positional, ['worker']);
+    assert.equal(flags[`${key}=--permission-mode=acceptEdits`], undefined, 'nothing lands under a key that no reader asks for');
+  }
+  assert.deepEqual(harnessArgs(parseArgs(['--args=--dangerously-skip-permissions']).flags), ['--dangerously-skip-permissions']);
+  assert.throws(() => parseArgs(['--args=']), /--args needs a value/);
+});

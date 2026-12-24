@@ -7,7 +7,7 @@
 import { binariesLines } from './core/machine-binaries.ts';
 import { ownPaneFields, placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
-import { num, parseArgs, restartToolInput, spawnToolInput, str, type Flags } from './cli/flags.ts';
+import { num, parseArgs, compactToolInput, restartToolInput, spawnToolInput, str, type Flags } from './cli/flags.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
@@ -31,8 +31,10 @@ import { emptyParent, listParents, readParent, saveParent } from './core/registr
 import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { channelMissingLines } from './core/channel-missing.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
+import { launchArgsDoctorLines } from './core/launch-args.ts';
 import { retirementInFlight } from './core/retire.ts';
 import { teleportLines } from './core/teleport.ts';
+import { compactLines } from './core/compact.ts';
 import { modelMapFlag } from './core/model-map.ts';
 import { crossingLines } from './core/recover-crossing.ts';
 import { claimUnconfirmedLines, cleanupPendingLines, farRecordLines } from './core/remote.ts';
@@ -40,7 +42,7 @@ import { goneSessionLines, herdrView } from './core/pane-fate.ts';
 import { PROMPT_NOTICE, isReportStatus } from './core/report.ts';
 import { HOOK_COMMAND, dialogFromHook } from './core/claude-hooks.ts';
 import { farChildFiles, hostName } from './core/spawn.ts';
-import { freeWaitLines, listForwards, restartSelfWaitLines, retireWaitLines, teleportWaitLines } from './core/relay-records.ts';
+import { freeWaitLines, listForwards, restartSelfWaitLines, compactSelfWaitLines, retireWaitLines, teleportWaitLines } from './core/relay-records.ts';
 import { relayChildPath, relayOutboxDir } from './core/paths.ts';
 import { writeBrief, writeBriefIn } from './core/brief.ts';
 import { harnessFor, harnessNamed } from './core/harnesses/index.ts';
@@ -53,12 +55,14 @@ import { relayForwardLines } from './core/relay-prune.ts';
 import { HEARTBEAT_MISSES } from './core/ssh.ts';
 import { attemptClause, machineReachDetail, sshNeverConnected, type MachineRecord } from './core/machine-reach.ts';
 import { relayAgentLine } from './core/ssh-agent.ts';
-import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCron, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postReport, relayStatus } from './daemon/client.ts';
+import { drainAndStart, stopDaemon, DaemonClient, REFUSED_EXIT, ReportRefused, daemonAncestry, daemonCron, daemonConsult, daemonCrossing, daemonResume, daemonPluginGrant, daemonPluginRevoke, daemonRelayCleanup, daemonRelayRegister, daemonWatchRemove, ensureDaemon, requireDaemonFeature, NoDaemonToObserve, observeDaemon, postAdopt, postKnowledge, postKnowledgePuts, postReport, relayStatus } from './daemon/client.ts';
 import { addObserver, listObservers, observerDoctorLines, removeObserver } from './core/observers.ts';
 import type { Topology, TopologyEvent } from './core/topology.ts';
 import { ancestry, type AncestryAnswer, type AncestryLevel } from './core/ancestry.ts';
 import { readMemory, runsOn } from './daemon/relay-links.ts';
 import { describeClosedLink, endingOf } from './core/link-ending.ts';
+import { KNOWLEDGE_PUT_BATCH_MAX } from './daemon/protocol.ts';
+import type { KnowledgePutOutcome } from './core/knowledge-put.ts';
 import type { RelayHostState } from './daemon/protocol.ts';
 import { describePiTools, guardlessPiCopies } from './core/pi-extension.ts';
 import { describeClaudeTools, describeToolSource, findAmbientServers } from './core/tool-source.ts';
@@ -483,6 +487,10 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   failures += requests.filter((line) => line.startsWith('fail')).length;
   // Why a self-restart gave up without running (issue #188).
   for (const line of restartWaitLines(listParents())) console.log(`  ${line}`);
+  // Launch arguments a restart changed from what a session was spawned with (issue #884).
+  const launchArgs = launchArgsDoctorLines(listParents());
+  for (const line of launchArgs) console.log(`  ${line}`);
+  failures += launchArgs.filter((line) => line.startsWith('fail')).length;
   // Who holds each live child, on which machine and by what evidence, and each pane whose sources of authority disagree (issue #279).
   const authority = authorityLines(listParents(), listRelayRecords());
   for (const line of authority) console.log(`  ${line}`);
@@ -524,6 +532,7 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   for (const line of cleanupPendingLines(listParents())) console.log(`  ${line}`);
   // A recent teleport, and a teleported child that has not read its notice (issue #226).
   for (const line of teleportLines(listParents())) console.log(`  ${line}`);
+  for (const line of compactLines(listParents())) console.log(`  ${line}`);
   // A crossing under way shows as one, not as an exit, and a child a crossing left on neither machine fails (issue #226).
   const crossings = crossingLines(listParents());
   for (const line of crossings) console.log(`  ${line}`);
@@ -947,7 +956,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'observe', text: '  observe --observer NAME [--machines A,B] [--token-file FILE | --token-env VAR] [--json]  watch the fleet\'s topology change, without the power to act on it' },
   { verb: 'report', text: '  report --child ID --status done|needs-input|progress --text TEXT [--parent ID] [--receipt ID]' },
   { verb: 'adopt', text: '  adopt PANE --child ID [--name NAME] [--machine M]  adopt a pane as a child of the session that runs this shell, whose child id is what proves it' },
-  { verb: 'knowledge', text: '  knowledge <write|check|search|consult>    the paragraph an agent leaves, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions' },
+  { verb: 'knowledge', text: '  knowledge <write|put|check|search|consult>    the paragraph an agent leaves, the entries another tool pushes in, the rule set over it, the entries a term finds, and a retired agent brought back to answer questions' },
   { verb: 'claude-hook', text: '  claude-hook --child ID                   a Claude Code child\'s Notification hook: the hook input on stdin, the dialog to the daemon, nothing on stdout' },
   { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--channels JSON] [--stuck-ms MS] [--inactive-ms MS] [--brief-stdin yes]' },
   { verb: 'relay-cleanup', text: '  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote' },
@@ -970,7 +979,8 @@ const HELP_REGISTRY: HelpLine[] = [
   { verb: 'move', text: '  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation' },
   { verb: 'teleport', text: '  teleport CHILD [--to MACHINE] [--cwd DIR] [--reason TEXT]  copy a child\'s session to another machine and resume it there, live or stopped, keeping its id' },
   { verb: 'free', text: '  free   CHILD [--reason TEXT]             make a child a peer: it stops reporting to you, and the two of you keep each other\'s address' },
-  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>' },
+  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--add-arg A] [--remove-arg F] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>; --add-arg adds one harness argument such as `--add-arg=--permission-mode --add-arg=bypassPermissions`, and --remove-arg takes off a flag with its value; a widening a session asks for itself waits on the operator\'s card' },
+  { verb: 'compact', text: '  compact [TARGET] [--instructions TEXT] [--no-nudge] [--nudge-text TEXT]  compact the context of a child, or of this session when no child is named, once the current turn ends; Claude Code takes /compact typed into its idle pane with an empty input box, pi uses its own compaction, and the reply says how it ended only once the new boundary is in the transcript' },
 ];
 
 function printHelp(verb?: string): void {
@@ -1203,6 +1213,8 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
       console.log(await daemon.tool('agent_stop', { child, force: flags['force'] === true }));
     } else if (command === 'restart') {
       console.log(await daemon.tool('agent_restart', restartToolInput(positional, flags)));
+    } else if (command === 'compact') {
+      console.log(await daemon.tool('agent_compact', compactToolInput(positional, flags)));
     } else {
       // Every verb the help lists has a branch above, so a word that reaches here was added to the table alone.
       throw new Error(`${command} has no handler in this release; \`bellwether help\` lists the ones it has`);
@@ -1288,7 +1300,7 @@ function knowledgeResultLines(entry: KnowledgeEntry): string[] {
   const facts = [
     entry.knownAsOf ? `last working turn ${entry.knownAsOf}` : 'no working turn recorded',
     ...(entry.handle ? [`handle ${entry.handle}`] : []),
-    ...(entry.description ? [`description written ${entry.description.writtenAt} by ${entry.description.writtenBy === 'parent' ? 'its parent' : 'the agent'}`] : []),
+    ...(entry.description ? [`description written ${entry.description.writtenAt} by ${entry.description.writtenBy === 'parent' ? 'its parent' : entry.description.writtenBy === 'pushed' ? `a push from ${entry.description.pushedBy ?? 'outside'}` : 'the agent'}`] : []),
     ...(entry.contextTokens === undefined ? [] : [`a resume loads about ${Math.round(entry.contextTokens / 1000)}k tokens`]),
   ];
   lines.push(`  ${facts.join('; ')}`);
@@ -1403,8 +1415,40 @@ async function knowledgeCommand(verb: string | undefined, argv: string[]): Promi
     console.log(await postKnowledge({ childId, workedOn: parts.workedOn, canAnswer: parts.canAnswer, wouldReread: parts.wouldReread, doNotResume: parts.doNotResume }));
     return 0;
   }
-  console.log('Usage: bellwether knowledge <write|check|search|consult>');
+  if (verb === 'put') {
+    // A pusher writes entries from outside: one JSON line per session on standard input, one outcome per line on standard output.
+    const values = exactFlags(rest, ['if-absent']);
+    const ifAbsentFlag = values['if-absent'] ?? 'no';
+    if (ifAbsentFlag !== 'yes' && ifAbsentFlag !== 'no') throw new Error('--if-absent takes yes or no. With yes, every paragraph an entry already holds stands; with no, a push may replace a paragraph an earlier push wrote, and never one the agent or its parent wrote.');
+    const ifAbsent = ifAbsentFlag === 'yes';
+    const lines = fs.readFileSync(0, 'utf8').split('\n').map((line) => line.trim()).filter((line) => line.length > 0);
+    let refused = 0;
+    for (let first = 0; first < lines.length; first += KNOWLEDGE_PUT_BATCH_MAX) {
+      const chunk = lines.slice(first, first + KNOWLEDGE_PUT_BATCH_MAX);
+      const unreadable = new Set<number>();
+      const entries = chunk.map((line, index) => {
+        try {
+          const value: unknown = JSON.parse(line);
+          if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>;
+        } catch {
+          // Reported below as a refused line, so one bad line does not stop the rest.
+        }
+        unreadable.add(index);
+        return {};
+      });
+      const outcomes = JSON.parse(await postKnowledgePuts(entries, ifAbsent)) as KnowledgePutOutcome[];
+      let next = 0;
+      chunk.forEach((_line, index) => {
+        const outcome: KnowledgePutOutcome = unreadable.has(index) ? { result: 'refused', findings: ['A line must be a JSON object.'] } : (outcomes[next++] as KnowledgePutOutcome);
+        if (outcome.result === 'refused') refused += 1;
+        console.log(JSON.stringify(outcome));
+      });
+    }
+    return refused > 0 ? 1 : 0;
+  }
+  console.log('Usage: bellwether knowledge <write|put|check|search|consult>');
   console.log('  write --child ID --worked-on TEXT --can-answer TEXT --would-reread TEXT --do-not-resume TEXT');
+  console.log('  put [--if-absent yes|no]                  store the entries one JSON line per session on stdin, and print one JSON outcome per line: written, kept, noted or refused');
   console.log('  check                                    run the rule set over every stored description');
   console.log('  search [TERM...] [--json] [--limit N]    the entries that match every term, a described one above one that says nothing');
   console.log('  consult ENTRY [--from ADDRESS] [--label L]  bring a retired agent back to answer questions, from the entry that outlives every record about it');
@@ -1904,10 +1948,13 @@ async function checkRelay(daemonLive: boolean, daemonSocket: string, unreachable
   // Each restart a child here asked for, which that daemon has not taken or has refused (issue #880).
   const restarts = restartSelfWaitLines();
   for (const line of restarts) console.log(`  ${line}`);
+  // Each compaction a child here asked for, which that daemon has not taken or has refused.
+  const compactions = compactSelfWaitLines();
+  for (const line of compactions) console.log(`  ${line}`);
   // Each relay record that holds a report this machine never handed over, with its age (issue #428).
   const withheld = relayForwardLines();
   for (const line of withheld) console.log(`  ${line}`);
-  return failures + [...retirements, ...teleports, ...freeings, ...restarts, ...withheld].filter((line) => line.startsWith('fail')).length;
+  return failures + [...retirements, ...teleports, ...freeings, ...restarts, ...compactions, ...withheld].filter((line) => line.startsWith('fail')).length;
 }
 
 /**

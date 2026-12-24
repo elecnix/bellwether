@@ -22,6 +22,7 @@ import type { SessionReach } from './adopted-session.ts';
 import { adoptionClaim } from './adopt.ts';
 import { hostOf } from './machine.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
+import type { RelayCompactAnswer, RelayCompactAsk } from './compact.ts';
 import type { RelayConsultAnswer, RelayConsultAsk } from './knowledge-resume.ts';
 import type { DroppedMirror, RelayFreeAsk } from './free.ts';
 import type { FarDepthAnswer, FarDepthAsk } from './depth.ts';
@@ -99,6 +100,8 @@ export interface RemoteOps {
   claim?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string }; gateway?: GatewayReport }>;
   /** Ask the child's machine to restart the child there. Absent when the session holds no relay. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
+  /** Ask the child's machine to compact the child there. Absent when the session holds no relay. */
+  compact?(host: string, ask: RelayCompactAsk): Promise<RelayCompactAnswer>;
   /** Ask the machine that holds a knowledge entry to resume it as a consultation there (issue #501). Absent when the session holds no relay. */
   knowledgeResume?(host: string, ask: RelayConsultAsk): Promise<RelayConsultAnswer>;
   /** Ask a started child's machine whether the child still holds its pane there (issue #298). Absent when the session holds no relay. */
@@ -205,6 +208,8 @@ export interface RemoteReader {
   adopt?(host: string, claim: PaneClaim): Promise<{ childId: string; held: boolean; session?: SessionReach; messages?: boolean; nextStart?: { line?: string; gap?: string }; gateway?: GatewayReport }>;
   /** Restart a child on its own machine, over the same connection. */
   restart?(host: string, ask: RelayRestartAsk): Promise<RelayRestartAnswer>;
+  /** Compact a child on its own machine, over the same connection. */
+  compact?(host: string, ask: RelayCompactAsk): Promise<RelayCompactAnswer>;
   /** Resume a knowledge entry as a consultation on the machine that holds it (issue #501). */
   knowledgeResume?(host: string, ask: RelayConsultAsk): Promise<RelayConsultAnswer>;
   /** Ask whether a started child still holds its pane on its machine, over the same connection. */
@@ -345,6 +350,7 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
       return reader.adopt(host, claim);
     },
     ...(reader?.restart ? { restart: (host: string, ask: RelayRestartAsk) => (reader.restart as NonNullable<RemoteReader['restart']>).call(reader, host, ask) } : {}),
+    ...(reader?.compact ? { compact: (host: string, ask: RelayCompactAsk) => (reader.compact as NonNullable<RemoteReader['compact']>).call(reader, host, ask) } : {}),
     ...(reader?.knowledgeResume ? { knowledgeResume: (host: string, ask: RelayConsultAsk) => (reader.knowledgeResume as NonNullable<RemoteReader['knowledgeResume']>).call(reader, host, ask) } : {}),
     ...(reader?.confirm ? { confirm: (host: string, ask: StartedAsk) => (reader.confirm as NonNullable<RemoteReader['confirm']>).call(reader, host, ask) } : {}),
     ...(reader?.free ? { free: (host: string, ask: RelayFreeAsk) => (reader.free as NonNullable<RemoteReader['free']>).call(reader, host, ask) } : {}),

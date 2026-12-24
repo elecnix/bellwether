@@ -12,7 +12,7 @@ import { LOCAL_HOST } from '../machine.ts';
 import { mcpConfig, MCP_SERVER_NAME } from '../mcp-config.ts';
 import { codexActivity, codexHome, codexLastMessage, dirForms, findCodexSession, findRollout } from './codex-store.ts';
 import { briefSentence, modelFlag } from './shared.ts';
-import type { HarnessEntry } from './types.ts';
+import type { HarnessArguments, HarnessEntry } from './types.ts';
 import { CODEX } from './kinds.ts';
 
 /**
@@ -67,6 +67,16 @@ export function codexTrustOverride(cwd: string): string {
 function hasFlag(extra: string[], short: string, long: string): boolean {
   return extra.some((arg) => arg === short || arg === long || arg.startsWith(`${long}=`));
 }
+
+const codexArguments: HarnessArguments = {
+  values: ['-m', '--model', '-c', '--config', '-s', '--sandbox', '-a', '--ask-for-approval', '-C', '--cd', '--profile'],
+  owned: {
+    '-m': 'use model',
+    '--model': 'use model',
+    '-c': "Bellwether writes the child's own server and folder-trust overrides there",
+    '--config': "Bellwether writes the child's own server and folder-trust overrides there",
+  },
+};
 
 export const codex: HarnessEntry = {
   ...CODEX,
@@ -146,6 +156,7 @@ export const codex: HarnessEntry = {
     },
   },
   resume: { args: (session) => ['resume', session.value] },
+  arguments: codexArguments,
   // No Codex startup question is answered by a key. The hooks review is
   // refused by name, because trusting a hook lets it run outside the sandbox.
   startup: {

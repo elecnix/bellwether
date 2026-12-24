@@ -14,7 +14,6 @@ import { REQUEST_DEPTH_TOOL, ceilingOf, childCeiling, depthRefusal, describeDept
 import { AGENT_PATCH_TOOL, FREED_DEPTH_ZERO_REFUSAL, SELF_WATCH_REFUSAL, farKnowledgeRefusal, isReplacedTool, readPatch, replacedRefusal, type Patch } from '../core/agent-patch.ts';
 import { keepsBriefs, type NextBrief } from '../core/brief-history.ts';
 import { removeChildFiles } from '../core/mcp-config.ts';
-import { cardAgent, cardGate, openCardsOf, type CardAnswer, type CardGate } from '../core/open-cards.ts';
 import { ACTIVITY_KINDS, ACTIVITY_NOTICE, activityEventFrom, type ActivityBook } from '../core/turn-clock.ts';
 import { PROMPT_NOTICE, childOfCaller, localParentOf, notePromptForCaller, reportForCaller, reportViaLine } from '../core/report.ts';
 import { settleCallerPane } from '../core/caller-pane.ts';
@@ -27,6 +26,7 @@ import { archivedByAgentName } from '../core/exited.ts';
 import { SESSION_NAME_CALL, parentNamed } from '../core/placement.ts';
 import { checkReads } from '../core/reads.ts';
 import { checkChannelChange, describeChannels } from '../core/channels.ts';
+import { checkArgChange, describeLaunchArgs } from '../core/launch-args.ts';
 import { adoptPane, adoptTarget, adoptedReach, type AdoptTarget } from '../core/adopt.ts';
 import type { HolderCheck } from '../core/dead-holder.ts';
 // A target named to a tool and one named to `bellwether adopt` read the same way, so the rule lives in the core (issue #575).
@@ -38,6 +38,7 @@ import { spawnResume } from '../core/spawn-resume.ts';
 import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
 import { RESTART_DEFER_MS, RESTART_TOOL, checkNudge, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
+import { COMPACT_TOOL, checkCompactNudge, checkInstructions, compactNamed, runAgentCompact, type CompactHooks } from '../core/compact.ts';
 import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
@@ -138,6 +139,8 @@ export interface ToolContext {
   relayState?: (host: string) => RelayHostState | undefined;
   /** How a restart is deferred, waited on and stopped. The daemon supplies it; a test passes its own. */
   restart?: RestartHooks;
+  /** How a compaction is deferred, waited on, proved and stopped, with the pi adapter door and the relay. The daemon supplies it. */
+  compact?: CompactHooks;
   /** Each machine's side of a move: this one in process, another over SSH. Tests pass their own. */
   endpointFor?: EndpointFor;
   /** The hosts a child can run on, for a move that names no machine. */
@@ -153,8 +156,6 @@ export interface ToolContext {
   childGateway?: (childId: string) => GatewayReport | undefined;
   /** Whether the adapter connected from an adopted pane on this machine takes a parent's message, or undefined when none is. */
   sessionMessages?: (paneId: string) => boolean | undefined;
-  /** The cards a session still waits on, asked before a retirement ends it. Tests pass their own; the daemon asks the inbox. */
-  openCards?: (agent: string) => Promise<CardAnswer>;
   /** Tell a parent session's watcher that a child record this call adopted arrived in its registry. The daemon supplies it. */
   adopted?: (parentId: string, childId: string) => void;
   /** Tell the session whose registry a child record left to forget it. The daemon supplies it. */
@@ -605,12 +606,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if (name === RETIRE_TOOL) {
-    // A retirement ends the session that posted the cards, so the person's
-    // answer would reach nobody: the gate names each card the session still
-    // waits on, and `orphan_cards` is the caller's word to leave them anyway.
     const asked = childOfCaller(caller);
-    const cards = await cardAsk(ctx, asked ? cardAgent(asked.child.kind, asked.child.session?.value) : undefined, args['orphan_cards'] === true, asked?.child.name ?? 'This session');
-    if (cards.refusal) throw new Error(cards.refusal);
     // Read before the retirement, which leaves the jobs as they are.
     const back = ctx.schedules && asked ? respawnLine(ctx.schedules.deps().store, { childId: asked.child.id, ...(asked.child.session ? { session: asked.child.session.value } : {}) }) : '';
     // Routed by the caller's identity and this daemon's records, like parent_report.
@@ -624,13 +620,14 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       ...(ctx.childrenLeft || ctx.adopted ? { forgotten: (ownerId: string, childId: string) => (ownerId === ctx.parentId ? ctx.watcher.forget(childId) : ctx.childrenLeft?.(ownerId, childId)) } : {}),
       ...(ctx.log ? { log: ctx.log } : {}),
     });
-    return [text, back, cards.note].filter(Boolean).join('\n');
+    return [text, back].filter(Boolean).join('\n');
   }
 
   if (name === RESTART_TOOL) {
     // Routed by the caller's identity and the records this daemon holds.
     const channels = checkChannelChange(args['add_channels'], args['remove_channels']);
-    const change = { via: optionalString(args['via']), model: optionalString(args['model']), keyFile: optionalString(args['key_file']), provider: optionalString(args['provider']), reads: checkReads(args['reads']), ...(channels ? { channels } : {}) };
+    const argChange = checkArgChange(args['add_args'], args['remove_args']);
+    const change = { via: optionalString(args['via']), model: optionalString(args['model']), keyFile: optionalString(args['key_file']), provider: optionalString(args['provider']), reads: checkReads(args['reads']), ...(channels ? { channels } : {}), ...(argChange ? { args: argChange } : {}) };
     // Checked before the target is read, so a contradiction closes nothing.
     const nudge = checkNudge(args['nudge'], args['nudge_text']);
     const named = restartNamed(args);
@@ -640,6 +637,18 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const inbox = ctx.restart?.inbox ?? ctx.inbox;
     const hooks: RestartHooks = { ...(ctx.restart ?? {}), reset: (childId) => ctx.watcher.reset(childId), ...(relay ? { relay } : {}), ...(inbox ? { inbox } : {}), herdrFor: ctx.restart?.herdrFor ?? ((host, session) => clientFor(ctx, host, session)) };
     return runAgentRestart(ctx.client, ctx.parentId, caller, hooks, named.target, typeof args['wait_seconds'] === 'number' ? (args['wait_seconds'] as number) : undefined, change, named.childOnly, nudge);
+  }
+
+  if (name === COMPACT_TOOL) {
+    // Routed by the caller's identity and the records this daemon holds.
+    const nudge = checkCompactNudge(args['nudge'], args['nudge_text']);
+    const instructions = checkInstructions(args['instructions']);
+    const named = compactNamed(args);
+    const remote = ctx.remote;
+    const relayCompact = remote?.compact ? (host: string, ask: Parameters<NonNullable<typeof remote.compact>>[1]) => (remote.compact as NonNullable<typeof remote.compact>)(host, ask) : undefined;
+    const inbox = ctx.compact?.inbox ?? ctx.restart?.inbox ?? ctx.inbox;
+    const hooks: CompactHooks = { ...(ctx.restart ?? {}), ...(ctx.compact ?? {}), ...(relayCompact ? { relayCompact } : {}), ...(inbox ? { inbox } : {}), herdrFor: ctx.compact?.herdrFor ?? ctx.restart?.herdrFor ?? ((host, session) => clientFor(ctx, host, session)) };
+    return runAgentCompact(ctx.client, ctx.parentId, caller, hooks, { ...(named.target ? { target: named.target } : {}), ...(instructions ? { instructions } : {}), nudge });
   }
 
   // Without child the call moves the caller, so an argument that fails to name a child never means that (issue #816).
@@ -952,6 +961,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const adapters = describeNoAdapter(record.children);
     const watch = describeWatch(record.children);
     const channels = describeChannels(record.children);
+    const launchArgs = describeLaunchArgs(record.children);
     // A child that adopted or spawned children of its own holds them in a registry of its own, which this machine keeps (issue #575).
     const grandchildren = describeGrandchildren(record.children, routeOf);
     const counted = countLines([...record.children.filter((child) => !child.exitedAt), ...grandchildren.live].map((child) => ({ machine: hostOf(child), route: routeOf(child) })));
@@ -963,7 +973,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       const which = live ? `the live child, ${reaches.id} in pane ${reaches.paneId}` : `the newest, ${reaches.id} in pane ${reaches.paneId}`;
       return `${shareName}: ${records.length} records share this name${live ? '' : ', none of them live'}. A call by the name reaches ${which}. Name a pane or an id to reach another.`;
     });
-    return [header, ...record.children.map((child) => describeChild(child, routeOf(child), ctx.watcher, ctx.relayState, view, shared)), ...(counted.length ? ['', 'Routes by machine:', ...counted] : []), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.rows.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\troute\tstate\tpane\tdepth\tcwd', ...grandchildren.rows] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which the watch field of agent_patch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
+    return [header, ...record.children.map((child) => describeChild(child, routeOf(child), ctx.watcher, ctx.relayState, view, shared)), ...(counted.length ? ['', 'Routes by machine:', ...counted] : []), ...tail, ...(sharing.length ? ['', 'Names more than one record has:', ...sharing] : []), ...(modelChanges.length ? ['', 'Model changes a teleport made:', ...modelChanges] : []), ...(grandchildren.rows.length ? ['', 'Children of your children, from each one\'s own registry on this machine:', 'parent\tchild\tkind\troute\tstate\tpane\tdepth\tcwd', ...grandchildren.rows] : []), ...(depth.length ? ['', 'Depth requests and grants:', ...depth] : []), ...(watch.length ? ['', 'Watch thresholds other than the defaults, which the watch field of agent_patch changes:', ...watch] : []), ...(channels.length ? ['', 'Channels the last launch decided on the machine that ran each child:', ...channels] : []), ...(launchArgs.length ? ['', 'Launch arguments a restart changed from what each child was spawned with:', ...launchArgs] : []), ...(secrets.length ? ['', 'Secrets:', ...secrets] : []), ...(briefs.length ? ['', `Each child's newest brief and how it arrived (on the record, children[].briefs[].delivery):`, ...briefs] : []), ...(messages.length ? ['', 'Messages to children, newest three each:', ...messages] : []), ...(adapters.length ? ['', 'Adopted without a Bellwether adapter:', ...adapters] : []), ...(reports.length ? ['', 'Last reports:', ...reports] : [])].join('\n');
   }
 
   if (name === GIVE_TOOL || name === RETURN_TOOL) {
@@ -1126,10 +1136,6 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
   }
 
   if (name === 'agent_stop') {
-    // The stop ends the session, so a card it posted would have nobody to take
-    // the person's answer.
-    const cards = await cardAsk(ctx, cardAgent(child.kind, child.session?.value), args['orphan_cards'] === true, child.name);
-    if (cards.refusal) throw new Error(cards.refusal);
     if (!args['force'] && runs && child.lastStatus === 'working') {
       return `${child.name} is working, so agent_stop refused to stop it. Pass force to stop it anyway. Its session runs on ${harnessFor(child.kind)?.label ?? 'its harness'}'s own server, so agent_read gives its last answer rather than a screen.`;
     }
@@ -1225,7 +1231,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${roomNote}${retireNote} Its brief, MCP config and relay record on machine ${hostOf(child)} could not be removed: ${reason}. Bellwether tries again for ${Math.round(RESTART_DEFER_MS / 60_000)} minutes, and on each relay connection to that machine; \`bellwether relay-cleanup --child ${child.id}\` on that machine removes them by hand.${back ? ` ${back}` : ''}`;
       }
     }
-    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${cards.note ? ` ${cards.note}` : ''}${back ? ` ${back}` : ''}`;
+    return `Closed ${child.name}.${workflowsStopped ? ` ${workflowsStopped}` : ''}${alreadyGone ? ' Its tab was already gone from herdr.' : ''}${disposal ? ` ${disposal}` : ''}${roomNote}${retireNote}${back ? ` ${back}` : ''}`;
   }
 
   throw new UnknownTool(name);
@@ -1390,7 +1396,7 @@ function knowledgeLine(entry: KnowledgeEntry | undefined, missing?: string): str
   if (missing) return `knowledge: ${missing}`;
   const description = entry?.description;
   if (!description) return 'knowledge: none written';
-  return `knowledge: written by ${description.writtenBy === 'parent' ? 'its parent' : 'the agent itself'} at ${description.writtenAt}, four parts, ${description.text.length} characters`;
+  return `knowledge: written by ${description.writtenBy === 'parent' ? 'its parent' : description.writtenBy === 'pushed' ? `a push from ${description.pushedBy ?? 'outside'}` : 'the agent itself'} at ${description.writtenAt}, four parts, ${description.text.length} characters`;
 }
 
 function depthLine(ceiling: number, depth: number, grants: ChildRecord['depthGrants']): string {
@@ -1630,18 +1636,6 @@ function giveHooks(ctx: ToolContext): GiveHooks {
 }
 
 /** What a freeing and a peer message need from the daemon: the inbox, the relay link and the watcher. */
-/**
- * The cards a session still waits on, asked before a call ends it: the
- * refusal that names them, or the note the reply carries when the caller said
- * to orphan them. A record with no harness session names no
- * agent, so no card can be its own.
- */
-async function cardAsk(ctx: ToolContext, agent: string | undefined, orphan: boolean, actor: string): Promise<CardGate> {
-  if (!agent) return {};
-  const answer = ctx.openCards ? await ctx.openCards(agent) : await openCardsOf(agent);
-  return cardGate(actor, agent, answer, orphan);
-}
-
 function freeHooks(ctx: ToolContext): FreeHooks {
   const remote = ctx.remote;
   return {

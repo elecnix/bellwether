@@ -233,6 +233,11 @@ export interface RouteChange {
    * (issue #561).
    */
   channels?: ChannelChange;
+  /**
+   * The arguments a restart adds to the target's launch line and the flags it
+   * takes off (issue #884).
+   */
+  args?: import('./types.ts').ArgChange;
 }
 
 function routeNames(routes: RoutesFile): string {

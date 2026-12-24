@@ -135,7 +135,7 @@ function statusReport(value: string): boolean {
  * A description the rules accept, ready to write, or a `KnowledgeRefused` that
  * names every finding at once so the caller fixes them in one turn.
  */
-export function shapeKnowledge(parts: KnowledgeParts, writtenBy: 'agent' | 'parent', at?: string): KnowledgeDescription {
+export function shapeKnowledge(parts: KnowledgeParts, writtenBy: KnowledgeDescription['writtenBy'], at?: string): KnowledgeDescription {
   const findings = checkKnowledgeShape(parts);
   if (findings.length) throw new KnowledgeRefused(findings);
   const description = describeKnowledge(parts, writtenBy, at ?? new Date().toISOString());

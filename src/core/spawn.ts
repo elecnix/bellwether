@@ -23,6 +23,9 @@ import { droppedNote, farEnvironment, type DroppedVariable } from './relay-env.t
 import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
+import { serversRefusal } from './tool-source.ts';
+import { joinArgs, asksLate, auditArgs, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
+import { writeDaemonLog } from './daemon-record.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
 import { harnessFor, requireHarness, spawnRefusal, type ChildFiles, type HarnessEntry, type HarnessHooks, type RouteSettings } from './harnesses/index.ts';
@@ -523,6 +526,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   // A --settings in the caller's args merges into the child's own settings
   // file rather than replacing it on the line (issue #837).
   const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
+  const refused = spawnArgsRefusal(given.kind, lifted.args, `${given.name} was not started:`, (config) => serversRefusal(config, { host: given.host, cwd: given.cwd ?? parent.cwd }));
+  if (refused) throw new Error(refused);
   const options: SpawnOptions = { ...given, args: lifted.args };
   const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);
   const harnessHooks = hooks.harness ?? {};
@@ -539,8 +544,11 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const listed = far ? undefined : launchList(options.kind);
   const launched = listed ? launchChannels({ kind: options.kind, list: listed.list, config: listed.config, ...(options.cwd ? { cwd: options.cwd } : {}), ...(channelChange ? { change: channelChange } : {}) }) : undefined;
   let channels = launched?.channels ?? [];
+  // The caller's own arguments, which every later restart and resume carries again (issue #884).
+  const argPlan = spawnPlan(options.kind, joinArgs(options.args ?? [], lifted.documents.map((document) => `--settings=${document}`)));
   const child: ChildRecord = {
     ...(launched && Object.keys(launched.plan).length ? { channelPlan: launched.plan } : {}),
+    ...(argPlan ? { argPlan } : {}),
     ...(chosen ? { model: chosen } : {}),
     ...(resolved.route ? { route: resolved.route } : {}),
     id,
@@ -630,7 +638,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     if (entry.startup) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, tab.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs: entry.startup });
+      startup = await watchStartup(client, tab.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs: entry.startup, asksLate: asksLate(options.args ?? []) });
     }
     // A harness that can stop on a fatal error is held the same way while the
     // start waits for its first status, so the parent hears no idle event
@@ -1118,6 +1126,7 @@ export async function startHarness(client: HerdrClient, params: HarnessStart, si
       ? inPlaceLine({ envFromFile: {}, argv: [params.kind, ...params.args] }, params.inPlace)
       : launchLine(launch);
   const through = params.launch ? `through ${launch.argv[0]}` : `as \`command ${params.kind}\``;
+  auditStart(params.name, params.kind, params.paneId, (params.inPlace ?? params.start)?.cwd, params.args, through);
   const timeoutMs = params.timeoutMs ?? ROUTED_START_MS;
   const controller = new AbortController();
   signal?.addEventListener('abort', () => controller.abort(), { once: true });
@@ -1266,6 +1275,15 @@ const PANE_NOT_READY = new Set(['agent_pane_busy', 'agent_pane_not_ready', 'pane
  * adds, apply to it as they do when they start it by hand. A child starts
  * with startHarness.
  */
+/**
+ * One daemon log line for each harness Bellwether starts: what started, where,
+ * and with which arguments. It is an audit line and decides nothing: the
+ * record keeps no permission state of its own.
+ */
+function auditStart(name: string, kind: string, paneId: string, cwd: string | undefined, args: readonly string[], through: string): void {
+  writeDaemonLog(`started ${name} (${kind}) in pane ${paneId}${cwd ? ` in ${cwd}` : ''} ${through}, with arguments: ${auditArgs(args)}`);
+}
+
 export async function startWithRetry(
   client: HerdrClient,
   params: { name: string; kind: string; paneId: string; args: string[]; timeoutMs?: number },
@@ -1274,6 +1292,7 @@ export async function startWithRetry(
 ): Promise<void> {
   const deadline = Date.now() + totalMs;
   let delay = 400;
+  auditStart(params.name, params.kind, params.paneId, undefined, params.args, 'through herdr');
   for (;;) {
     try {
       await client.agentStart(params, signal);

@@ -84,6 +84,7 @@ function sessionTarget(value: string): HarnessSession {
  * delivering the prompt and leaving the route as it was.
  */
 function refuseLiveRouteChange(child: ChildRecord, request: SpawnResumeRequest): void {
+  if (request.args?.length) throw new Error(`${child.name} is alive in pane ${child.paneId}, so a resume would only message it and drop args ${request.args.join(' ')}. Call agent_restart on ${child.name} with add_args, then message it.`);
   if (request.via === undefined && request.keyFile === undefined) return;
   // A child on another machine resolves its route there, so nothing here can
   // say what that route starts. The names decide whether the request asks for

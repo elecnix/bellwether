@@ -3,8 +3,8 @@
 // cases read screens copied from a real Claude Code 2.1.332 pane.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { answerKey, CLAUDE_STARTUP, confirms, detectDialog, dialogPath, dialogQuestion, keyToward, optionBlock } from '../../src/core/startup-dialogs.ts';
-import { CHANNEL_ACCEPT_SELECTED, CHANNEL_EXIT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, DANGEROUS_RM_QUESTION, OUTSIDE_READ_QUESTION, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, UNKNOWN_STARTUP_QUESTION } from '../fixtures/claude-screens.ts';
+import { answerKey, CLAUDE_STARTUP, confirms, detectDialog, dialogPath, dialogQuestion, keyToward, optionBlock, dialogDirectory } from '../../src/core/startup-dialogs.ts';
+import { CHANNEL_ACCEPT_SELECTED, CHANNEL_EXIT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, DANGEROUS_RM_QUESTION, OUTSIDE_READ_QUESTION, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, UNKNOWN_STARTUP_QUESTION, TRUST_FOLDER_357, TRUST_REPOSITORY_357, addedDirScreen, BYPASS_WARNING_357 } from '../fixtures/claude-screens.ts';
 
 const TRUST_ACCEPT = 'Yes, I trust this folder';
 const CHANNEL_ACCEPT = 'I am using this for local development';
@@ -150,9 +150,42 @@ test('a block with the marker on two options gets no key, not even its digit', (
 });
 
 test('every Claude Code dialog names a line its screen shows, so its options have an anchor', () => {
-  const screens: Record<string, string> = { trust: TRUST_NO_SELECTED, channel: CHANNEL_ACCEPT_SELECTED, 'outside-read': OUTSIDE_READ_QUESTION, 'dangerous-rm': DANGEROUS_RM_QUESTION };
+  const screens: Record<string, string> = { trust: TRUST_NO_SELECTED, channel: CHANNEL_ACCEPT_SELECTED, 'outside-read': OUTSIDE_READ_QUESTION, 'dangerous-rm': DANGEROUS_RM_QUESTION, 'add-dir': addedDirScreen('/srv/example-added'), bypass: BYPASS_WARNING_357 };
   for (const dialog of CLAUDE_STARTUP.dialogs) {
     const screen = screens[dialog.id] ?? '';
     assert.ok(optionBlock(screen, dialog.shows), `${dialog.id} has an option block under its own line`);
   }
+});
+
+test('Claude Code 2.1.357 words the trust question for a folder and for a worktree, and both are answered by label', () => {
+  const trust = CLAUDE_STARTUP.dialogs.find((dialog) => dialog.id === 'trust') as { shows: RegExp; accept: string | readonly string[] };
+  for (const [screen, label] of [[TRUST_FOLDER_357, 'Yes, I trust this folder'], [TRUST_REPOSITORY_357, 'Yes, I trust this repository']] as const) {
+    assert.equal(detectDialog(screen), 'trust', label);
+    assert.ok([trust.accept].flat().includes(label), label);
+    assert.equal(keyToward(screen, label, trust.shows), 'Down', label);
+    assert.equal(keyToward(screen.replace(' ❯ No, exit\n   Yes', '   No, exit\n ❯ Yes'), label, trust.shows), 'Enter', label);
+  }
+  // Trusting the home folder along with a repository is a wider grant, which no entry answers.
+  assert.equal(detectDialog(TRUST_REPOSITORY_357.replace('Trust this repository?', 'Trust this repository and your home folder?')), undefined);
+});
+
+test('the question about an added directory is answered Yes, and names the directory, whole when the pane wraps it', () => {
+  const screen = addedDirScreen('/srv/example-added');
+  assert.equal(detectDialog(screen), 'add-dir');
+  assert.equal(dialogDirectory(screen), '/srv/example-added');
+  assert.equal(dialogDirectory(screen.replace('/srv/example-added', '/srv/example\n -added')), '/srv/example-added');
+  const added = CLAUDE_STARTUP.dialogs.find((dialog) => dialog.id === 'add-dir');
+  assert.equal(added?.accept, 'Yes, add it');
+  assert.equal(added?.outcome ?? 'accepted', 'accepted');
+  assert.equal(keyToward(screen, 'Yes, add it', added?.shows as RegExp), 'Down', 'the marker moves onto Yes');
+  assert.equal(keyToward(addedDirScreen('/srv/example-added', true), 'Yes, add it', added?.shows as RegExp), 'Enter', 'and Enter goes out once Yes is selected');
+});
+
+test('the Bypass Permissions warning is answered Yes, I accept, for a launch line that asked for the mode', () => {
+  assert.equal(detectDialog(BYPASS_WARNING_357), 'bypass');
+  const bypass = CLAUDE_STARTUP.dialogs.find((dialog) => dialog.id === 'bypass');
+  assert.equal(bypass?.accept, 'Yes, I accept');
+  assert.equal(keyToward(BYPASS_WARNING_357, 'Yes, I accept', bypass?.shows as RegExp), 'Down');
+  assert.equal(keyToward(BYPASS_WARNING_357.replace('  ❯ No, exit\n    Yes', '    No, exit\n  ❯ Yes'), 'Yes, I accept', bypass?.shows as RegExp), 'Enter');
+  assert.match(bypass?.decides ?? '', /Bypass Permissions mode/);
 });

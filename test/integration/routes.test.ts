@@ -227,7 +227,7 @@ test('a route may name its settings file instead of inline JSON, and a key both 
 test("a --settings in the caller's args merges into the child's own document, so Bellwether's hook and plugin switch stay on its line (issue #837)", async (t) => {
   // The caller's copy of a launcher's settings, as a session hands one through args.
   const callerFile = path.join(os.tmpdir(), `bw-caller-settings-${process.pid}.json`);
-  fs.writeFileSync(callerFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://router.example.test' }, permissions: { additionalDirectories: ['/example/caller-dir'] } }));
+  fs.writeFileSync(callerFile, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://router.example.test' }, permissions: { deny: ['Read(/example/caller-dir/**)'] } }));
   t.after(() => fs.rmSync(callerFile, { force: true }));
   const r = await rig(t, 'routes-caller-settings', CREDENTIAL_ROUTER);
   await r.tool('agent_spawn', { kind: 'claude', name: 'twin', cwd: '/work/repo', via: 'example-router', args: ['--settings', callerFile, '--effort', 'high'] });
@@ -241,7 +241,8 @@ test("a --settings in the caller's args merges into the child's own document, so
   assert.equal(settings['hooks']?.Notification?.[0]?.matcher, DIALOG_NOTIFICATIONS.join('|'), "Bellwether's dialog hook survives the caller's document");
   assert.equal(settings['apiKeyHelper'], '/usr/local/bin/example-token', "and so does the route's credential");
   assert.equal(settings['env']?.ANTHROPIC_BASE_URL, 'https://router.example.test', "the caller's document is in the same file");
-  assert.deepEqual(settings['permissions']?.additionalDirectories, [path.resolve(bellwetherHome()), '/example/caller-dir'], 'both read sets are kept');
+  assert.deepEqual(settings['permissions']?.additionalDirectories, [path.resolve(bellwetherHome())], "Bellwether's read set stays");
+  assert.deepEqual(settings['permissions']?.deny, ['Read(/example/caller-dir/**)'], "beside the caller's own rule");
 
   // A bare spawn takes an inline document the same way.
   await r.tool('agent_spawn', { kind: 'claude', name: 'inline', cwd: '/work/repo', via: 'none', args: ['--settings={"effortLevel":"high"}'] });

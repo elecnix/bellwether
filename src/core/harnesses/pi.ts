@@ -11,7 +11,7 @@ import { piExtensionEntry, piExtensionForLine, piFallback, piSavedDefault, piSet
 import { lastTranscriptModel, lastTurnError, locatePiSession, locatePiTranscript, piSessionModel, transcriptHandle } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
-import type { ChannelForm, HarnessEntry } from './types.ts';
+import type { ChannelForm, HarnessArguments, HarnessEntry } from './types.ts';
 import { PI } from './kinds.ts';
 
 /** How a pi extension entry reads in the user's list and on a record. */
@@ -80,6 +80,19 @@ const piChannels: ChannelForm = {
   removalLimit: "An extension pi's own settings list, in `extensions` or in a package it installed, loads in every pi session whatever its launch line names, so neither this restart nor `bellwether channels remove` takes that one away. Run `pi remove <source>` there, which changes every session on this machine.",
 };
 
+/** pi's own arguments, which a restart may add or remove (issue #884). */
+const piArguments: HarnessArguments = {
+  values: ['--provider', '--model', '-e', '--extension', '--session', '--thinking', '--tools', '--append-system-prompt', '--mode', '--cwd'],
+  resume: { '-e': 'apply', '--extension': 'apply' },
+  owned: {
+    '--provider': 'use provider',
+    '--model': 'use model',
+    '-e': 'use add_channels and remove_channels',
+    '--extension': 'use add_channels and remove_channels',
+    '--session': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+  },
+};
+
 export const pi: HarnessEntry = {
   ...PI,
   // The brief arrives through the child's Bellwether extension as a message.
@@ -112,6 +125,7 @@ export const pi: HarnessEntry = {
   // it has no per-extension switch: a restart can name one, and cannot turn off
   // one that pi's own settings load (issue #561).
   channels: piChannels,
+  arguments: piArguments,
   session: { from: 'herdr', kind: 'path', integration: 'pi' },
   adoption: {
     can: true,
@@ -146,6 +160,10 @@ export const pi: HarnessEntry = {
   startupFatal: /^\s*Error: \S/,
   // pi's own `app.exit` key, which quits it only when its editor is empty.
   quit: { keys: ['ctrl+d'] },
+  // The daemon asks the session's Bellwether extension, which calls pi's
+  // `ctx.compact()`, and proves it by the compaction entry pi writes to its
+  // session file.
+  compact: { via: 'adapter', boundary: /"type"\s*:\s*"compaction"/ },
   movable: true,
   // With no pair from the caller or the parent, the spawn passes pi's saved
   // default, so the child never lands on the first entry of enabledModels by accident (issue #189).

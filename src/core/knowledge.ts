@@ -49,8 +49,10 @@ export interface KnowledgeDescription extends KnowledgeParts {
   /** The four parts joined into the one paragraph a search result shows. */
   text: string;
   writtenAt: string;
-  /** Whether the agent wrote it or its parent did, which a reader weighs differently. */
-  writtenBy: 'agent' | 'parent';
+  /** Whether the agent wrote it, its parent did, or an outside push did, which a reader weighs differently. */
+  writtenBy: 'agent' | 'parent' | 'pushed';
+  /** The label the pusher gave when `writtenBy` is `pushed`. */
+  pushedBy?: string;
   /**
    * The rule set it was written under (`KNOWLEDGE_RULES` in
    * `src/core/knowledge-shape.ts`). A description an older rule set passed is

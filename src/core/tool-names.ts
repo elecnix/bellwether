@@ -13,6 +13,7 @@ export const RETURN_TOOL = 'agent_return';
 export const REQUEST_DEPTH_TOOL = 'agent_request_depth';
 export const PEER_TOOL = 'agent_peer';
 export const RESTART_TOOL = 'agent_restart';
+export const COMPACT_TOOL = 'agent_compact';
 export const RETIRE_TOOL = 'request_retirement';
 export const SEARCH_AGENT_TOOL = 'search_agent';
 /** One call patches an agent's depth, watch thresholds and knowledge paragraph (issue #593). */
@@ -83,6 +84,14 @@ export const RELAY_DEPTH_FORWARD = 'relay-report.depthForward';
  * nothing.
  */
 export const RELAY_SELF_RESTART = 'relay-report.restart';
+
+/**
+ * What a parent's daemon lists in its subscribe when it takes a compaction
+ * request from a child on another machine (agent_compact). A far daemon
+ * refuses such a request, by name, to a parent's daemon that does not list it,
+ * because that daemon would take the entry as a report and compact nothing.
+ */
+export const RELAY_SELF_COMPACT = 'relay-report.compact';
 
 /** The scheduled-job tools (docs/scheduled-spawns.md, issue #630). */
 export const CRON_ADD_TOOL = 'cron_add';

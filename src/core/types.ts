@@ -131,6 +131,44 @@ export interface ChannelPlan {
   listed?: string[];
 }
 
+/**
+ * What a restart asked to add to a session's launch line and what it asked to
+ * take off. `add` holds arguments as the harness reads them: a flag that takes
+ * a value comes as two entries, the flag and its value, or as one entry in the
+ * `--flag=value` form. `remove` holds flags alone.
+ */
+export interface ArgChange {
+  add?: string[];
+  remove?: string[];
+}
+
+/** One change a restart made to a session's launch arguments, with who asked and when, as each model change is kept. */
+export interface ArgChangeRecord {
+  at: string;
+  /** How the caller stood to the session: the session itself, the parent that holds it, or another session or a person at a command line. */
+  by: 'self' | 'parent' | 'other';
+  /** Who asked, as a reply and doctor name it. */
+  who: string;
+  add?: string[];
+  remove?: string[];
+}
+
+/**
+ * What Bellwether keeps about a session's own launch arguments, so every
+ * later restart and resume launches the same line (issue #884). Written only
+ * by `src/core/launch-args.ts`.
+ */
+export interface ArgPlan {
+  /** The arguments the spawn or the resume was given, less each one another field of the record carries. */
+  spawn?: string[];
+  /** What restarts added. A flag appears once. */
+  added?: string[];
+  /** The flags restarts removed. */
+  removed?: string[];
+  /** Each change a restart made, oldest first. */
+  changes?: ArgChangeRecord[];
+}
+
 export interface RestartInDoubt {
   host: string;
   /** The id the request carried, which the far side's kept answer names. */
@@ -298,6 +336,32 @@ export interface TeleportTell {
   readonly text: string;
 }
 
+/**
+ * A compaction a session asked for itself, or its parent asked for it, as
+ * the record keeps it while the session's turn ends (agent_compact). Written
+ * only by `src/core/requests.ts`.
+ */
+export interface CompactRequestRecord {
+  readonly at: string;
+  /**
+   * Who asked: the session itself (`self`), or the parent of a child
+   * (`parent`). One request has one waiter: a session waits on its own ask,
+   * and the parent's service on the child's, wherever the child runs.
+   */
+  readonly by?: 'self' | 'parent';
+  /** What the caller asked the compaction to keep, as `/compact <instructions>` takes it, or pi's compaction. */
+  readonly instructions?: string;
+  /** The nudge the session reads once it is compacted: the words, or false for none. Absent, the act sends the default sentence. */
+  readonly nudge?: string | false;
+  /** What the request waits for: the session's pane to end its turn, until a bound. */
+  readonly wait?: RestartWait;
+  /** When the turn ended and the act took the request. From here nothing asks the session to compact again: the act waits for its proof. */
+  readonly takenAt?: string;
+}
+
+/** How a compaction its parent asked for on a child ended, until the watcher told the parent. Written only by `src/core/requests.ts`. */
+export interface CompactTell extends TeleportTell {}
+
 /** A crossing that left the child running nowhere (issue #226). */
 export interface CrossingFailure {
   at: string;
@@ -374,8 +438,11 @@ export interface RestartStall {
   paneId?: string;
   /** What held it: the live turn, the messages that reached the session, its working children. */
   reason: string;
+  /** The harness started and its session has not said hello, so the restart is not done. A later hello completes it. */
+  unconnected?: true;
+  /** The parent has been told of an unconnected restart. */
+  told?: true;
 }
-
 /** What the parent is told about a child. */
 /**
  * What a `peer-message` line carries when it is no message between peers: a
@@ -541,6 +608,14 @@ export interface ChildRecord {
    * child, through `src/core/channels.ts`.
    */
   channelPlan?: ChannelPlan;
+  /**
+   * The arguments of the harness process as the session's adapter read them
+   * at its hello, which say what the session runs with now. Written by the
+   * daemon from the hello; an adapter that reports none leaves it unset.
+   */
+  argv?: string[];
+  /** What the spawn gave and what restarts added or removed, so every later launch names the same arguments (issue #884). */
+  argPlan?: ArgPlan;
   /**
    * The last turn that ended on a provider or authentication error, as the
    * child's transcript recorded it. A later turn that finished leaves the
@@ -828,7 +903,7 @@ export interface ChildRecord {
    * Absent, the restart keeps the route on the record. It sits on the record
    * with the request, so a daemon that stops mid-wait keeps it.
    */
-  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange };
+  readonly restartRoute?: { via?: string; model?: string; keyFile?: string; provider?: string; reads?: string[]; channels?: ChannelChange; args?: ArgChange };
   /**
    * The nudge a requested restart sends the session once it comes back: the
    * words, or false when the caller turned the nudge off. Absent, the act
@@ -875,6 +950,16 @@ export interface ChildRecord {
   readonly teleportStalled?: RestartStall & { machine?: string };
   /** How the last teleport its parent asked for ended, until the watcher told the parent (issue #398). */
   readonly teleportTell?: TeleportTell;
+  /** A compaction that waits for this child's turn to end: its own, or its parent's. Written only by `src/core/requests.ts`. */
+  readonly compactRequest?: CompactRequestRecord;
+  /** Why the last compaction this child asked for, or its parent asked for it, did not run, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: RestartStall;
+  /** When the daemon last proved this child's session compacted. Written only by `src/core/requests.ts`. */
+  readonly compactedAt?: string;
+  /** The receipt of the last compaction this child asked for from another machine, kept after it ends so a second delivery is taken once. Written only by `src/core/requests.ts`. */
+  readonly compactReceipt?: string;
+  /** How the last compaction its parent asked for ended, until the watcher told the parent. Written only by `src/core/requests.ts`. */
+  readonly compactTell?: CompactTell;
   /**
    * The place the child last moved away from: the newest entry of
    * `departures`. A daemon from before issue #241 reads only this field, so
@@ -1433,6 +1518,12 @@ export interface ParentRecord {
    * `src/core/requests.ts`.
    */
   readonly restartReceipt?: string;
+  /** A compaction this session asked for itself, which waits for its turn to end. Written only by `src/core/requests.ts`. */
+  readonly compactRequest?: CompactRequestRecord;
+  /** Why the last compaction this session asked for did not run, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: RestartStall;
+  /** When the daemon last proved this session compacted. Written only by `src/core/requests.ts`. */
+  readonly compactedAt?: string;
   /**
    * How a restart of this session changes how it starts: a route, `none` for a
    * bare start, or a model. A self-restart records it before its turn ends, so
@@ -1468,6 +1559,10 @@ export interface ParentRecord {
   channels?: string[];
   /** What a restart added to or removed from this session's channels, and what the user's list gave it (issue #561). */
   channelPlan?: ChannelPlan;
+  /** The arguments of the harness process as the session's adapter read them at its hello. Written by the daemon from the hello; an adapter that reports none leaves it unset. */
+  argv?: string[];
+  /** What the spawn or the resume gave and what restarts added or removed, so every later launch names the same arguments (issue #884). */
+  argPlan?: ArgPlan;
   /**
    * What the last restart changed about how this session starts, and the
    * nudge it sends, as the words its session reads once and never in its pane,

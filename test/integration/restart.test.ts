@@ -18,7 +18,7 @@ import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome, parentId as registryId } from '../../src/core/paths.ts';
 import { PI_EXTENSION_ENV, piExtensionEntry } from '../../src/core/pi-extension.ts';
 import { withChildLock } from '../../src/core/child-lock.ts';
-import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, mutateParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { learnChild } from '../../src/core/knowledge-lineage.ts';
 import { addPeer } from '../../src/core/peers.ts';
 import { store } from '../../src/core/store/index.ts';
@@ -26,7 +26,8 @@ import { hostName } from '../../src/core/spawn.ts';
 import { requireHarness } from '../../src/core/harnesses/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { restartFailureLines, restartNoticeFor, restartNoticeTold, type RestartHooks } from '../../src/core/restart.ts';
+import { restartFailureLines, restartNoticeFor, restartNoticeTold, restartWaitLines, armPendingRestarts, type RestartHooks } from '../../src/core/restart.ts';
+import { restartConnected } from '../../src/core/requests.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { claimPane } from '../../src/core/pane-claims.ts';
 import { listRelayRecords } from '../../src/core/relay-records.ts';
@@ -35,6 +36,7 @@ import { runBellwetherTool, type ToolContext } from '../../src/integrations/tool
 import { claudeTree } from '../fixtures/claude-process-tree.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStart, harnessStarts, type HarnessStartRequest } from '../fixtures/fake-herdr.ts';
 import { CLAUDE_DRAFT, CLAUDE_EMPTY, PERMISSION_DIMMED, TYPED } from '../fixtures/ghost-screens.ts';
+import { addedDirScreen } from '../fixtures/claude-screens.ts';
 import { SHELL_PROMPT } from '../fixtures/fake-world.ts';
 import { resumeChild } from '../../src/core/resume.ts';
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
@@ -118,7 +120,7 @@ interface Ctx {
   service: AbortController;
 }
 
-function context(id: string, rig: Rig): Ctx {
+function context(id: string, rig: Rig, more: Partial<RestartHooks> = {}): Ctx {
   const watcher = new Watcher({ client: rig.client, parentId: id, onEntries: () => {} });
   const jobs = new Map<string, Promise<void>>();
   const service = new AbortController();
@@ -138,6 +140,7 @@ function context(id: string, rig: Rig): Ctx {
     // The bound a restart waits for herdr to name the new session, short
     // enough that a case whose herdr never names one answers promptly.
     sessionReportMs: 600,
+    ...more,
   };
   const ctx: ToolContext = {
     client: rig.client,
@@ -619,6 +622,44 @@ test('a parent session restarts in the pane it already has, in its own directory
   const cd = calls(rig.fake, 'pane.send_input').find((request) => String(request.params['text'] ?? '').startsWith('cd '));
   assert.equal(cd?.params['text'], `cd ${opsFolder()}`, 'the shell changes into the session\'s own directory first');
   assert.equal(readParent(registryId('claude-code', 'ops-kept'))?.paneId, 'w1:p7');
+});
+
+// A top-level session's record holds this machine's host name, not the word
+// "local", and an MCP config file it names is on this machine all the same.
+function mcpConfigFile(): string {
+  const file = path.join(os.tmpdir(), 'example-session-mcp.json');
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { 'example-tools': { command: 'example-tools' } } }));
+  return file;
+}
+
+test("another agent's restart of a top-level session takes an --mcp-config file on this machine", async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const file = mcpConfigFile();
+  saveParent(emptyParent('claude-code', 'ops-mcp', opsFolder(), { workspaceId: 'w1', host: hostName(), paneId: 'w1:p7' }));
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-mcp' }, cwd: opsFolder(), screen: CLAUDE_EMPTY });
+  const callerId = parent('restart-parent-mcp');
+
+  await context(callerId, rig).tool('agent_restart', { target: 'ops-mcp', add_args: ['--mcp-config', file] });
+  const line = lastStart(rig.fake).args ?? [];
+  assert.ok(line.includes(file), `the file is on the line: ${line.join(' ')}`);
+});
+
+test('a top-level session that restarts itself takes an --mcp-config file on this machine', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await closingHerdr(t, 'w74');
+  const file = mcpConfigFile();
+  const id = parent('self-mcp-session', { paneId: 'w74:p1', workspaceId: 'w74' });
+  rig.world.add({ pane_id: 'w74:p1', tab_id: 'w74:t1', workspace_id: 'w74', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'self-mcp-session' } });
+  const { tool, jobs, service } = context(id, rig);
+  byeOnClose(rig, service, { method: 'pane.close', id: 'w74:p1' });
+
+  await tool('agent_restart', { add_args: ['--mcp-config', file] }, { paneId: 'w74:p1' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w74:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+  const line = lastStart(rig.fake).args ?? [];
+  assert.ok(line.includes(file), `the file is on the line: ${line.join(' ')}`);
 });
 
 test('a session holding a draft is refused as well, and its pane keeps the text', async (t) => {
@@ -1340,6 +1381,10 @@ test('a daemon that starts with a pending restart re-arms it', async (t) => {
 
   await until('the restart subscription', () => (calls(rig.fake, 'events.subscribe').length >= 2 ? true : undefined));
   setStatus(rig, 'w1:p3', 'idle');
+  // The restarted session's adapter says hello, which is what finishes the restart.
+  await until('the harness to start', () => (harnessStarts(rig.fake).length ? true : undefined));
+  const back = await DaemonClient.connect({ harness: 'claude-code', session: 'sess-1', cwd: workspaceFolder(), host: hostName(), depth: 1, childId: 'child-worker', accepts: ['message', 'tools'], herdrSocket: rig.fake.socketPath }, { socketPath: daemon.socketPath, home, spawn: false });
+  t.after(() => back.close());
   await until('the restart to finish', () => {
     const child = children(id)[0];
     return child && child.paneId !== 'w1:p3' && child.restartedAt && child.restartRequestedAt === undefined ? child : undefined;
@@ -1926,4 +1971,84 @@ test('a restart that names a child this session does not hold is refused by that
   assert.equal(harnessStarts(rig.fake).length, 0);
   assert.equal(ctx.jobs.size, 0);
   assert.equal(readParent(id)?.restartRequestedAt, undefined);
+});
+
+test('a restart is done only once the new session says hello, and the record and the reply say when it has not', async (t) => {
+  for (const said of [true, false]) {
+    await t.test(said ? 'it says hello' : 'it never does', async (sub) => {
+      isolate(sub, 'bellwether-restart-');
+      const rig = await herdr(sub);
+      const id = parent(`restart-hello-${said}`);
+      upsertChild(id, worker());
+      liveWorker(rig.world);
+
+      const text = await context(id, rig, { childHello: async () => said, sessionWaitMs: 1_000 }).tool('agent_restart', { target: 'worker' });
+      const child = children(id)[0];
+      assert.ok(child);
+      assert.equal(child.restartedAt !== undefined, said);
+      assert.equal(child.restartStalled?.unconnected, said ? undefined : true);
+      assert.equal(/Not done: the new session in pane .* did not say hello/.test(text), !said);
+      assert.equal(restartWaitLines([readParent(id) as ParentRecord]).length, said ? 0 : 1);
+      if (!said) {
+        updateChild(id, child.id, (entry) => void restartConnected(entry));
+        const later = children(id)[0];
+        assert.ok(later?.restartedAt, 'a hello that comes later finishes the restart');
+        assert.equal(later.restartStalled, undefined);
+      }
+    });
+  }
+});
+
+test('an act this daemon still runs is not recorded as lost, and one a stopped daemon left is (false restartStalled)', async (t) => {
+  for (const live of [true, false]) {
+    await t.test(live ? 'still running' : 'left behind', async (sub) => {
+      isolate(sub, 'bellwether-restart-');
+      const rig = await herdr(sub);
+      const id = parent(`live-act-${live}`);
+      upsertChild(id, worker({ restartWait: { paneId: 'w1:p3', until: new Date(Date.now() + 60_000).toISOString(), acting: new Date().toISOString() } }));
+      armPendingRestarts(rig.client, readParent(id) as ParentRecord, { defer: () => {}, liveActs: new Set(live ? ['child:child-worker'] : []) });
+      const child = children(id)[0];
+      assert.equal(child?.restartStalled === undefined, live);
+      assert.equal(child?.restartWait !== undefined, live);
+    });
+  }
+});
+
+test('a parent that restarts its child with --add-dir walks to Yes, and the reply says which directory Bellwether added', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const added = '/srv/example-added';
+  const id = parent('restart-add-dir');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  const answer = rig.world.answer.bind(rig.world);
+  const keys: string[] = [];
+  let selected = false;
+  rig.world.answer = (request) => {
+    const pane = rig.world.panes.get('w1:p3');
+    const asking = pane?.screen?.includes('Adding a new directory:');
+    if (request.method === 'agent.send_keys' && pane && asking) {
+      const key = (request.params['keys'] as string[])[0] ?? '';
+      keys.push(key);
+      if (key === 'Enter') {
+        pane.screen = CLAUDE_EMPTY;
+        setTimeout(() => setStatus(rig, 'w1:p3', 'idle'), 5);
+      }
+      else {
+        selected = key === 'Down';
+        pane.screen = addedDirScreen(added, selected);
+      }
+      return { result: {} };
+    }
+    const reply = answer(request);
+    const started = rig.world.panes.get('w1:p3');
+    if ((request.method === 'agent.start' || (request.method === 'pane.send_input' && String(JSON.stringify(request.params)).includes('--add-dir'))) && started) started.screen = addedDirScreen(added);
+    return reply;
+  };
+
+  const text = await context(id, rig).tool('agent_restart', { child: 'child-worker', add_args: ['--add-dir', added] });
+  assert.deepEqual(keys, ['Down', 'Enter']);
+  assert.equal(selected, true);
+  assert.match(text, /Bellwether answered the question about an added directory for worker, .* about \/srv\/example-added, with "Yes, add it"/);
+  assert.equal(children(id)[0]?.decisions?.at(-1)?.outcome, 'accepted');
 });

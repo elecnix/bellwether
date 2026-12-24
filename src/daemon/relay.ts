@@ -12,8 +12,8 @@ import type { RelayRestartAnswer, SelfRestartAsk } from '../core/restart.ts';
 import { relayRequestAnswered, relayRequestSaved } from '../core/requests.ts';
 import type { RelayRetireAnswer } from '../core/retire.ts';
 import type { FarDepthRequest, RelayVerdict, ReportStatus, ReportVia } from '../core/types.ts';
-import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayForwardAnswer, type RelayReport } from './protocol.ts';
-import { RELAY_DEPTH_FORWARD, RELAY_SELF_RESTART } from '../core/tool-names.ts';
+import { MAX_DAEMON_FRAME_BYTES, formatReply, type RelayForwardAnswer, type RelayReport, type SelfCompactAsk } from './protocol.ts';
+import { RELAY_DEPTH_FORWARD, RELAY_SELF_COMPACT, RELAY_SELF_RESTART } from '../core/tool-names.ts';
 
 export interface RelayOutboxOptions {
   log?: (message: string) => void;
@@ -78,6 +78,11 @@ function forwardPredates(parentId: string): string {
  */
 function restartPredates(parentId: string): string {
   return `the daemon of parent ${parentId} predates ${RELAY_SELF_RESTART}, which came with bellwether 0.1.44: it would take the restart request as a report for your parent's session and restart nothing. Update @elecnix/bellwether on that machine, then ask again`;
+}
+
+/** The refusal a compaction request from another machine gets from a parent's daemon that cannot answer one. */
+function compactPredates(parentId: string): string {
+  return `the daemon of parent ${parentId} predates ${RELAY_SELF_COMPACT}, which came with this release of bellwether: it would take the compaction request as a report for your parent's session and compact nothing. Update @elecnix/bellwether on that machine, then ask again`;
 }
 
 /** The first protocol whose daemons free a child that asks from another machine (protocol.ts). */
@@ -179,6 +184,18 @@ export class RelayOutbox {
         }
         return false;
       }
+      // A compaction request from another machine needs a parent's daemon that takes it. One that does not
+      // would read the entry as a report, so only the daemon that owns the parent refuses it, by name.
+      if (entry.compact && !subscriber.takes?.has(RELAY_SELF_COMPACT)) {
+        if (speaksFor(subscriber, entry.parentId)) {
+          const refused = compactPredates(entry.parentId);
+          saveForward({ ...entry, refused });
+          updateRelayRecord(entry.childId, (record) => relayRequestAnswered(record, 'compactRequest', entry.receipt, refused));
+          this.log(`relay: kept the compaction request ${entry.receipt} of child ${entry.childId} as refused: ${refused}`);
+          this.settleRecord(entry.childId, false);
+        }
+        return false;
+      }
       return true;
     });
     // A subscribe that only updates the child list still hands over a plain
@@ -230,6 +247,10 @@ export class RelayOutbox {
       if (entry.restart) {
         // And whether a restart request still waits.
         updateRelayRecord(entry.childId, (record) => relayRequestAnswered(record, 'restartRequest', receipt, refused));
+      }
+      if (entry.compact) {
+        // And whether a compaction request still waits.
+        updateRelayRecord(entry.childId, (record) => relayRequestAnswered(record, 'compactRequest', receipt, refused));
       }
       if (refused) {
         saveForward({ ...entry, refused });
@@ -582,7 +603,7 @@ export class RelayOutbox {
    */
   async restart(record: RelayRecord, request: SelfRestartAsk): Promise<string> {
     const at = new Date(this.now()).toISOString();
-    const asks = [request.via ? `via ${request.via}` : '', request.model ? `model ${request.model}` : '', request.addChannels?.length ? `adding ${request.addChannels.join(', ')}` : '', request.removeChannels?.length ? `removing ${request.removeChannels.join(', ')}` : ''].filter(Boolean).join(', ');
+    const asks = [request.via ? `via ${request.via}` : '', request.model ? `model ${request.model}` : '', request.addChannels?.length ? `adding ${request.addChannels.join(', ')}` : '', request.removeChannels?.length ? `removing ${request.removeChannels.join(', ')}` : '', request.addArgs?.length ? `adding args ${request.addArgs.join(' ')}` : '', request.removeArgs?.length ? `removing args ${request.removeArgs.join(', ')}` : ''].filter(Boolean).join(', ');
     // A parent's daemon that predates `restart` takes this as a report, so its text says what the child asked.
     const text = `${record.name} asked to be restarted${asks ? ` (${asks})` : ''} from the machine it runs on, which does not hold its record. The parent's Bellwether predates a restart request from another machine, so nothing was restarted. Restart it with agent_restart on the machine that holds its record.`;
     const entry: ForwardEntry = {
@@ -599,6 +620,9 @@ export class RelayOutbox {
         ...(request.provider !== undefined ? { provider: request.provider } : {}),
         ...(request.addChannels ? { addChannels: request.addChannels } : {}),
         ...(request.removeChannels ? { removeChannels: request.removeChannels } : {}),
+        ...(request.addArgs ? { addArgs: request.addArgs } : {}),
+        ...(request.removeArgs ? { removeArgs: request.removeArgs } : {}),
+        ...(request.argv?.length ? { argv: request.argv } : {}),
         ...(request.nudge !== undefined ? { nudge: request.nudge } : {}),
       },
     };
@@ -638,6 +662,63 @@ export class RelayOutbox {
     if (!result) return `${lead} That daemon has not acknowledged it yet. The request is ${saved}, and it goes again whenever that daemon reconnects, until it does. ${meanwhile}`;
     if (result.refused) return `${lead} That daemon refused it: ${result.refused}. It stays in ${relayOutboxPath(entry.receipt)} and does not go again. Ask your parent with parent_report to restart you.`;
     if (!result.answer) return `${lead} That daemon took the request without an answer, because it predates a restart request from another machine: it took the entry as a report, and nothing restarts. Ask your parent with parent_report to restart you.`;
+    return `${lead}\n${result.answer}`;
+  }
+
+  /**
+   * A child on this machine asked to compact itself, and this daemon holds no
+   * registry for it: its record belongs to a parent on another machine. The
+   * request waits in the outbox as a relay report that names `compact`, the
+   * way a self-restart does, and a parent's daemon that predates the field
+   * refuses it by name.
+   */
+  async compact(record: RelayRecord, request: SelfCompactAsk): Promise<string> {
+    const at = new Date(this.now()).toISOString();
+    const text = `${record.name} asked to be compacted from the machine it runs on, which does not hold its record. The parent's Bellwether predates a compaction request from another machine, so nothing was compacted. Run agent_compact from the session with the parent's daemon updated, or ask its parent to run agent_compact.`;
+    const entry: ForwardEntry = {
+      receipt: newReportReceipt(),
+      childId: record.childId,
+      parentId: record.parentId,
+      status: 'needs-input',
+      text,
+      at,
+      compact: { ...(request.instructions ? { instructions: request.instructions } : {}), ...(request.nudge !== undefined ? { nudge: request.nudge } : {}) },
+    };
+    const tooLong = overLong(entry);
+    if (tooLong) throw new Error(`agent_compact ${tooLong} Nothing was saved. Shorten the instructions or nudge_text, and keep the request small.`);
+    const listeners = [...this.subscribers].filter((subscriber) => subscriber.parentIds.has(entry.parentId));
+    const owners = listeners.filter((subscriber) => speaksFor(subscriber, entry.parentId));
+    const takers = listeners.filter((subscriber) => subscriber.takes?.has(RELAY_SELF_COMPACT));
+    if (owners.length > 0 && takers.length === 0) throw new Error(compactPredates(entry.parentId));
+    this.keep(entry);
+    updateRelayRecord(record.childId, (kept) => {
+      relayRequestSaved(kept, 'compactRequest', { at, receipt: entry.receipt });
+    });
+    this.settleRecord(entry.childId, false);
+    const lead = `Not this machine's child: the daemon here holds no registry for ${record.name} (child ${record.childId}). Its record belongs to parent ${record.parentId}, whose daemon runs on another machine, so the request to compact you goes there, the way a report does.`;
+    const saved = `saved as ${entry.receipt} in ${relayOutboxPath(entry.receipt)}`;
+    const meanwhile = 'Until that daemon takes it, you keep running here as you are. Once it does, it has the machine you run on compact you once a turn ends. Do not ask again; `bellwether doctor` on this machine shows the request until then.';
+    if (!takers.length) {
+      this.log(`relay: kept the compaction request ${entry.receipt} of child ${entry.childId} for parent ${entry.parentId}, whose daemon is not connected`);
+      return `${lead} That daemon is not connected to this machine now. The request is ${saved}, and it goes to that daemon when it connects. ${meanwhile}`;
+    }
+    const outcome = new Promise<Outcome | undefined>((resolve) => {
+      const timer = setTimeout(() => {
+        this.acks.delete(entry.receipt);
+        resolve(undefined);
+      }, this.ackWaitMs);
+      timer.unref?.();
+      this.acks.set(entry.receipt, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+    });
+    for (const listener of takers) listener.send(toReport(entry));
+    this.log(`relay: sent the compaction request ${entry.receipt} of child ${entry.childId} to the daemon of parent ${entry.parentId}`);
+    const result = await outcome;
+    if (!result) return `${lead} That daemon has not acknowledged it yet. The request is ${saved}, and it goes again whenever that daemon reconnects, until it does. ${meanwhile}`;
+    if (result.refused) return `${lead} That daemon refused it: ${result.refused}. It stays in ${relayOutboxPath(entry.receipt)} and does not go again. Ask your parent with parent_report to compact you.`;
+    if (!result.answer) return `${lead} That daemon took the request without an answer, because it predates a compaction request from another machine: it took the entry as a report, and nothing compacts. Ask your parent with parent_report to compact you.`;
     return `${lead}\n${result.answer}`;
   }
 
@@ -749,7 +830,7 @@ export class RelayOutbox {
 }
 
 /** The fields that make an entry a one-shot request or an answer, whose second delivery would repeat it (issues #428, #819). */
-const ONE_SHOT = ['free', 'retire', 'teleport', 'restart', 'peer', 'secretRequest', 'restartAnswer', 'retireAnswer', 'messageRead', 'secretTaken', 'secretDropped', 'secretEnded', 'depthRequest', 'verdict'] as const;
+const ONE_SHOT = ['free', 'retire', 'teleport', 'restart', 'compact', 'peer', 'secretRequest', 'restartAnswer', 'retireAnswer', 'messageRead', 'secretTaken', 'secretDropped', 'secretEnded', 'depthRequest', 'verdict'] as const;
 
 /** A report with nothing but its text and status, which a receipt makes safe to deliver twice. */
 function isPlainReport(entry: ForwardEntry): boolean {
@@ -768,7 +849,7 @@ function overLong(entry: ForwardEntry): string | undefined {
 }
 
 export function toReport(entry: ForwardEntry): RelayReport {
-  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.restart ? { restart: entry.restart } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.depthRequest ? { depthRequest: entry.depthRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretEnded ? { secretEnded: entry.secretEnded } : {}), ...(entry.verdict ? { verdict: entry.verdict } : {}) };
+  return { receipt: entry.receipt, childId: entry.childId, parentId: entry.parentId, status: entry.status, text: entry.text, at: entry.at, ...(entry.via ? { via: entry.via } : {}), ...(entry.toolOffered !== undefined ? { toolOffered: entry.toolOffered } : {}), ...(entry.messageRead ? { messageRead: entry.messageRead } : {}), ...(entry.restartAnswer ? { restartAnswer: entry.restartAnswer } : {}), ...(entry.retire ? { retire: entry.retire } : {}), ...(entry.teleport ? { teleport: entry.teleport } : {}), ...(entry.restart ? { restart: entry.restart } : {}), ...(entry.compact ? { compact: entry.compact } : {}), ...(entry.free ? { free: entry.free } : {}), ...(entry.retireAnswer ? { retireAnswer: entry.retireAnswer } : {}), ...(entry.peer ? { peer: entry.peer } : {}), ...(entry.secretRequest ? { secretRequest: entry.secretRequest } : {}), ...(entry.depthRequest ? { depthRequest: entry.depthRequest } : {}), ...(entry.secretTaken ? { secretTaken: entry.secretTaken } : {}), ...(entry.secretDropped ? { secretDropped: entry.secretDropped } : {}), ...(entry.secretEnded ? { secretEnded: entry.secretEnded } : {}), ...(entry.verdict ? { verdict: entry.verdict } : {}) };
 }
 
 /** A report this machine's outbox hands to a daemon on another machine over a link it already holds there (issue #310). */

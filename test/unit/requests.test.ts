@@ -162,6 +162,16 @@ test('every phase has a row, and every event a move leads to is a phase', () => 
   assert.equal(next('stalled', 'stall'), undefined);
 });
 
+test('a widening self-restart waits only on its turn: its arguments ride on the request, and no card stands between', () => {
+  const holder: RestartHolder = {};
+  assert.ok(restartRequested(holder, at(0), bound(), { args: { add: ['--dangerously-skip-permissions'] } }));
+  assert.equal(restartPhase(holder), 'waiting', 'the request waits for the turn at once');
+  assert.deepEqual(holder.restartRoute?.args, { add: ['--dangerously-skip-permissions'] });
+  assert.ok(restartTaken(holder, 'w1:p1'));
+  assert.equal(holder.restartRoute, undefined);
+  assert.equal(Object.keys(TRANSITIONS).includes('approving'), false, 'no phase waits on the operator');
+});
+
 test('disarm: a daemon that stops mid-wait leaves the request for its next start', () => {
   const holder = waiting();
   assert.ok(restartDisarmed(holder));

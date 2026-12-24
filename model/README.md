@@ -34,6 +34,9 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `ChildList.tla` | The child list of a child that crosses machines (issue #817): the start at the destination, the source's release, the destination's take, a failed step that gives the list back, and a daemon that stops at any step |
 | `MovedParent.tla` | A parent's far child after the parent moved to another machine (issue #819): the release, a daemon that keeps collecting for the id it no longer serves, the owner statement in its subscribe and in each answer, a serving daemon connected for a child-list update only, a refusal and a take in either order, and a tombstone that answers nothing |
 | `FarSelfRestart.tla` | A child on another machine restarts itself through its parent's daemon (issue #880): the relay outbox entry and its lost acknowledgement, the request recorded with its receipt, a second delivery of the same receipt, the wait on the far pane, the parent's daemon stopping mid-wait or mid-act, and the one restart |
+| `LaunchArgs.tla` | Launch arguments a restart adds, removes or replays (issue #884): the plan the record keeps, a request from any caller that waits only on the turn, and the launches that follow |
+| `RestartHello.tla` | When a restart counts as done: the act, the new session's hello during or after it, a wait that gives up, the arming a connecting session runs, and a daemon that stops mid-act |
+| `Compact.tla` | A session asked to compact (`agent_compact`): the wait for the turn, the take, the pane gate and the typing, a person's draft, the boundary in the transcript, a daemon that stops mid-wait or mid-act, and a far request the relay delivers twice |
 | `DeferredTeleport.tla` | A parent teleports a child that is working (issue #398): the ask, the wait for the turn, the cancel, the take, the landing, the bound, and the daemon that stops mid-wait |
 | `Load.tla` | What a parent knows about a machine's load, memory and power source, and what one decision may rest on: the age of a reading, a signal the machine cannot read, and a line that repeats inside its window |
 | `Burst.tla` | A rented node and the two reapers that must end its bill: the stay clocks and the cap, the label against the record, an orphan, a hold for unsaved work, and a guard that is not running |
@@ -1029,3 +1032,47 @@ The parent's record keeps the receipt it took, so a request delivered twice is a
 `FarSelfRestart.cfg` runs the four invariants together, and each `FarSelfRestart-<Invariant>.cfg` runs one alone. The calibrations are `FarSelfRestartNoDedupe-OneRestart.cfg` and `FarSelfRestartNoWait-RestartWaitsTurn.cfg`, each run through `model/check.sh`.
 
 Issue [#883](https://github.com/elecnix/bellwether/issues/883) sends the bare harness model the child's last launch named with the `relay-restart` request and the answer, and records it in the write that already records the restart. It alters no interleaving: the field travels inside the same request and answer, changes nothing until the act starts the harness, and no variable or transition of `FarSelfRestart.tla` or `Lifecycle.tla` changes.
+
+
+### Launch arguments on a restart
+
+Issue [#884](https://github.com/elecnix/bellwether/issues/884) lets a restart add arguments to a session's launch line and remove flags from it, and keeps the plan on the record so every later restart and resume launches the same line. `LaunchArgs.tla` models the plan, one flag, and a request from the session itself, its parent or another session. Bellwether doesn't judge what the flag allows, so every request waits only on the session's turn: the operator's card that a self-restart once waited on, and the parent's own line that once limited what it could give, are gone. `ForgetPlan` makes a restart launch without what the plan added, and `GateSelf` holds a self-restart's add before its turn, as the card did.
+
+The verdicts speak for the change on top of commit `15b8807a`.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `PlanSurvives` | Breaks in 4 states on `AskAdd("self"), Take, RunAdd`, with `ForgetPlan` on | **Holds**, 54 distinct states | **Every restart and resume launches the plan's line.** A restart that rebuilt the line without the caller's arguments, as Bellwether did before issue #884, drops what the plan added. |
+| `AnsweredRan` | No calibration | **Holds**, 54 distinct states | **The record answers what ran.** |
+| `NoGate` | Breaks in 2 states on `AskAdd("self")`, with `GateSelf` on | **Holds**, 54 distinct states | **Nothing but the turn stands between a request and its act**, whoever asks and whatever flag it adds. |
+
+`LaunchArgs.cfg` runs the three invariants together, and each `LaunchArgs-<Invariant>.cfg` runs one alone. The calibrations are `LaunchArgsForgetPlan-PlanSurvives.cfg` and `LaunchArgsGateSelf-NoGate.cfg`, each run through `model/check.sh`.
+
+### When a restart counts as done
+
+`RestartHello.tla` models the act of a restart and the hello that finishes it. `AnswerOnStart` writes the answer once the harness has started, `LiveIsLost` lets a connecting session record a running act as lost, and `WaitAfterStart` begins the wait after the harness started.
+
+The verdicts speak for the change on top of commit `40e99f27`.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `AnsweredHeard` | Breaks in 3 states with `AnswerOnStart` on | **Holds**, 12 distinct states | **`restartedAt` follows the new session's hello.** |
+| `LiveNeverLost` | Breaks in 3 states with `LiveIsLost` on | **Holds**, 12 distinct states | **A running act is never recorded as lost.** One a stopped daemon left still is. |
+| `HelloCounts` | Breaks in 6 states with `WaitAfterStart` on | **Holds**, 12 distinct states | **A hello that comes while the act runs is heard.** |
+
+`RestartHello.cfg` runs the three invariants together, and each `RestartHello-<Invariant>.cfg` runs one alone. The calibrations are the three `RestartHello<Fault>-<Invariant>.cfg` files, each run through `model/check.sh`.
+
+### A session compacting itself, or a parent its child
+
+`agent_compact` puts a request on a record, waits for the session's turn to end, and asks the session to compact. A Claude Code session has no compaction API, so the daemon types `/compact` into its pane. That keystroke is what the spec guards. `Compact.tla` models the ask, the wait, the take, the pane gate and the typing as one step, a person's draft, a turn that starts again, the boundary in the transcript, a daemon that stops mid-wait or mid-act, and a far request that the relay delivers twice. A draft that a person starts between the pane read and the keys is outside what Bellwether can see, and outside the model.
+
+A far child's self-compaction crosses as a relay report that names `compact`, as a self-restart does, so it needs the receipt the record keeps (`compactReceipt`). The first version kept that receipt inside the pending request, so a redelivery after the compaction ended would have compacted twice. `Dedupe` off is that version.
+
+| Invariant | Calibration | This change | Verdict |
+| --- | --- | --- | --- |
+| `NeverTypesInATurn` | Breaks on `Ask, Deliver, Take, Type`, with `CheckStatus` off | **Holds**, 112 distinct states | **The gate reads herdr's status.** The wait ending is not enough, because another turn can start before the act types. |
+| `NeverTypesOverADraft` | Breaks on `Ask, Deliver, TurnEnds, Drafts, Take, Type`, with `CheckDraft` off | **Holds**, 112 distinct states | **The gate reads the input box.** A draft stalls the request with nothing typed. |
+| `AtMostOnce` | Breaks with `Claim` off (two acts on one request), with `Resume` off (a new daemon types an acted request again), and with `Dedupe` off (a redelivery) | **Holds**, 112 distinct states | **One take, one keystroke.** The act takes the request first, an act a daemon lost ends as stalled, and the record keeps the receipt. |
+| `ReportedOnProof` | Breaks on `Ask, Deliver, TurnEnds, Take, Type, Answer`, with `Proof` off | **Holds**, 112 distinct states | **Only the boundary answers.** A push or a keystroke that returned proves nothing (commit ca4d4c9c). |
+
+`Compact.cfg` runs the four invariants together, and each `Compact-<Invariant>.cfg` runs one alone. The calibrations are the six `Compact<Name>-<Invariant>.cfg` files, run through `model/run-all.sh`.

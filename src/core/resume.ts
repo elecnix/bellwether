@@ -5,6 +5,7 @@
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
+import { asksLate, joinArgs, planTokens, resumeOwnedArgs, resumedPlan, spawnPlan } from './launch-args.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
@@ -14,6 +15,7 @@ import { briefsOf, nextBrief, type NextBrief } from './brief-history.ts';
 import { archivedRecord, findArchived, forgetArchived } from './exited.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { removeChildFiles } from './mcp-config.ts';
+import { serversRefusal } from './tool-source.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { childById, readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
@@ -200,8 +202,12 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const kind = existing?.kind ?? target.kind;
   // A --settings in the caller's args merges into the child's own settings file (issue #837).
   const lifted = kind ? callerSettings(kind, given.args, `${existing?.name ?? target.name ?? 'The session'} was not resumed:`) : { args: given.args, documents: [] };
-  const options: ResumeOptions = { ...given, args: lifted.args };
   if (!kind) throw new Error(`A session no child of this parent ran needs a kind, ${agentKinds().filter((name) => harnessFor(name)?.resume).join(' or ')}, to resume it.`);
+  // Every flag Bellwether owns in args goes somewhere or is refused here, before anything is written.
+  const lead = `${existing?.name ?? target.name ?? 'The session'} was not resumed:`;
+  const sorted = resumeOwnedArgs(kind, lifted.args ?? [], lead, (value) => serversRefusal(value, { host: existing?.host ?? target.host, cwd: existing?.cwd ?? target.cwd }));
+  const options: ResumeOptions = { ...given, args: sorted.args };
+  const allArgs = [...sorted.args, ...sorted.applied];
   // A harness with no resume flag fails here, before anything is written.
   resumeArgs(kind, { value: '', kind: 'id' });
   const session = target.session ?? (existing ? sessionOf(existing) : undefined);
@@ -212,7 +218,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // The route is decided before anything is written, so a refusal leaves the record as it was.
   // The route resolves on the machine the child resumes on, whose file describes the launcher that runs there.
   const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
-  const argsRefused = launch.route ? routedArgsRefusal(`${existing?.name ?? target.name ?? 'The session'} was not resumed:`, launch.route.name, kind, options.args) : undefined;
+  const argsRefused = launch.route ? routedArgsRefusal(lead, launch.route.name, kind, allArgs) : undefined;
   if (argsRefused) throw new Error(argsRefused);
 
   // Refuse a second copy of a session that still runs, here or in any pane.
@@ -247,13 +253,22 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
         depth: parent.depth + 1,
         inactiveMs: resolveInactiveMs(undefined),
       };
+  // The launch arguments: a child that resumes with its own record keeps the
+  // plan it had and adds what this resume names, and a new child's plan is
+  // what this resume was given (issue #884).
+  // A settings document the caller gave stays on the plan as inline JSON, so a later restart merges it again.
+  const planned = joinArgs(sorted.args, lifted.documents.map((document) => `--settings=${document}`));
+  const argPlan = existing ? resumedPlan(kind, existing.argPlan, planned, lead) : spawnPlan(kind, planned);
+  if (argPlan && Object.keys(argPlan).length) child.argPlan = argPlan;
+  const lineArgs = callerSettings(kind, existing ? planTokens(kind, argPlan) : planned, lead);
+  const launchArgsExtra = joinArgs(lineArgs.args ?? [], sorted.applied);
   // The prompt gets a file of its own. A brief nothing shows the child read
   // goes ahead of it, so a child whose harness exited before reading its task
   // still gets it (issue #132).
   const next = nextBrief(child, options.prompt || undefined, now);
   const previousBriefs = child.briefs?.map((brief) => ({ ...brief }));
   const knownBriefs = briefsOf(child).map((brief) => ({ ...brief }));
-  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model } : undefined;
+  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model, argPlan: existing.argPlan } : undefined;
   // A resume that fails puts the run before it back, field for field, as an exited one.
   const previousRun = existing ? snapshotRun(existing, { exitedAt: existing.exitedAt ?? now }) : undefined;
   // The record says how this run starts, so a later resume or restart replays
@@ -306,6 +321,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       else delete entry.route;
       if (previous.model) entry.model = previous.model;
       else delete entry.model;
+      if (previous.argPlan) entry.argPlan = previous.argPlan;
+      else delete entry.argPlan;
       briefsRestored(entry, previousBriefs);
     });
   };
@@ -327,7 +344,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   try {
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.
-    const route = withCallerSettings(routeSettings(launch.config, launch.route, kind), lifted.documents);
+    const route = withCallerSettings(routeSettings(launch.config, launch.route, kind), lineArgs.documents);
     const far = hostOf(child) !== LOCAL_HOST;
     const { registered: there, ...files } = await childStartFiles(parent, { ...child, kind }, next?.text, options.registerRemote, options.piExtension, launch.harnessModel, route, next?.brief.n, far ? { ...(child.channelPlan ? { plan: child.channelPlan } : {}), ...(child.channels?.length ? { reported: child.channels } : {}) } : {});
     registered = there;
@@ -400,12 +417,12 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     if (dialogs) {
       const timeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
       holdEvents(child, new Date(Date.now() + Math.max(STARTUP_HOLD_MS, timeoutMs + 15_000)).toISOString());
-      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume' });
+      startup = await watchStartup(client, child.paneId, signal, { timeoutMs, redrawMs: options.redrawMs, dialogs, by: 'resume', asksLate: asksLate(planTokens(kind, child.argPlan)) });
     }
     upsertChild(parent.id, child);
 
     // 3. Start the harness on the session.
-    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: options.args }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}), ...(admitted ? { admitted } : {}) });
+    const harnessArgs = childArgs(kind, { model: launch.harnessModel, provider: launch.provider, args: launchArgsExtra }, files, { resume: args, ...(child.origin ? { origin: child.origin } : {}), ...(launched?.channels.length ? { channels: launched.channels } : {}), ...(admitted ? { admitted } : {}) });
     const place = keptPane ? { inPlace: tabStart(child.cwd, env) } : {};
     await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs), start: tabStart(child.cwd, env) } : {}) }, signal);
   } catch (error) {

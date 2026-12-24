@@ -14,7 +14,7 @@ import { claudeReach } from '../claude-reach.ts';
 import { modelFlag } from './shared.ts';
 import { policyAllows, readChannelPolicy, type ChannelPolicy } from '../channel-policy.ts';
 import { flagClientRefusal } from '../channel-env.ts';
-import type { AdapterFacts, ChannelForm, HarnessEntry } from './types.ts';
+import type { AdapterFacts, ChannelForm, HarnessArguments, HarnessEntry } from './types.ts';
 import { CLAUDE } from './kinds.ts';
 
 /** The channel entry that loads the child's own server, so its events reach the session. */
@@ -133,6 +133,27 @@ const claudeChannels: ChannelForm = {
   admits: (entry) => policyAllows(entry, readChannelPolicy()),
 };
 
+/** Claude Code's own arguments, for a restart that adds or removes some (issue #884). */
+const claudeArguments: HarnessArguments = {
+  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--betas', '--file', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '-r', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  lists: ['--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--betas', '--file', '--mcp-config', '--channels', '--dangerously-load-development-channels'],
+  resume: { '--mcp-config': 'servers' },
+  spawnRefused: {
+    '--resume': "to reopen a session, pass its id as agent_spawn's resume parameter",
+    '-r': "to reopen a session, pass its id as agent_spawn's resume parameter",
+    '--dangerously-load-development-channels': 'a spawn takes no channel parameter, so list the entry with `bellwether channels add claude <entry>`, or call agent_restart with add_channels once the child runs',
+  },
+  owned: {
+    '--resume': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '-r': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '--continue': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '--session-id': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+    '--channels': 'use add_channels and remove_channels',
+    '--dangerously-load-development-channels': 'use add_channels and remove_channels',
+    '--model': 'use model',
+  },
+};
+
 /**
  * The first Bellwether adapter whose Claude Code server carries channel
  * messages in a session Bellwether did not start (issue #195, release 0.1.9).
@@ -225,6 +246,8 @@ export const claude: HarnessEntry = {
   // Server and plugin entries, which a restart adds or removes for one child
   // and the user's list brings to every session (issue #561).
   channels: claudeChannels,
+  // Arguments a restart adds or removes for one session (issue #884).
+  arguments: claudeArguments,
   // A session Bellwether starts or restarts loads the person's inbox channel
   // beside Bellwether's own whenever this machine has the plugin on, so no
   // caller has to remember the flag and no launch comes back online and mute
@@ -298,6 +321,14 @@ export const claude: HarnessEntry = {
   // background answers them with a question instead of leaving, and the
   // option that keeps that work is the last one it offers (issue #573).
   quit: { keys: ['ctrl+d', 'ctrl+d'], background: { asks: /Background work is running/u, keep: 'Stay' } },
+  // Claude Code has no compaction API, so Bellwether asks it with the slash
+  // command in the session's pane, and proves it by the boundary it writes to
+  // the transcript.
+  compact: {
+    via: 'typed',
+    boundary: /"subtype"\s*:\s*"compact_boundary"/,
+    command: (instructions) => (instructions ? `/compact ${instructions}` : '/compact'),
+  },
   launchReads: true,
   // The child's settings file carries the hook, the read set and whatever a
   // route hands the harness, so a route's --settings folds into it rather than

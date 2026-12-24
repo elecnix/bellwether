@@ -124,7 +124,7 @@ export function describeDecisions(name: string, decisions: readonly DialogDecisi
     .map((decision) => {
       seen.push(decision);
       const keys = `keys ${decision.keys.join(', ')}`;
-      if (decision.outcome !== 'declined') return `Bellwether answered ${decision.name} for ${name}, "${decision.question}", with "${decision.answer}" (${keys}): it ${decision.decided}.`;
+      if (decision.outcome !== 'declined') return `Bellwether answered ${decision.name} for ${name}, "${decision.question}"${decision.path ? ` about ${decision.path}` : ''}, with "${decision.answer}" (${keys}): it ${decision.decided}.`;
       if (!decision.path) return `Bellwether declined for ${name}: ${decision.name}, "${decision.question}", answered "${decision.answer}" (${keys}). It ${decision.decided}. The child was told No and goes on without it; tell it another way with agent_send.`;
       const times = seen.filter((entry) => entry.outcome === 'declined' && entry.path === decision.path).length;
       const again = times > 1 ? ` This is the ${ordinal(times)} time Bellwether declined that path for it, so the brief needs it.` : '';

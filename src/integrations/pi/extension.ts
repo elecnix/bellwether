@@ -36,6 +36,12 @@ interface PiContext {
   model?: PiModel;
   modelRegistry?: { isUsingOAuth(model: PiModel): boolean };
   sessionManager: { getSessionId(): string; getCwd(): string; getSessionName?(): string | undefined; getEntries?(): unknown[] };
+  /**
+   * Compact the session's context with pi's own compaction (agent_compact).
+   * pi 1.7.0 takes the instructions and calls back when the compaction ends;
+   * an older pi has no such method, which the handler checks.
+   */
+  compact?(options: { customInstructions?: string; onComplete?: (result: { tokensBefore?: number; estimatedTokensAfter?: number }) => void; onError?: (error: Error) => void }): void;
 }
 /** A message as pi records it: a custom one carries the extension's customType and details. */
 interface PiMessage {
@@ -295,6 +301,30 @@ export default function bellwether(pi: PiApi): void {
   // Receipts this process has handed to pi, so a replay does not send them twice.
   const sent = new Set<string>();
 
+  /**
+   * Compact the session through pi's own `ctx.compact()`, never by typing.
+   * The daemon pushes one only to a session whose hello accepts `compact`, and
+   * the answer says whether pi finished, with why when it could not. pi writes
+   * the compaction entry to its session file, which the daemon reads as proof.
+   */
+  const takeCompact = (push: { id: string; instructions?: string }): void => {
+    if (!daemon) return;
+    const ctx = session;
+    if (!ctx || typeof ctx.compact !== 'function') {
+      daemon.compactAck(push.id, 'failed', { reason: 'this pi version has no ctx.compact, so Bellwether cannot compact it' });
+      return;
+    }
+    try {
+      ctx.compact({
+        ...(push.instructions ? { customInstructions: push.instructions } : {}),
+        onComplete: (result) => daemon?.compactAck(push.id, 'compacted', { ...(typeof result?.tokensBefore === 'number' ? { tokensBefore: result.tokensBefore } : {}), ...(typeof result?.estimatedTokensAfter === 'number' ? { tokensAfter: result.estimatedTokensAfter } : {}) }),
+        onError: (error) => daemon?.compactAck(push.id, 'failed', { reason: error.message }),
+      });
+    } catch (error) {
+      daemon.compactAck(push.id, 'failed', { reason: (error as Error).message });
+    }
+  };
+
   const flush = (): void => {
     burst = undefined;
     if (!pending.size) return;
@@ -391,16 +421,20 @@ export default function bellwether(pi: PiApi): void {
         // (issue #561). An entry is empty when the line named none beside
         // Bellwether's own copy, which is what a record then keeps.
         channels: piExtensionEntries(process.argv, ctx.sessionManager.getCwd()),
+        // The command line this process runs in, so a restart can tell which
+        // arguments the session runs with now (issue #884).
+        argv: [...process.argv],
         // Any session takes its parent's messages through this extension: a
         // child from its start, and a session a parent adopts from then on,
         // along with the new tool list that brings parent_report (issue #168).
-        accepts: ['message', 'tools', 'watch'],
+        accepts: ['message', 'tools', 'watch', 'compact'],
         instance,
         // The extension runs inside pi, so its pid is the harness's (issue #893).
         harnessPid: process.pid,
       }, { log });
       daemon.onMessage(takeMessage);
       daemon.onWatchEvents(takeWatchEvents);
+      daemon.onCompact(takeCompact);
       // The secret tools run here, where the value and the key live.
       secrets = new SecretAdapter({
         client: daemon,

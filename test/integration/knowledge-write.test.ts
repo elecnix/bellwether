@@ -5,7 +5,7 @@
 // a child into a peer. The rules on the paragraph are driven here through the
 // daemon, so a refusal reaches the caller as the daemon words it.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -227,6 +227,81 @@ test('the watcher writes the transcript and the end of a working turn the entry 
     return found?.knownAsOf ? found : undefined;
   });
   assert.ok(worked.knownAsOf, 'a finished turn is the end of the work a search sorts by');
+});
+
+/** Run the CLI with lines on standard input, the way `bellwether knowledge put` is piped to. */
+function cliInput(home: string, args: string[], input: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, 'knowledge', ...args], { env: { ...process.env, BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: path.join(home, 'daemon.sock') } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+    child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    child.stdin.end(input);
+  });
+}
+
+const PUSHED_SESSION = '0190a3f2-0e63-7c40-bd3e-000000000000';
+const PUSHED_LINE = {
+  pushedBy: 'example-index',
+  kind: 'pi',
+  session: PUSHED_SESSION,
+  cwd: '/work/repo',
+  repo: 'example/repo',
+  branch: 'main',
+  handle: 'cc-example-heron-09',
+  knownAsOf: '2026-12-01T12:00:00.000Z',
+  workedOn: 'the relay between two machines',
+  canAnswer: 'why a link waits for a drain',
+  wouldReread: 'the transcript',
+  doNotResume: 'for a change to the CLI',
+};
+
+function outcomes(stdout: string): { result: string; key?: string; by?: string; findings?: string[] }[] {
+  return stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as { result: string; key?: string; by?: string; findings?: string[] });
+}
+
+test('a push through the pipe writes an entry, never over an agent\'s paragraph, and keeps what --if-absent finds', async (t) => {
+  const space = await room(t);
+  const line = JSON.stringify(PUSHED_LINE);
+  const first = await cliInput(space.home, ['put'], `${line}\nnot json\n`);
+  assert.equal(first.code, 1, 'a refused line sets the exit code');
+  assert.deepEqual(outcomes(first.stdout).map((outcome) => outcome.result), ['written', 'refused']);
+  assert.equal(outcomes(first.stdout)[0]?.key, `pi:${PUSHED_SESSION}`);
+  const pushed = entryOf('pi', PUSHED_SESSION);
+  assert.equal(pushed?.description?.writtenBy, 'pushed');
+  assert.equal(pushed?.description?.pushedBy, 'example-index');
+  assert.equal(pushed?.handle, 'cc-example-heron-09');
+  assert.equal(pushed?.card.host, os.hostname());
+
+  // The session's own agent later writes a paragraph: the next push keeps it.
+  store().updateKnowledge(`pi:${PUSHED_SESSION}`, (entry) => {
+    entry.description = { workedOn: 'its own words', canAnswer: 'its own memory', wouldReread: 'its own files', doNotResume: 'for its own reason', text: 'its own words. its own memory. its own files. for its own reason.', writtenAt: new Date().toISOString(), writtenBy: 'agent' };
+  });
+  const second = await cliInput(space.home, ['put'], `${JSON.stringify({ ...PUSHED_LINE, workedOn: 'newer words' })}\n`);
+  assert.equal(second.code, 0, second.stdout + second.stderr);
+  assert.deepEqual(outcomes(second.stdout), [{ result: 'kept', key: `pi:${PUSHED_SESSION}`, by: 'agent' }]);
+  assert.equal(entryOf('pi', PUSHED_SESSION)?.description?.workedOn, 'its own words', 'the agent\'s paragraph stands');
+
+  // A session with no paragraph takes one, and --if-absent keeps the one it has.
+  const other = { ...PUSHED_LINE, session: '0190a3f2-0e63-7c40-bd3e-000000000001' };
+  const third = await cliInput(space.home, ['put', '--if-absent', 'yes'], `${JSON.stringify(other)}\n`);
+  assert.equal(third.code, 0, third.stdout + third.stderr);
+  const again = await cliInput(space.home, ['put', '--if-absent', 'yes'], `${JSON.stringify({ ...other, workedOn: 'later words' })}\n`);
+  assert.deepEqual(outcomes(again.stdout), [{ result: 'kept', key: `pi:${other.session}`, by: 'pushed' }]);
+  assert.equal(entryOf('pi', other.session)?.description?.workedOn, 'the relay between two machines');
+  const replaced = await cliInput(space.home, ['put', '--if-absent', 'no'], `${JSON.stringify({ ...other, workedOn: 'later words' })}\n`);
+  assert.deepEqual(outcomes(replaced.stdout), [{ result: 'written', key: `pi:${other.session}` }]);
+  assert.equal(entryOf('pi', other.session)?.description?.workedOn, 'later words');
+});
+
+test('a search result names a pushed paragraph\'s source', async (t) => {
+  const space = await room(t);
+  await cliInput(space.home, ['put'], `${JSON.stringify(PUSHED_LINE)}\n`);
+  const found = await cli(space.home, ['search', 'relay']);
+  assert.equal(found.code, 0, found.stdout + found.stderr);
+  assert.match(found.stdout, /description written \S+ by a push from example-index/);
 });
 
 test('every spawn brief asks the child for its entry', () => {

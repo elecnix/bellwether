@@ -10,7 +10,7 @@ import { farChildrenSession } from './herdr-link.ts';
 import { sessionOf } from './holder.ts';
 import { childExited } from './delivery.ts';
 import { closingNow, restartFailureText } from './restart.ts';
-import { teleportTold } from './requests.ts';
+import { restartUnconnectedTold, compactTold, teleportTold } from './requests.ts';
 import fs from 'node:fs';
 import type { HerdrClient, HerdrEvent, Subscription } from './herdr-client.ts';
 import { DEFAULT_LIMITS, advance, isReady, limitsFor, markReported, seedFor, seqHere, type ActivityCall, type ClassifierState, type SettleLimits } from './classifier.ts';
@@ -1511,6 +1511,14 @@ export class Watcher {
           });
           this.offer(child, 'exited', restartFailureText(child, failure));
         }
+        // A restarted session that never said hello is stuck or cut off, and the parent hears of it once.
+        if (child.restartStalled?.unconnected && !child.restartStalled.told) {
+          const stall = child.restartStalled;
+          updateChild(this.parentId, child.id, (entry) => {
+            restartUnconnectedTold(entry);
+          });
+          this.offer(child, 'blocked', `${child.name} (child ${child.id}) is not restarted yet: ${stall.reason}`);
+        }
         // The parent hears how the teleport it asked for on a working child
         // ended, once (issue #398). Cancelling leaves nothing to tell, and the
         // event names the request's time so the parent knows which ask it answers.
@@ -1518,6 +1526,14 @@ export class Watcher {
           const tell = child.teleportTell;
           updateChild(this.parentId, child.id, (entry) => {
             teleportTold(entry);
+          });
+          this.offer(child, 'report', `${childLabel(child)} ${tell.text}`);
+        }
+        // The parent hears how the compaction it asked for ended, once.
+        if (child.compactTell) {
+          const tell = child.compactTell;
+          updateChild(this.parentId, child.id, (entry) => {
+            compactTold(entry);
           });
           this.offer(child, 'report', `${childLabel(child)} ${tell.text}`);
         }

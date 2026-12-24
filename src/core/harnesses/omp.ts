@@ -27,7 +27,7 @@ import { piExtensionEntry, piExtensionForLine } from '../pi-extension.ts';
 import { lastAssistantMessage, locateSessionPath } from '../transcript.ts';
 import type { ModelPair } from '../types.ts';
 import { modelFlag } from './shared.ts';
-import type { HarnessEntry, HerdrRequester } from './types.ts';
+import type { HarnessArguments, HarnessEntry, HerdrRequester } from './types.ts';
 import { OMP } from './kinds.ts';
 
 /**
@@ -80,6 +80,17 @@ export async function requireOmpIntegration(herdr: HerdrRequester | undefined, n
   if (integrationWorks(states, 'omp')) return;
   throw new Error(`${name} was not started: herdr on ${where} has no omp integration, so it would report neither the child's state nor its session file. Run herdr integration install omp there, then spawn again.`);
 }
+
+const ompArguments: HarnessArguments = {
+  values: ['--model', '-e', '--extension', '--session', '--provider'],
+  resume: { '-e': 'apply', '--extension': 'apply' },
+  owned: {
+    '--model': 'use model',
+    '-e': 'use add_channels and remove_channels',
+    '--extension': 'use add_channels and remove_channels',
+    '--session': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',
+  },
+};
 
 export const omp: HarnessEntry = {
   ...OMP,
@@ -134,6 +145,7 @@ export const omp: HarnessEntry = {
     modelOf: ompSessionModel,
   },
   resume: { args: (session) => ['--session', session.value], fromTranscript: (file) => ({ value: file, kind: 'path' }) },
+  arguments: ompArguments,
   // herdr's omp integration reports working, idle and blocked, and counts a
   // tool approval and omp's ask tool as blocked. omp has no event for another
   // extension's dialog, so that one is read off the screen.

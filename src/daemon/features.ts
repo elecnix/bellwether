@@ -60,6 +60,8 @@ const PR_RELAY_PANE_GATE = 831;
 const PR_DEPTH_FORWARD = 845;
 /** The pull request that lets a child on another machine restart itself (issue #880). */
 const PR_FAR_SELF_RESTART = 884;
+/** The pull request that adds agent_compact and bellwether compact. */
+const PR_AGENT_COMPACT = 906;
 /** The pull request that carries the bare model across a restart of a child on another machine (issue #883). */
 const PR_FAR_RESTART_BARE_MODEL = 887;
 const PR_CLAIM_NESTING = 894;
@@ -84,6 +86,11 @@ const PR_KNOWLEDGE_WRITE = 525;
 
 /** The pull request that brought channels a person adds once and a restart changes (issue #561). */
 const PR_CHANNELS = 567;
+
+/** The pull request that let another tool push knowledge entries through the daemon (issue #501). */
+const PR_KNOWLEDGE_PUT = 901;
+/** The pull request that lets a restart add and remove launch arguments (issue #884). */
+const PR_RESTART_ARGS = 903;
 
 /** The pull request that brought the knowledge search and the consultation (issue #501). */
 const PR_KNOWLEDGE_CONSULT = 557;
@@ -467,6 +474,16 @@ const BASE: readonly Feature[] = [
     'agent_spawn.add_channels': "A spawn adds channel entries to a child's launch line, and the machine that runs the child resolves each one against its own settings before the tab opens.",
     'relay-restart.channel-change': 'A restart of a child on another machine sends a channel change from its caller, and that machine resolves the entries against its own list and its own installs.',
   }, [PR_CHANNELS_WHERE_CHILD_RUNS]),
+  // A restart adds arguments to a session's launch line and removes flags from
+  // it, and the record keeps what it decided so every later launch carries the
+  // same line (issue #884). A daemon that predates the arguments ignores them,
+  // and the restart it serves drops the arguments the session was spawned with,
+  // so the client refuses them by name.
+  ...brought('argument', 6, '0.1.47', {
+    'agent_restart.add_args': "A restart adds arguments to a session's launch line, and its record keeps them for every later restart and resume.",
+    'agent_restart.remove_args': "A restart takes flags off a session's launch line, and its record keeps them off every later restart and resume.",
+    'relay-restart.args': 'A restart of a child on another machine carries the launch arguments the parent decided, and Bellwether refuses it by name when that machine predates the field.',
+  }, [PR_RESTART_ARGS]),
   // A job's notice to its owner is an outbox event that names the job, which a
   // daemon from before it never writes (issue #629).
   ...brought('argument', 6, '0.1.36', {
@@ -554,6 +571,12 @@ const BASE: readonly Feature[] = [
   ...brought('request', 6, '0.1.24', {
     knowledge: 'A session writes its knowledge entry from its shell, naming the child id its record goes by, so a session whose Bellwether adapter never loaded leaves a paragraph before its session ends.',
   }, [PR_KNOWLEDGE_WRITE]),
+  // Another tool pushes entries from outside, one JSON line per session, and
+  // Bellwether stores only what a line gives it (issue #501). A daemon that
+  // predates the request answers unknown_type, which the command names.
+  ...brought('request', 6, '0.1.47', {
+    'knowledge-put': 'A tool outside Bellwether pushes knowledge entries through the daemon, one JSON line per session, and a pushed paragraph never replaces one the agent or its parent wrote.',
+  }, [PR_KNOWLEDGE_PUT]),
   // A retired agent comes back to answer questions from the entry that
   // outlives every record about it, and the entry records the stage. A daemon
   // that predates the request answers unknown_type, which the command names.
@@ -592,13 +615,6 @@ const BASE: readonly Feature[] = [
     'watch-init.machines': "A daemon watch's `init`, and then a `machines` frame, list the other machines where the daemon holds child records.",
     'watch-preset.owner': 'A preset with `owner: "daemon"` gives its watch to the daemon, which starts it at each of its own starts and keeps it across a hand-over.',
   }, [PR_INBOX_SPAWNER]),
-  // A retirement ends the session that posted a card, so the person's answer
-  // would reach nobody. An older daemon ignores the argument, so
-  // the client refuses the call by name rather than retire and orphan silently.
-  ...brought('argument', 6, '0.1.28', {
-    'request_retirement.orphan_cards': 'A child retires while it still waits on a card it posted, and the reply gives each card it orphans.',
-    'agent_stop.orphan_cards': 'A parent closes a child that still waits on a card it posted, and the reply gives each card it orphans.',
-  }, [640]),
   // An adoption takes a pane from a parent session that no longer runs, and
   // the far machine names what it took. A daemon that predates the field
   // answers the adoption without it, and the reply then says nothing about a
@@ -795,6 +811,27 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.45', {
     'hello.harnessPid': "A session's hello specifies its harness's process, so a daemon keeps a child's claim on its id when the session changed in place, as after a /clear, and refuses it from a run nested under the child's harness.",
   }, [PR_CLAIM_NESTING]),
+  // A session compacts itself, or its parent compacts a child (agent_compact). A daemon that predates the tool
+  // answers unknown_tool, so the client refuses the call by name with the release that brings it.
+  ...brought('tool', 6, '0.1.47', {
+    agent_compact: 'A parent compacts a child, or a session compacts itself, once its turn ends, and hears how it ended only once the new boundary is in the transcript.',
+  }, [PR_AGENT_COMPACT]),
+  ...brought('argument', 6, '0.1.47', {
+    'agent_compact.instructions': 'A compaction keeps the text the caller names, as /compact <instructions> takes it or pi\'s compaction.',
+    'agent_compact.nudge=true': 'A compaction sends the session it compacted "Your session was compacted. Please continue." once the compaction ran.',
+    'agent_compact.nudge_text': 'A compaction sends the session it compacted the words the caller names in place of the default nudge.',
+  }, [PR_AGENT_COMPACT]),
+  // A pi session's adapter takes the daemon's compact push, and a far child asks to be compacted through its
+  // parent's daemon, which asks the machine that runs it. A daemon that predates the request answers unknown_type,
+  // and a parent's daemon that predates the report would take it as a report and compact nothing, so the
+  // child's machine refuses it by name.
+  ...brought('request', 6, '0.1.47', {
+    'compact-ack': "A pi session's adapter answers the daemon's compact push, once pi finished the compaction or could not run one.",
+    'relay-compact': "A parent's daemon asks the daemon on a child's machine to compact the child there, and that daemon proves it by the new boundary in the transcript.",
+  }, [PR_AGENT_COMPACT]),
+  ...brought('argument', 6, '0.1.47', {
+    'relay-report.compact': 'A child on another machine calls agent_compact for itself, and the request waits in that machine\'s relay outbox for the parent\'s daemon, which has the machine running it compact the child once its turn ends.',
+  }, [PR_AGENT_COMPACT]),
 ];
 
 /**

@@ -9,11 +9,13 @@ import { REQUEST_TYPES } from '../../src/daemon/protocol.ts';
 test('every request type is classified as an act or not, and the ones a drain must not wait for are named here', () => {
   assert.deepEqual(Object.keys(REQUEST_DUTY).sort(), [...REQUEST_TYPES].sort());
   // A new type that is not an act is added here on purpose, with a look at what it does.
-  assert.deepEqual(REQUEST_TYPES.filter((type) => REQUEST_DUTY[type] !== 'act').sort(), [
+  assert.deepEqual(REQUEST_TYPES.filter((type) => REQUEST_DUTY[type] !== 'act' && REQUEST_DUTY[type] !== 'self').sort(), [
     'ancestry', 'bye', 'compact-ack', 'drain', 'gateway', 'heartbeat', 'hello', 'message-ack', 'observe', 'plugin-hello', 'plugin-tools', 'receipt',
     'relay-ack', 'relay-confirm', 'relay-gateways', 'relay-ping', 'relay-read', 'relay-search-handles', 'relay-status', 'relay-subscribe', 'sessions',
     'tool-result', 'watch', 'watch-ack',
   ]);
+  // These two count themselves, once their wait for a session is over.
+  assert.deepEqual(REQUEST_TYPES.filter((type) => REQUEST_DUTY[type] === 'self').sort(), ['relay-message', 'relay-message-again']);
 });
 
 test('an act is counted until it settles, and the count is released when it throws', async () => {

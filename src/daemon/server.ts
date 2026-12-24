@@ -305,9 +305,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const idleMs = options.idleMs ?? 5 * 60_000;
   const idleCheckMs = options.idleCheckMs ?? 30_000;
   // What a drain waits for: the requests REQUEST_DUTY calls an act, counted
-  // around the dispatch. A deferred restart is not among them: `liveActs`
-  // covers its wait for the caller's turn as well as the act, that wait can
-  // outlast the grace, and the next daemon arms a waiting request again.
+  // around the dispatch, and the work one of them starts and does not await.
+  // A deferred restart is not among them: `liveActs` covers its wait for the
+  // caller's turn as well as the act, that wait can outlast the grace, and the
+  // next daemon arms a waiting request again. An act a drain cuts there is
+  // settled by the next daemon, as answered or as stalled.
   const acts = new ActCount();
   // A new entry may take a link this machine already holds to the parent's machine (issue #310).
   let handOverWaiting: () => void = () => {};
@@ -1047,8 +1049,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const sessionInbox = async (child: { id: string; name: string; kind: string }, message: InboxMessage, waitMs = 0, hold = false): Promise<InboxAnswer> => {
     await awaitSession(child.id, waitMs);
+    return pushToSession(child, message, waitMs, hold);
+  };
+
+  /** Put a message in the session of a child connected now. `waitedMs` is how long the caller waited for it, for the reason of a miss. */
+  const pushToSession = async (child: { id: string; name: string; kind: string }, message: InboxMessage, waitedMs: number, hold: boolean): Promise<InboxAnswer> => {
     const socket = inboxSocket(child.id);
-    if (!socket) return { delivered: false, reason: noInboxReason(child, waitMs), ...(hold ? { held: true as const } : {}) };
+    if (!socket) return { delivered: false, reason: noInboxReason(child, waitedMs), ...(hold ? { held: true as const } : {}) };
     return new Promise<InboxAnswer>((resolve) => {
       const timer = setTimeout(() => {
         inboxWaits.delete(message.id);
@@ -1356,15 +1363,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     // The book's own name stands in for a record the prune took.
     const recipient = record ? { id: record.childId, name: record.name, kind: record.kind } : { id: request.childId, name: book?.freed?.name ?? request.childId, kind: book?.freed?.kind ?? 'agent' };
-    const answering = (async (): Promise<RelayMessageAnswer> => {
-      // A start's brief waits for the child's session first. It is kept on
-      // the relay record only once that session is here, so the hello's
-      // replay cannot hand the session a second copy.
-      if (request.awaitSession) await awaitSession(request.childId, sessionWaitMs);
-      // Kept before the push, so a read that comes back at once finds it. A
-      // peer's message is not kept: its read has no parent's record to land on.
-      if (!request.peer) keepRelayMessage(request.childId, request.message);
-      const answer = await sessionInbox(recipient, request.message, request.awaitSession ? sessionWaitMs : 0, request.hold === true);
+    const handOver = async (waitMs: number): Promise<RelayMessageAnswer> => {
+      const answer = await pushToSession(recipient, request.message, waitMs, request.hold === true);
       if (answer.delivered) notePushed(request.childId, id, answer.via);
       // A held message stays on the record above, for the session's next hello.
       else if (!answer.held && !request.peer) keepRelayMessage(request.childId, undefined, id);
@@ -1377,6 +1377,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return typed;
       }
       return answer;
+    };
+    const answering = (async (): Promise<RelayMessageAnswer> => {
+      // A start's brief waits for the child's session first. It is kept on
+      // the relay record only once that session is here, so the hello's
+      // replay cannot hand the session a second copy.
+      if (request.awaitSession) await awaitSession(request.childId, sessionWaitMs);
+      // Kept before the push, so a read that comes back at once finds it. A
+      // peer's message is not kept: its read has no parent's record to land on.
+      if (!request.peer) keepRelayMessage(request.childId, request.message);
+      const waitMs = request.awaitSession ? sessionWaitMs : 0;
+      await awaitSession(request.childId, waitMs);
+      // Only the hand-over counts as an act. No session can connect to a daemon
+      // that drains, so a drain that sat through the waits above would run out
+      // its grace for nothing, and what they leave is on the relay record.
+      return acts.acting(() => handOver(waitMs));
     })();
     relayMessagesInFlight.set(id, answering);
     void answering.finally(() => relayMessagesInFlight.delete(id)).catch(() => {});
@@ -2592,7 +2607,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const answer = await requestRetirementFromAfar(parentId, childId, host, retireOps, reason, worktree, children);
       log(`retirement of child ${childId} requested from machine ${host} for parent ${parentId}`);
       const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
-      if (child?.exitedAt && retirementPending(child)) services.get(parentId)?.retire?.(childId);
+      if (child?.exitedAt && retirementPending(child)) void acts.acting(() => services.get(parentId)?.retire?.(childId)).catch((error: Error) => log(`retirement of child ${childId} failed: ${error.message}`));
       return { answer };
     } catch (error) {
       if (!(error instanceof RetireRefused)) throw error;

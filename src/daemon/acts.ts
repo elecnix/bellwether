@@ -10,16 +10,20 @@ import type { REQUEST_TYPES } from './protocol.ts';
  * - `act`: it changes a record, a pane, a session or a file, or waits on an
  *   act that does. A drain waits until it has answered. A type that acts under
  *   one operation and reads under another, such as `cron`, is an act.
+ * - `self`: an act that starts with a wait a drain must not sit through, so its
+ *   handler counts the act alone. A relay message may wait for a session to
+ *   connect, and no session can connect to a daemon that drains.
  * - `read`: it answers from what this daemon holds, and its client asks the
  *   next daemon again.
- * - `push`: a word from a peer that expects no work: a receipt, a heartbeat, a
- *   goodbye, or the drain itself, which would otherwise wait for its own end.
+ * - `push`: a word from a peer, such as a receipt, a heartbeat, a goodbye or
+ *   the drain itself, which would otherwise wait for its own end. What a push
+ *   writes, it writes before anything else runs, so a drain cannot cut it.
  * - `open`: it opens a connection's standing with this daemon, such as a hello
- *   or a subscription. The client opens it again with the next daemon, and one
- *   that counted for as long as it stays open would hold every drain to its
- *   full grace.
+ *   or a subscription. The client opens it again with the next daemon, which
+ *   repeats whatever a drain cut, and one that counted for as long as it stays
+ *   open would hold every drain to its full grace.
  */
-export type RequestDuty = 'act' | 'read' | 'push' | 'open';
+export type RequestDuty = 'act' | 'self' | 'read' | 'push' | 'open';
 
 export const REQUEST_DUTY: Record<(typeof REQUEST_TYPES)[number], RequestDuty> = {
   observe: 'open',
@@ -46,8 +50,8 @@ export const REQUEST_DUTY: Record<(typeof REQUEST_TYPES)[number], RequestDuty> =
   ancestry: 'read',
   'message-ack': 'push',
   'compact-ack': 'push',
-  'relay-message': 'act',
-  'relay-message-again': 'act',
+  'relay-message': 'self',
+  'relay-message-again': 'self',
   'relay-restart': 'act',
   'relay-restart-again': 'act',
   'relay-compact': 'act',

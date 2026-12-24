@@ -37,10 +37,11 @@ import type { RemoteRegistration } from './remote.ts';
 import { FarChannelRefused, undecidedFlagsNote, type FarChannelAsk } from './far-channels.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routedArgsRefusal, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
+import { chooseLaunchSession, exitedOnFlag, launchIdOf, observedNote } from './launch-session.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree, refuseMainClaim, type FarMainWorktree } from './retire.ts';
 import type { ChannelChange, ChannelPlan, ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
-import { firstRun, harnessSeen, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
+import { firstRun, harnessSeen, holdEvents, paneOpened, releaseEvents, sessionDropped, sessionSeen, statusSeen } from './incarnation.ts';
 import { agentNamed, firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 
@@ -144,6 +145,8 @@ export interface SpawnResult {
   startNote?: string;
   /** Which path carried the brief, for the spawn reply. */
   briefNote?: string;
+  /** That the child's session id was observed after the launch rather than chosen before it, and why, for the spawn reply. */
+  sessionNote?: string;
   /** A warning that herdr on the child's machine lacks the integration that reports its session, for the spawn reply. */
   integrationNote?: string;
   /** Which machine's routes file defined the route the child runs on, for the spawn reply. */
@@ -537,8 +540,12 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const { entry, host, depth, maxDepth, resolved, harnessOptions, chosen, launchVia, inheritNote, unseen, placement } = await spawnPreflight(client, parent, options, signal, hooks);
   const harnessHooks = hooks.harness ?? {};
   const store = entry.session.from === 'store' ? entry.session : undefined;
+  // The session id is chosen before the record when the harness that will run
+  // takes one, so the record names the session however early herdr is asked.
+  let launchSession = await chooseLaunchSession(entry, { host, routed: launchVia !== undefined, args: options.args });
   const now = new Date().toISOString();
   const id = newChildId();
+  const chosenSession = store?.mint?.({ id }) ?? (launchSession && 'id' in launchSession ? launchSession.id : undefined);
   // Every session Bellwether starts loads its harness's channel list beside
   // the channels its own line names (issues #561, #572). This comes first, so
   // the record keeps what the launch decided before anything is written. A
@@ -560,7 +567,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     name: options.name,
     kind: options.kind,
     harness: entry.harness,
-    ...firstRun({ paneId: '', host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: options.cwd, ...(store?.mint ? { session: { kind: 'id' as const, value: store.mint({ id }) } } : {}) }),
+    ...firstRun({ paneId: '', host, paneHerdr: host === LOCAL_HOST ? socketOfClient(client) : farSessionOf(client)?.session, cwd: options.cwd, ...(chosenSession === undefined ? {} : { session: { kind: 'id' as const, value: chosenSession } }) }),
     ...acquired('spawn'),
     ...declaredWorktree(options.ownsWorktree === true),
     ...firstPlacement({ at: now }),
@@ -573,7 +580,6 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     // The record names the brief's file, so a resume can tell whether the child read it.
     ...(options.prompt ? firstBriefs(promptPath(id), now) : {}),
     // herdr reports no session for a harness with a store of its own, so the spawn names it.
-    // A harness that takes a session id on its launch line gets one minted here.
     ...(store ? { store: store.storePath(harnessHooks, { id }) } : {}),
   };
   // The child is asked for its knowledge entry in the brief itself, so most
@@ -594,6 +600,27 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   let started: StartOutcome = { confirmed: true };
   let briefNote: string | undefined;
   let farChannelNote: string | undefined;
+  let start: (() => Promise<StartOutcome>) | undefined;
+  /**
+   * Start the child again without the session flag, once, when the harness in
+   * its tab exited on it. The chosen id leaves the record before the second
+   * start, so a daemon that stops in between leaves no session that never
+   * began. False when that is not what happened.
+   */
+  const startedObserved = async (): Promise<boolean> => {
+    const unknown = launchIdOf(entry)?.unknown;
+    if (!start || !unknown || !launchSession || !('id' in launchSession) || !(await exitedOnFlag(client, child.paneId, unknown, signal))) return false;
+    launchSession = { observed: `the ${options.kind} in its tab exited on the flag as an unknown option, so Bellwether started it once more without it` };
+    const held = new Date(Date.now() + ROUTED_START_MS + STARTUP_HOLD_MS).toISOString();
+    const drop = (record: ChildRecord): void => {
+      sessionDropped(record);
+      holdEvents(record, held);
+    };
+    drop(child);
+    updateChild(parent.id, child.id, drop);
+    started = await start();
+    return true;
+  };
   // The entries a far child's machine loads without a dialog, as that machine decided (issue #714).
   let admitted: string[] | undefined;
   try {
@@ -654,8 +681,16 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     // 3. Start the harness in the tab's root pane. A tab answers tab.create
     // before its shell is at a prompt, so herdr refuses the start with
     // agent_pane_busy until the shell is ready.
-    const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session, ...(channels.length ? { channels } : {}), ...(admitted ? { admitted } : {}) });
-    started = await startHarness(client, { name: child.name, kind: options.kind, paneId: tab.paneId, args, ...(entry.startupFatal ? { fatal: entry.startupFatal, confirmMs: options.confirmMs } : {}), ...(launchVia ? { launch: routeLaunch(launchVia.config, launchVia.route, options.kind, args), start: tabStart(child.cwd, env) } : {}) }, signal);
+    start = () => {
+      const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session, ...(channels.length ? { channels } : {}), ...(admitted ? { admitted } : {}) });
+      const refuses = launchSession && 'id' in launchSession ? launchIdOf(entry)?.unknown : undefined;
+      return startHarness(client, { name: child.name, kind: options.kind, paneId: child.paneId, args, ...(refuses ? { refuses } : {}), ...(entry.startupFatal ? { fatal: entry.startupFatal, confirmMs: options.confirmMs } : {}), ...(launchVia ? { launch: routeLaunch(launchVia.config, launchVia.route, options.kind, args), start: tabStart(child.cwd, env) } : {}) }, signal);
+    };
+    try {
+      started = await start();
+    } catch (error) {
+      if (!(await startedObserved())) throw error;
+    }
 
     // The harness's store is the only proof the brief arrived when herdr
     // reports no session for it. A harness that takes a session id was given
@@ -700,7 +735,12 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   let answered: StartupDialog[] | undefined;
   if (startup) {
     try {
-      answered = await startup.answer();
+      // herdr can detect a harness in the instant before it exits on the
+      // flag, and then the exit shows here rather than at the start.
+      const first = await startup.answer().then((value) => ({ value }), (error: unknown) => ({ error }));
+      if (await startedObserved()) answered = await startup.answer();
+      else if ('error' in first) throw first.error;
+      else answered = first.value;
       recordDecisions(parent.id, child.id, startup.decisions, true);
     } catch (error) {
       startup.close();
@@ -740,8 +780,9 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     const result = await client.request('agent.get', { target: child.paneId }, { signal });
     const agent = typeof result === 'object' && result !== null ? (result as Record<string, unknown>)['agent'] : undefined;
     const pane = typeof agent === 'object' && agent !== null ? (agent as Record<string, unknown>) : {};
-    // A child whose session its store showed keeps that one, and its
-    // transcript is looked up the same way as a session herdr reports.
+    // A session the spawn chose, or the harness's store showed, stays: the
+    // pane may name another agent's. Its transcript is looked up the same way
+    // as a session herdr reports.
     const session = child.session ?? sessionFrom(pane['agent_session']);
     if (session) {
       sessionSeen(child, session);
@@ -786,7 +827,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const startNote = started.confirmed ? undefined : unconfirmedNote(child, entry.label, started.waitedMs);
   const integrationNote = unseen ? noSessionWarning(unseen, host, child.name) : undefined;
   const routeNote = routeSource(child.route, resolved);
-  return { child, link: herdrLink('pane', child.paneId), answered, ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}), ...(launched?.note ?? farChannelNote ? { channelNote: launched?.note ?? farChannelNote } : {}) };
+  const sessionNote = launchSession && 'observed' in launchSession ? observedNote(child.name, launchSession.observed, child.session?.value) : undefined;
+  return { child, link: herdrLink('pane', child.paneId), answered, ...(sessionNote ? { sessionNote } : {}), ...(decisions ? { decisions } : {}), ...(note ? { modelNote: note } : {}), ...(harnessNote ? { harnessNote } : {}), ...(envNote ? { envNote } : {}), ...(startNote ? { startNote } : {}), ...(briefNote ? { briefNote } : {}), ...(integrationNote ? { integrationNote } : {}), ...(routeNote ? { routeNote } : {}), ...(inheritNote ? { inheritNote } : {}), ...(launched?.note ?? farChannelNote ? { channelNote: launched?.note ?? farChannelNote } : {}) };
 }
 
 /**
@@ -1095,6 +1137,8 @@ export interface HarnessStart {
    * this line. From the harness's entry.
    */
   fatal?: RegExp;
+  /** The line a harness prints as it exits on a flag it does not know. With it, a start that finds this line fails at once. */
+  refuses?: RegExp;
   /** How long to wait for that first status. Tests shorten it. */
   confirmMs?: number;
   /**
@@ -1206,6 +1250,8 @@ export async function startHarness(client: HerdrClient, params: HarnessStart, si
       if (detected) break;
       const info = processInfoOf(await client.request('pane.process_info', { pane_id: params.paneId }, { signal }).catch(() => undefined));
       if (foreground.exited(info)) throw await exited(`at startup, before herdr detected it`);
+      // A harness that refuses a flag can be gone before the first check sees it run.
+      if (params.refuses && (await exitedOnFlag(client, params.paneId, params.refuses, signal))) throw await exited('at startup, before herdr detected it');
     }
     if (controller.signal.aborted) throw new Error(`the spawn was cancelled while ${params.kind} in pane ${params.paneId} was starting`);
 

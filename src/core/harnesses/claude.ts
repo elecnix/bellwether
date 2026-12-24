@@ -2,6 +2,7 @@
 // server through --mcp-config, its own settings file through --settings, and
 // loads the server as a development channel, whose confirmation the spawn
 // answers along with the folder-trust question.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { compareVersions } from '../far-commands.ts';
@@ -28,6 +29,9 @@ export const CLAUDE_PLUGIN_CHANNEL = 'plugin:bellwether@elecnix-plugins';
 
 /** The Claude Code plugin whose channel carries the person's inbox into a session (issue #635). */
 export const CLAUDE_INBOX_PLUGIN = 'your-attention@elecnix-plugins';
+
+/** The flag that gives a new Claude Code session its id, a UUID. */
+const CLAUDE_SESSION_FLAG = '--session-id';
 
 /** The channel entry that loads the inbox plugin. */
 export const CLAUDE_INBOX_CHANNEL = `plugin:${CLAUDE_INBOX_PLUGIN}`;
@@ -265,7 +269,7 @@ export const claude: HarnessEntry = {
   // of its own; the plugin is what gives it its tools.
   parentChannels: [CLAUDE_PLUGIN_CHANNEL],
   resumesOwnSession: true,
-  launchArgs({ model, extra = [], resume = [], files, channels, admitted }) {
+  launchArgs({ model, extra = [], resume = [], session, files, channels, admitted }) {
     // A child loads its own server, which the spawn wrote. A session the
     // caller names channels for loads those instead, and a session with no
     // Bellwether server of its own loads none.
@@ -279,12 +283,25 @@ export const claude: HarnessEntry = {
       // keeps the rest of the operator's own settings.
       ...(files.claudeSettingsFile ? [`--settings=${files.claudeSettingsFile}`] : []),
       ...channelArgs(loading, admitted),
+      ...(session ? [CLAUDE_SESSION_FLAG, session.value] : []),
       ...resume,
       ...extra,
     ];
   },
   // herdr learns the session id from its Claude Code hook, which `herdr integration install claude` writes.
-  session: { from: 'herdr', kind: 'id', integration: 'claude' },
+  // A new session takes the id the spawn chose. Claude Code 1.0.80 has the
+  // flag and 1.0.50 exits on it as an unknown option.
+  session: {
+    from: 'herdr',
+    kind: 'id',
+    integration: 'claude',
+    launchId: {
+      flag: CLAUDE_SESSION_FLAG,
+      rivals: ['--resume', '-r', '--continue', '-c', '--fork-session', '--from-pr', '--teleport'],
+      mint: () => randomUUID(),
+      unknown: /^error: unknown option '--session-id'/m,
+    },
+  },
   adoption: {
     can: true,
     // A session Bellwether did not start answers for its pane and its harness

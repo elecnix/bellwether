@@ -32,7 +32,7 @@
 //   tabId            start     firstRun, runStarts, paneOpened          runStarts or relocated without a tab, runFailedToRestart
 //   host             start     firstRun, relocated, defaultHost         never
 //   cwd              start     firstRun, runStarts, relocated           never
-//   session          start     firstRun, sessionSeen, relocated         never: a retired child keeps it to be resumed
+//   session          start     firstRun, sessionSeen, relocated         sessionDropped; a retired child keeps it to be resumed
 //   resumedAt        start     runStarts when the start is a return     never
 //   launchedAt       start     runStarts or runAwaitsPane when          runStarts that starts no harness, as
 //                              harness, as a resume or restart does     an adoption's return (issue #256)
@@ -460,6 +460,11 @@ export function statusSeen(record: ChildRecord, status: AgentStatus): boolean {
 /** The harness session herdr or the harness's store reports for the run. */
 export function sessionSeen(record: ChildRecord, session: ChildSession): void {
   writable(record).session = session;
+}
+
+/** The session a spawn chose never began, because the harness exited on the flag that named it. */
+export function sessionDropped(record: ChildRecord): void {
+  delete writable(record).session;
 }
 
 /** herdr saw the harness run in the child's pane, the first time this run. */

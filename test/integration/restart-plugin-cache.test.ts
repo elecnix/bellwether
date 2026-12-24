@@ -108,10 +108,11 @@ test('a start Claude Code skipped Bellwether in goes once more after the window,
   assert.equal(readParent(parentId)?.channelMissing, undefined);
 });
 
-for (const told of [false, true]) test(`a second start keeps what the first one changed, ${told ? 'and says it once to a session that read it between them' : 'and never calls its model a recorded one'}`, async (t) => {
+for (const leaves of [true, false]) test(`a second start repeats ${leaves ? 'the route its session left, and never calls that model a recorded one' : 'that its model came from the record'}, also to a session that read the first notice`, async (t) => {
   const { client, fake, parentId, cwd } = await rig(t);
   mutateParent(parentId, (record) => {
-    record.route = { name: 'example-router', tier: 'example-deep' };
+    if (leaves) record.route = { name: 'example-router', tier: 'example-deep' };
+    else record.bareModel = 'example-model-a';
   });
   let hellos = 0;
   const sessionHello: RestartHooks['sessionHello'] = (_id, signal) => {
@@ -120,20 +121,21 @@ for (const told of [false, true]) test(`a second start keeps what the first one 
     setTimeout(() => skippedInTranscript(cwd, Date.now() - PLUGIN_FAILURE_WINDOW_MS + 1_500), 100);
     return new Promise((resolve) => signal.addEventListener('abort', () => resolve(false), { once: true }));
   };
-  // A person reconnects the server while the second start waits out the window, and that hello reads the first notice.
-  let waits = 0;
+  // A person reconnects the server while the second start waits out the window, and that hello takes the first notice.
+  const waits: (string | undefined)[] = [];
   const log = (line: string): void => {
     if (!/ waits until /.test(line)) return;
-    waits += 1;
-    if (told) restartNoticeTold(parentId);
+    waits.push(readParent(parentId)?.restartNotice?.text);
+    restartNoticeTold(parentId);
   };
-  await restartParent(client, parentId, { ...hooks(sessionHello), log }, { waitForPlugins: true, tellsSession: true, change: { via: 'none' }, nudge: 'Carry on.' });
+  await restartParent(client, parentId, { ...hooks(sessionHello), log }, { waitForPlugins: true, tellsSession: true, nudge: 'Carry on.', ...(leaves ? { change: { via: 'none' } } : {}) });
   assert.equal(harnessStarts(fake).length, 2, 'the session started twice');
-  assert.equal(waits, 1, 'only the second start waited');
-  const text = readParent(parentId)?.restartNotice?.text ?? '';
-  assert.doesNotMatch(text, /came from its Bellwether record/, 'the model came from leaving the route');
-  if (told) assert.equal(text, 'Carry on.');
-  else assert.match(text, /it ran on route example-router at tier example-deep[^]*Carry on\.$/);
+  assert.equal(waits.length, 1, 'only the second start waited');
+  const notice = readParent(parentId)?.restartNotice;
+  assert.equal(notice?.text, waits[0], 'the second notice says what the first one said');
+  assert.equal(notice?.toldAt, undefined, 'and waits for the session to read it');
+  if (leaves) assert.doesNotMatch(notice?.text ?? '', /came from its Bellwether record/, 'the model came from leaving the route');
+  assert.match(notice?.text ?? '', leaves ? /it ran on route example-router at tier example-deep[^]*Carry on\.$/ : /^This session started on model example-model-a\. That model came from its Bellwether record[^]*Carry on\.$/);
 });
 
 test('a skip that outlives the second start goes on the record, the reply and doctor', async (t) => {

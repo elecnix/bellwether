@@ -2442,6 +2442,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const changed = options.consult ? undefined : retry ? retry.changed : launchNotice(record, launch);
   const nudged = options.consult ? undefined : options.nudge;
   const recordedModel = retry ? retry.recordedModel : recordedModelNote(options.tellsSession ? 'This session' : label, plan.kind, launch);
+  const notice = [changed, options.tellsSession ? recordedModel : undefined, nudged].filter(Boolean).join('\n\n') || undefined;
   const reopen = `${plan.kind} ${args.join(' ')}`;
   const bringBack = `\`bellwether resume ${record.id}\`, or by hand with \`${reopen}\` in ${record.cwd}`;
   // A session whose folder this machine does not have is not started anywhere:
@@ -2552,15 +2553,12 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   try {
     // The notice goes on the record before the harness starts, so the hello
     // that follows reads it, and the session reads it once.
-    const about = [changed, options.tellsSession ? recordedModel : undefined];
-    if (nudged || about.some(Boolean)) {
+    // A second start writes it again even to a session that read the first
+    // one: told means written to a socket (issue #962), and a repeat costs less than a loss.
+    if (notice) {
       const at = new Date().toISOString();
       mutateParent(record.id, (parentRecord) => {
-        // A session that connected between two starts has read what changed, so the second start brings only its nudge.
-        // The record of this moment says so, because that hello can come at any point of the wait before the second start.
-        const read = retry !== undefined && parentRecord.restartNotice?.toldAt !== undefined;
-        const text = [...(read ? [] : about), nudged].filter(Boolean).join('\n\n');
-        if (text) parentRecord.restartNotice = { at, text, ...(nudged && options.noticeId ? { id: options.noticeId } : {}) };
+        parentRecord.restartNotice = { at, text: notice, ...(nudged && options.noticeId ? { id: options.noticeId } : {}) };
       });
     }
     // The channel flag always asks its question, and the new pane is the daemon's own to answer.

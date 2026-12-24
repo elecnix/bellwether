@@ -11,13 +11,19 @@
 // the lab's empty home, with every provider key stripped from the lab's
 // environment, that is OpenCode's free hosted model. A config-defined provider
 // pointed at the lab's scripted endpoint answers `opencode run`, but the
-// terminal UI does not offer it. So the case calls OpenCode's free service,
+// terminal UI does not offer it. A provider in OpenCode 2's `providers` shape,
+// which the typed cases below write, does reach the terminal UI, and the drill
+// has not been moved to it. So the drill calls OpenCode's free service,
 // with the brief and a temporary path, and runs only when asked:
 //
 //   BELLWETHER_OPENCODE_DRILL=1 PATH=/path/to/opencode2/bin:$PATH npm run test:lab
 //
-// It skips without that variable, without herdr, and without an OpenCode 2 on
-// PATH, so CI stays green.
+// The drill skips without that variable, without herdr, and without an
+// OpenCode 2 on PATH.
+//
+// The last two cases are about a line herdr types into OpenCode's pane (issue
+// #927). They use the scripted endpoint, and they also skip on a machine whose
+// network is not sealed (typed-lab.ts gives the command), so CI stays green.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -34,6 +40,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { hasHerdr, startLab } from './herdr-lab.ts';
+import { assertSendRefused, assertTypedAsText, PROBE_MARKER, startHarness, typedHarness, typedLab, type TypedLab } from './typed-lab.ts';
 import { shownScreen } from '../../src/core/screen.ts';
 
 const probe = await probeOpenCode();
@@ -155,4 +162,42 @@ test('the OpenCode drill: a real OpenCode 2 gets its brief, reports to its paren
   assert.equal(read, openCodeLastMessage(db, child.session?.value ?? ''));
   assert.match(read, /report/i);
   console.log(`agent_read: ${read}`);
+});
+
+/** A provider on the lab's scripted endpoint, in OpenCode 2's own shape, and the custom command the typed case tries to run. */
+function scriptedConfig(url: string): string {
+  return JSON.stringify({
+    model: 'example/example-model',
+    // OpenCode's free hosted provider, which it otherwise takes over a config it cannot use.
+    disabled_providers: ['opencode'],
+    providers: { example: { name: 'example', package: 'aisdk:@ai-sdk/openai-compatible', settings: { baseURL: `${url}/v1`, apiKey: 'test-key-from-the-lab' }, models: { 'example-model': { name: 'example-model' } } } },
+    commands: { probecmd: { template: PROBE_MARKER } },
+  });
+}
+
+const typed = await typedHarness('opencode', '2.0.0', 'the first OpenCode 2');
+
+/** An OpenCode at rest in a lab pane after one turn, on the scripted model. */
+async function typedPane(it: TypedLab, binary: string): Promise<string> {
+  const config = it.write('opencode/opencode.json', scriptedConfig(it.models.url));
+  // A spawned child has had a turn, from the prompt on its launch line, so the case sends from that screen.
+  return startHarness(it, { OPENCODE_DISABLE_FREE_MODELS: '1', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_CONFIG: config, OPENCODE_DB: config.replace(/opencode\.json$/, 'opencode.db') }, [binary, '--standalone', '--prompt', 'example turn'], 'lab reply');
+}
+
+const typedSkip = !(await hasHerdr()) ? 'herdr is not on PATH' : typed.skip;
+
+// Bellwether cannot read OpenCode's input box, so agent_send types nothing into an
+// OpenCode pane (https://github.com/elecnix/bellwether/issues/964). The fix for
+// it turns the first case around, and takes `pastGate` out of the second.
+test('agent_send types nothing into OpenCode today, because Bellwether cannot read its input box (issue #964)', { skip: typedSkip, timeout: 300_000 }, async (t) => {
+  if (typed.skip !== false) return;
+  const it = await typedLab(t);
+  await assertSendRefused(it, await typedPane(it, typed.binary), 'opencode');
+});
+
+test('the line herdr types into OpenCode reaches the model whole, whatever it starts with, and runs nothing', { skip: typedSkip, timeout: 300_000 }, async (t) => {
+  if (typed.skip !== false) return;
+  const it = await typedLab(t);
+  // OpenCode adds one space after a line it takes as a paste. The header and the text before it are whole.
+  await assertTypedAsText({ it, pane: await typedPane(it, typed.binary), kind: 'opencode', pastGate: true, unwrap: (block) => block.replace(/ $/, '') });
 });

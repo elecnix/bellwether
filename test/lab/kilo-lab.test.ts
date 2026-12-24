@@ -15,8 +15,12 @@
 //
 //   BELLWETHER_KILO_DRILL=1 PATH=/path/to/native-kilo-dir:$PATH npm run test:lab
 //
-// It skips without that variable, without herdr, and without a native Kilo
-// CLI 7 on PATH, so CI stays green.
+// The drill skips without that variable, without herdr, and without a native
+// Kilo CLI 7 on PATH.
+//
+// The last two cases are about a line herdr types into Kilo's pane (issue
+// #927). They use the scripted endpoint, and they also skip on a machine whose
+// network is not sealed (typed-lab.ts gives the command), so CI stays green.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -33,6 +37,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { hasHerdr, startLab } from './herdr-lab.ts';
+import { assertSendRefused, assertTypedAsText, PROBE_MARKER, startHarness, typedHarness, typedLab, type TypedLab } from './typed-lab.ts';
 import { shownScreen } from '../../src/core/screen.ts';
 
 const probe = await probeKilo();
@@ -155,4 +160,42 @@ test('the kilo drill: a real Kilo CLI 7 gets its brief, reports to its parent, a
   const read = await runBellwetherTool(ctx, 'agent_read', { child: child.name }, {});
   assert.equal(read, kiloLastMessage(db, child.session?.value ?? ''));
   console.log(`agent_read: ${read}`);
+});
+
+/** A provider on the lab's scripted endpoint, and the custom command the typed case tries to run. */
+function scriptedConfig(url: string): string {
+  return JSON.stringify({
+    model: 'example/example-model',
+    small_model: 'example/example-model',
+    autoupdate: false,
+    provider: { example: { npm: '@ai-sdk/openai-compatible', name: 'example', options: { baseURL: `${url}/v1`, apiKey: 'test-key-from-the-lab' }, models: { 'example-model': { name: 'example-model' } } } },
+    command: { probecmd: { template: PROBE_MARKER } },
+  });
+}
+
+const typed = await typedHarness('kilo', '7.0.0', 'the first Kilo CLI 7');
+
+/** A Kilo at rest in a lab pane after one turn, on the scripted model. */
+async function typedPane(it: TypedLab, binary: string): Promise<string> {
+  const config = it.write('kilo/kilo.json', scriptedConfig(it.models.url));
+  // A spawned child has had a turn, from the prompt on its launch line, so the case sends from that screen.
+  return startHarness(it, { KILO_CONFIG: config, KILO_DB: config.replace(/kilo\.json$/, 'kilo.db') }, [binary, '--prompt', 'example turn'], 'lab reply');
+}
+
+const typedSkip = !(await hasHerdr()) ? 'herdr is not on PATH' : probe.launcher ? `kilo on PATH is npm's launcher ${probe.launcher}, which herdr does not detect` : typed.skip;
+
+// Bellwether cannot read Kilo's input box, so agent_send types nothing into a
+// Kilo pane (https://github.com/elecnix/bellwether/issues/964). The fix for
+// it turns the first case around, and takes `pastGate` out of the second.
+test('agent_send types nothing into Kilo today, because Bellwether cannot read its input box (issue #964)', { skip: typedSkip, timeout: 300_000 }, async (t) => {
+  if (typed.skip !== false) return;
+  const it = await typedLab(t);
+  await assertSendRefused(it, await typedPane(it, typed.binary), 'kilo');
+});
+
+test('the line herdr types into Kilo reaches the model whole, whatever it starts with, and runs nothing', { skip: typedSkip, timeout: 300_000 }, async (t) => {
+  if (typed.skip !== false) return;
+  const it = await typedLab(t);
+  // Kilo adds one space after a line it takes as a paste. The header and the text before it are whole.
+  await assertTypedAsText({ it, pane: await typedPane(it, typed.binary), kind: 'kilo', pastGate: true, unwrap: (block) => block.replace(/ $/, '') });
 });

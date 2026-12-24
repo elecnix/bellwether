@@ -200,7 +200,7 @@ Bellwether reports a compaction only when a new compaction entry appears in the 
 
 Sometimes Bellwether asks a session to compact and never sees the result. This happens when the connection to another machine drops before the answer comes back. It also happens when no new entry appears within five minutes. The event and `bellwether doctor` then say that the compaction `has an unknown result`, because the session may have compacted. Check its context or transcript first, and compact it again only if it did not compact. Unless the call passed `nudge: false`, the session gets a message with the same news and the words `Please continue.` A compaction that Bellwether knows never happened still says `did not run`.
 
-A machine on Bellwether 0.1.47 can't say whether it asked the session. The event then says `has an unknown result` and quotes that machine's reason. The message leaves out the request to continue, because that machine may have refused over a draft in the input box.
+A machine on Bellwether 0.1.47 or 0.1.48 can't say whether it asked the session. The event then says `has an unknown result` and quotes that machine's reason. The message leaves out the request to continue, because that machine may have refused over a draft in the input box.
 
 A child on another machine compacts too, through the daemon on that machine. When such a child calls `agent_compact` for itself, the request goes to its parent's daemon, which holds the child's record. `bellwether doctor` shows the request until that daemon takes it.
 

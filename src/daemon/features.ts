@@ -836,7 +836,7 @@ const BASE: readonly Feature[] = [
   }, [PR_AGENT_COMPACT]),
   // The far daemon's answer says whether it may have asked the session. A parent's daemon that predates the field
   // ignores it and reads "did not run", and an answer without it is read as unknown.
-  ...brought('argument', 6, '0.1.48', {
+  ...brought('argument', 6, '0.1.49', {
     'relay-compact.unknown': "A compaction the daemon on a child's machine asked for and never saw finish reaches the parent as an unknown result, so nobody compacts that session a second time on a wrong \"did not run\".",
   }, [PR_FAR_COMPACT_UNKNOWN]),
 ];

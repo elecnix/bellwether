@@ -233,25 +233,8 @@ function claudeSessionProcess(session: string): number | undefined {
   return undefined;
 }
 
-/** How often a process file that doesn't parse is read again, and how long after. */
-const FILE_READS = 4;
-const FILE_AGAIN_MS = 5;
-
-/** A process file's facts. Claude Code writes over the file in place, so a read can find half of it, and reads it again. */
-function processFacts(file: string): { sessionId?: unknown; procStart?: unknown; startedAt?: unknown; cwd?: unknown } {
-  for (let read = 1; ; read += 1) {
-    const text = fs.readFileSync(file, 'utf8');
-    try {
-      return JSON.parse(text) as ReturnType<typeof processFacts>;
-    } catch (error) {
-      if (read === FILE_READS) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, FILE_AGAIN_MS);
-    }
-  }
-}
-
-/** Each Claude Code process that runs a session now, by the pid and the start time its file under `sessions/` gives. */
-function claudeProcessesOf(session: string): { pid: number; file: string; cwd?: string }[] {
+/** Each Claude Code process that runs a session now, by the pid and the start time its file under `sessions/` gives. Claude Code writes over a file in place, so a read can find half of it, which `unread` hears. */
+function claudeProcessesOf(session: string, unread?: (file: string, bytes: number) => void): { pid: number; file: string; cwd?: string }[] {
   const dir = path.join(claudeConfigDir(), 'sessions');
   let names: string[];
   try {
@@ -263,12 +246,15 @@ function claudeProcessesOf(session: string): { pid: number; file: string; cwd?: 
     const pid = Number(name.replace(/\.json$/, ''));
     if (!Number.isInteger(pid) || pid <= 1) return [];
     const file = path.join(dir, name);
+    let text: string | undefined;
     try {
-      const facts = processFacts(file);
+      text = fs.readFileSync(file, 'utf8');
+      const facts = JSON.parse(text) as { sessionId?: unknown; procStart?: unknown; startedAt?: unknown; cwd?: unknown };
       if (facts.sessionId !== path.basename(session, '.jsonl')) return [];
       const mark = { ...(typeof facts.procStart === 'string' ? { start: facts.procStart } : {}), ...(typeof facts.startedAt === 'number' ? { ranAt: facts.startedAt } : {}) };
       return stillRuns(pid, mark) ? [{ pid, file, ...(typeof facts.cwd === 'string' ? { cwd: facts.cwd } : {}) }] : [];
     } catch {
+      if (text !== undefined) unread?.(file, Buffer.byteLength(text));
       return [];
     }
   });

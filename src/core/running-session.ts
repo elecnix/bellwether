@@ -17,6 +17,7 @@
 // A restart replaces the harness in a pane, so a session that runs in that
 // pane doesn't stop it. A restart takes the processes in the pane from herdr.
 // Two copies that already run, one of them in the pane, are issue #857's.
+import { writeDaemonLog } from './daemon-record.ts';
 import type { HerdrClient } from './herdr-client.ts';
 import { HerdrApiError } from './herdr-client.ts';
 import { placeInPane } from './child-identity.ts';
@@ -57,6 +58,10 @@ export interface RunningAsk {
   endedAt?: string | undefined;
 }
 
+/** How often a start reads the process files while one doesn't parse, and how long after each read. */
+const FILE_READS = 4;
+const FILE_AGAIN_MS = 5;
+
 interface Found {
   pid: number;
   cwd?: string | undefined;
@@ -71,14 +76,14 @@ function sessionInFile(kind: string, pid: number): string | undefined {
 }
 
 /** The processes that run a session on this machine, by its harness's files and this daemon's connections. */
-function processesOf(ask: RunningAsk): Found[] {
+function processesOf(ask: RunningAsk, unread: (file: string, bytes: number) => void): Found[] {
   const entry = harnessFor(ask.kind);
   const found = new Map<number, Found>();
   const add = (pid: number, cwd: string | undefined, seen: string): void => {
     const before = found.get(pid);
     found.set(pid, { pid, cwd: before?.cwd ?? cwd, seen: [...(before?.seen ?? []), seen] });
   };
-  for (const { pid, file, cwd } of entry?.processes?.running(ask.session) ?? []) add(pid, cwd, `${file} names it`);
+  for (const { pid, file, cwd } of entry?.processes?.running(ask.session, unread) ?? []) add(pid, cwd, `${file} names it`);
   for (const connection of ask.connections?.() ?? []) {
     if (connection.harness !== entry?.harness || !sameSession(connection.session, ask.session)) continue;
     // The harness's own file is newer than a hello, right after the session in it changed.
@@ -119,7 +124,23 @@ async function runsInPane(client: HerdrClient, ask: RunningAsk, paneId: string, 
 
 /** Why a start of a session has to wait or stop, because that session still runs, or undefined when nothing says it does. */
 export async function runningRefusal(client: HerdrClient, ask: RunningAsk): Promise<string | undefined> {
-  let found = processesOf(ask);
+  const logged = new Set<string>();
+  // A harness can be writing its file as it's read. The daemon serves others until the next read.
+  const look = async (): Promise<Found[]> => {
+    for (let attempt = 1; ; attempt += 1) {
+      let broken = false;
+      const seen = processesOf(ask, (file, bytes) => {
+        broken = true;
+        const read = `${file}, read ${attempt} of ${FILE_READS}`;
+        if (logged.has(read)) return;
+        logged.add(read);
+        writeDaemonLog(`start check: a process file did not parse: ${read}, ${bytes} bytes`);
+      });
+      if (seen.length || !broken || attempt === FILE_READS) return seen;
+      await new Promise((resolve) => setTimeout(resolve, FILE_AGAIN_MS));
+    }
+  };
+  let found = await look();
   if (!found.length) return undefined;
   if (ask.pane) {
     const there = await runsInPane(client, ask, ask.pane, found);
@@ -131,7 +152,7 @@ export async function runningRefusal(client: HerdrClient, ask: RunningAsk): Prom
   const until = ask.endedAt === undefined ? 0 : performance.now() + Math.min(Date.parse(ask.endedAt) - Date.now(), 0) + ENDING_WAIT_MS;
   while (found.length && performance.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, ENDING_POLL_MS));
-    found = processesOf(ask);
+    found = await look();
   }
   if (!found.length) return undefined;
   return `session ${ask.session} still runs${ask.pane ? ` outside pane ${ask.pane}` : ''}: ${describe(found)}. Bellwether didn't start it again, because two copies would work on one conversation and the same files. Go on in the copy that runs. A new start is possible once it has ended.`;

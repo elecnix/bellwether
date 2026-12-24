@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { daemonLogPath } from '../../src/core/daemon-record.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { newKnowledgeEntry } from '../../src/core/knowledge.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
@@ -248,6 +249,63 @@ test('a process file caught half written still shows the session', async (t) => 
   assert.equal(halves, 1, 'the start read the file while half of it was there');
   assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
   assert.match(answer, new RegExp(`still runs.*process ${at.outside}\\b`));
+});
+
+/** Shows only half of a process file while `half`, which hears each read of it, answers true. */
+function halfFile(t: test.TestContext, pid: number, half: () => boolean): void {
+  processFile(pid, OUTSIDE, { procStart: processStartTime(pid) as string, startedAt: Date.now() });
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', ((...args: Parameters<typeof read>) => {
+    const text = read(...args);
+    return String(args[0]).endsWith(`${path.sep}${pid}.json`) && half() ? text.slice(0, 12) : text;
+  }) as typeof read);
+}
+
+test('the daemon answers another agent while a process file that does not parse waits for its next read', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  await (await space.say(OUTSIDE, undefined)).close();
+  space.transcript(OUTSIDE);
+  const another = await space.say('sess-another-agent', undefined);
+  const order: string[] = [];
+  let answered: Promise<void> | undefined;
+  // The file stays broken until the other agent has its answer, and so does
+  // the wait for the next read, so no time limit decides this case.
+  const wait = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', ((run: () => void, ms?: number, ...rest: unknown[]) => {
+    if (ms !== 5 || !answered) return wait(run, ms, ...rest);
+    void answered.then(run);
+    return undefined;
+  }) as typeof wait);
+  halfFile(t, at.outside, () => {
+    order.push('read');
+    answered ??= another.tool('agent_list', {}).then(() => void order.push('answer'));
+    return !order.includes('answer');
+  });
+  const answer = await space.resume(OUTSIDE);
+  await answered;
+  assert.deepEqual(order.slice(0, 3), ['read', 'answer', 'read'], 'the other agent had its answer before the next read');
+  assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+});
+
+test('the daemon log names each read of a process file that does not parse once, and a session found elsewhere waits for none', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  await space.sayChild(at.harness);
+  space.transcript(CHILD.session);
+  childEnds(space, new Date());
+  let reads = 0;
+  halfFile(t, at.outside, () => {
+    reads += 1;
+    if (reads === 3) process.kill(at.harness, 'SIGKILL');
+    return true;
+  });
+  const answer = await space.tool('agent_spawn', { resume: CHILD_ID });
+  assert.equal(space.opened.length, 1, answer);
+  const lines = fs.readFileSync(daemonLogPath(), 'utf8').split('\n').filter((line) => line.includes('did not parse'));
+  assert.deepEqual(lines.map((line) => /\/(\d+)\.json, read (\d) of 4, (\d+) bytes$/.exec(line)?.slice(1)), ['1', '2', '3', '4'].map((read) => [String(at.outside), read, '12']));
+  assert.ok(reads > 4, `the polls read the file ${reads} times`);
+  assert.doesNotMatch(lines.join('\n'), /sessionId/);
 });
 
 test('a child that ended a moment ago comes back once its harness has left, 7 s later', async (t) => {

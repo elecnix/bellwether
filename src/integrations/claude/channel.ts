@@ -17,6 +17,7 @@
 import { claudeGateway } from './gateway.ts';
 import os from 'node:os';
 import { DaemonClient } from '../../daemon/client.ts';
+import { sessionMessage } from '../../core/message-text.ts';
 import { resolveSocketPath } from '../../core/herdr-client.ts';
 import { hostName } from '../../core/host-name.ts';
 import { maxDepthFromEnv } from '../../core/depth-env.ts';
@@ -168,11 +169,6 @@ async function notifyChannel(params: { content: string; meta: Record<string, str
 /** The channel path's name, which the daemon records as how a message reached the session. */
 const VIA = 'claude-channel';
 
-/** A parent's message, as the child's model reads it. */
-function composeMessage(message: InboxMessage): string {
-  return `[bellwether] Message ${message.id} from ${message.from}, sent at ${message.at}:\n${message.text}`;
-}
-
 // Messages this server put in the session, and those that wait for the transcript to show the model received them.
 const pushedMessages = new Set<string>();
 const unreadMessages = new Set<string>();
@@ -196,7 +192,7 @@ async function takeMessage(message: InboxMessage, replay: boolean): Promise<void
   // the same message, both waiting, put it in the session once.
   pushedMessages.add(message.id);
   try {
-    await notifyChannel({ content: composeMessage(message), meta: { message_id: message.id, from: message.from, kind: 'parent-message' } });
+    await notifyChannel({ content: sessionMessage(message), meta: { message_id: message.id, from: message.from, kind: 'parent-message' } });
     unreadMessages.add(message.id);
     daemon?.messageAck(message.id, 'queued', { via: VIA });
     log('took message', message.id);

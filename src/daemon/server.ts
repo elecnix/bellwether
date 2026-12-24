@@ -49,7 +49,8 @@ import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
-import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, COMPACT_TOOL, type CompactAck, type CompactDoor } from '../core/compact.ts';
+import { typedMessage } from '../core/message-text.ts';
+import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, requireTypedFits, COMPACT_TOOL, type CompactAck, type CompactDoor } from '../core/compact.ts';
 import type { SelfCompactAsk } from './protocol.ts';
 import { COMPACT_ACT_BOUND_MS } from '../core/requests.ts';
 import { checkChannelChange } from '../core/channels.ts';
@@ -1285,7 +1286,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // session message API reached from the daemon.
       // Pane feature: the parent sent a message for a child at rest, and this
       // machine types it into the pane its own herdr just read.
-      await client.agentPrompt(paneId, request.message.text);
+      await client.agentPrompt(paneId, typedMessage(request.message));
       return { delivered: true, via: 'keystrokes', typed: true, reason: sessionReason };
     } catch (error) {
       // The gate passed, so herdr may have typed the text before this failed.
@@ -2306,6 +2307,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!record || record.retiredAt) return undefined;
     const instructions = checkInstructions(args['instructions']);
     const nudge = checkCompactNudge(args['nudge'], args['nudge_text']);
+    requireTypedFits(record.kind, instructions);
     return outbox.compact(record, { ...(instructions ? { instructions } : {}), nudge });
   };
 

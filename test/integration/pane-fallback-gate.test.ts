@@ -14,7 +14,7 @@ import type { ChildMessage, ChildRecord } from '../../src/core/types.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { ACCOUNT_MISMATCH } from '../fixtures/claude-screens.ts';
-import { prompted, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { prompted, startFakeHerdr, type FakeHerdr, type RecordedRequest, messagesTyped } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { CLAUDE_DRAFT, CLAUDE_EMPTY, CLAUDE_GHOST } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -142,7 +142,7 @@ test('a suggestion the harness drew faint is not a draft, so the message goes', 
   const space = await room(t, { status: 'idle', screen: CLAUDE_GHOST });
   const reply = await space.parent.tool('agent_send', { child: 'coder', text: 'Rebase on main before you push.' });
   assert.match(reply, /herdr typed message/, reply);
-  assert.deepEqual(prompted(space.fake, CODER.pane), ['Rebase on main before you push.']);
+  assert.deepEqual(messagesTyped(space.fake, CODER.pane), ['Rebase on main before you push.']);
 });
 
 test('a child whose status herdr cannot report refuses the message, because its rest is unproven', async (t) => {
@@ -159,5 +159,28 @@ test('an idle child with an empty box still takes the typed message, as before',
   const space = await room(t, { status: 'idle', screen: CLAUDE_EMPTY });
   const reply = await space.parent.tool('agent_send', { child: 'coder', text: 'Rebase on main before you push.' });
   assert.match(reply, /herdr typed message m-[0-9a-f]{8} into its pane/, reply);
-  assert.deepEqual(prompted(space.fake, CODER.pane), ['Rebase on main before you push.']);
+  assert.deepEqual(messagesTyped(space.fake, CODER.pane), ['Rebase on main before you push.']);
 });
+
+/** The one line herdr was given for a message: Bellwether's header, then the sender's text with nothing changed. */
+function typedAs(space: Room, text: string): void {
+  const [line, ...more] = prompted(space.fake, CODER.pane);
+  const [message] = messagesOf(space);
+  assert.equal(more.length, 0, 'typed once');
+  assert.ok(line?.startsWith(`[bellwether] Message ${message?.id} from your parent, claude-code session parent-${path.basename(space.root)}, sent at `), `the header comes first and names the sender: ${line?.slice(0, 120)}`);
+  assert.deepEqual(messagesTyped(space.fake, CODER.pane), [text], 'the text follows whole, as the sender wrote it');
+}
+
+for (const [what, text] of [
+  ['starts with ! and would run in the shell', '!touch example-ran'],
+  ['starts with / and would run as a slash command', '/clear everything you know'],
+  ['is short and ordinary', 'Rebase on main before you push.'],
+  ['starts with ! and is over 900 characters', `!echo ${'k'.repeat(900)}`],
+  ['is far longer than a typed /compact may be, over several lines', `${'a line of the brief\n'.repeat(600)}end`],
+] as const) {
+  test(`a typed message that ${what} reaches the pane as a message (issue #927)`, async (t) => {
+    const space = await room(t, { status: 'idle', screen: CLAUDE_EMPTY });
+    await space.parent.tool('agent_send', { child: 'coder', text });
+    typedAs(space, text);
+  });
+}

@@ -18,7 +18,7 @@ import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { COMPACT_NUDGE, acceptCompactFromAfar, armPendingCompacts, type CompactHooks } from '../../src/core/compact.ts';
-import { compactAnswered, compactTaken } from '../../src/core/requests.ts';
+import { compactAnswered, compactRequested, compactTaken } from '../../src/core/requests.ts';
 import type { RestartHooks } from '../../src/core/restart.ts';
 import type { Inbox } from '../../src/core/send.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
@@ -348,4 +348,84 @@ test('a far request delivered again after it ended records nothing and compacts 
   });
   assert.match(acceptCompactFromAfar(id, 'child-worker', {}, 'r-1'), /already ran/);
   assert.equal(readParent(id)?.children[0]?.compactRequest, undefined);
+});
+
+/** The longest instructions Claude Code 2.1.352 to 2.1.357 takes with /compact: the typed line holds 800 characters, "/compact " included. */
+const CLAUDE_INSTRUCTIONS_MAX = 791;
+
+test('instructions over what Claude Code takes as a command are refused before anything is recorded or typed (issue #926)', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const cwd = folder('work');
+  transcript('sess-long', cwd);
+  transcript('sess-kid', cwd);
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-long' }, screen: CLAUDE_EMPTY, cwd });
+  const id = saveParent(emptyParent('claude-code', 'sess-long', cwd, { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
+  upsertChild(id, kid(cwd, 'sess-kid', 'idle'));
+  upsertChild(id, { ...kid(cwd, 'sess-far', 'idle'), id: 'child-far', name: 'far', paneId: 'w9:p9', host: 'child-box' });
+  const ctx = context(id, rig);
+  const over = 'x'.repeat(CLAUDE_INSTRUCTIONS_MAX + 1);
+  // The session itself, a child here, and a child on another machine are each refused at the call.
+  for (const target of [undefined, 'worker', 'far']) {
+    await assert.rejects(ctx.tool('agent_compact', { ...(target ? { target } : {}), instructions: over }, { paneId: 'w1:p1' }), (error: Error) => {
+      assert.match(error.message, /792 characters/, 'it gives the length');
+      assert.match(error.message, /at most 791/, 'it gives the limit');
+      assert.match(error.message, /Shorten them, or omit instructions for a plain \/compact/, 'it gives the way out');
+      return true;
+    });
+  }
+  // The limit counts what JavaScript counts, so an emoji takes two.
+  await assert.rejects(ctx.tool('agent_compact', { instructions: '\u{1f600}'.repeat(396) }, { paneId: 'w1:p1' }), /792 characters/);
+  // A child on another machine that asks for itself is refused on the parent's side too.
+  assert.throws(() => acceptCompactFromAfar(id, 'child-far', { instructions: over }, 'r-long'), /at most 791/);
+  const record = readParent(id);
+  assert.equal(record?.compactRequest, undefined);
+  assert.ok(record?.children.every((child) => child.compactRequest === undefined), 'no request is recorded');
+  assert.equal(ctx.jobs.size, 0, 'nothing waits');
+  assert.equal(ctx.held(), false);
+  assert.equal(calls(rig.fake, 'agent.prompt').length, 0, 'nothing is typed');
+});
+
+for (const [what, instructions, typed] of [
+  ['instructions at the limit are typed whole', 'x'.repeat(CLAUDE_INSTRUCTIONS_MAX), `/compact ${'x'.repeat(CLAUDE_INSTRUCTIONS_MAX)}`],
+  ['a compaction with no instructions types a plain /compact', undefined, '/compact'],
+] as const) {
+  test(`${what} (issue #926)`, async (t) => {
+    isolate(t, 'bellwether-compact-');
+    const rig = await herdr(t);
+    const cwd = folder('work');
+    const file = transcript('sess-kid', cwd);
+    rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', label: 'worker', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-kid' }, screen: CLAUDE_EMPTY, cwd });
+    const id = saveParent(emptyParent('claude-code', 'sess-boss', cwd, { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
+    upsertChild(id, kid(cwd, 'sess-kid', 'idle'));
+    const answer = rig.world.answer.bind(rig.world);
+    rig.world.answer = (request) => {
+      if (request.method === 'agent.prompt') boundary(file);
+      return answer(request);
+    };
+    const ctx = context(id, rig);
+    await ctx.tool('agent_compact', { target: 'worker', ...(instructions ? { instructions } : {}) }, { paneId: 'w1:p1' });
+    await ctx.jobs.get('compact:child:child-worker');
+    assert.deepEqual(calls(rig.fake, 'agent.prompt').map((call) => call.params['text']), [typed]);
+    assert.ok(readParent(id)?.children[0]?.compactedAt);
+  });
+}
+
+test('a request an older daemon recorded over the limit is refused at the act, and nothing is typed (issue #926)', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const cwd = folder('work');
+  transcript('sess-kid', cwd);
+  rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', label: 'worker', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-kid' }, screen: CLAUDE_EMPTY, cwd });
+  const id = saveParent(emptyParent('claude-code', 'sess-boss', cwd, { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
+  upsertChild(id, kid(cwd, 'sess-kid', 'idle'));
+  updateChild(id, 'child-worker', (entry) => {
+    compactRequested(entry, { at: new Date().toISOString(), by: 'parent', instructions: 'x'.repeat(CLAUDE_INSTRUCTIONS_MAX + 1) }, { paneId: 'w1:p3', until: new Date(Date.now() + 60_000).toISOString() });
+  });
+  const ctx = context(id, rig, { proofTimeoutMs: 200 });
+  armPendingCompacts(rig.client, readParent(id) as ParentRecord, ctx.hooks);
+  await ctx.jobs.get('compact:child:child-worker');
+  assert.match(readParent(id)?.children[0]?.compactStalled?.reason ?? '', /at most 791/);
+  assert.equal(calls(rig.fake, 'agent.prompt').length, 0);
+  assert.equal(compactLog().at(-1)?.['outcome'], 'refused');
 });

@@ -182,6 +182,8 @@ Claude Code has no compaction API, so the daemon types `/compact` into the sessi
 - no dialog is on the screen
 - the input box is empty
 
+For Claude Code, `instructions` holds at most 791 characters, and an emoji counts as two. Claude Code reads a typed line of more than 800 characters as pasted text, `/compact ` included, so the model would receive the instructions as a message and nothing would compact ([#926](https://github.com/elecnix/bellwether/issues/926)). Bellwether refuses longer instructions before it types or records anything, and the refusal gives the limit. It never cuts them. Shorten them, or leave them out for a plain `/compact`. A pi session takes up to 4,000 characters.
+
 A draft in the box refuses the request, and the draft stays as it was. A pi session compacts through its Bellwether extension, so the daemon doesn't type into its pane.
 
 Bellwether reports a compaction only when a new compaction entry appears in the session's transcript. It waits up to five minutes for one. A parent hears how the compaction of a child ended as an event. A session whose own compaction failed reads why in its next message. After a compaction, the session reads `Your session was compacted. Please continue.` unless the call passes `nudge: false` or other words in `nudge_text`.

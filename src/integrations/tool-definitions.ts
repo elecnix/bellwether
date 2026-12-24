@@ -264,7 +264,7 @@ export const parentTools: ToolDefinition[] = [
       properties: {
         child: { type: 'string', description: 'A child of this session by name, id or pane, and nothing else: one that matches no child refuses the call. Use it or target.' },
         target: { type: 'string', description: 'The child to compact: a name, id or pane of one of this session\'s children. Omit it to compact this session.' },
-        instructions: { type: 'string', description: 'The text the compaction keeps, as /compact <instructions> takes it on one line (at most 4000 characters), or pi\'s compaction instructions. Omit it for a plain /compact.' },
+        instructions: { type: 'string', description: 'The text the compaction keeps, on one line: at most 791 characters for Claude Code, which takes a longer /compact <instructions> as pasted text and compacts nothing, and at most 4000 for pi. Longer text is refused before anything is typed, never cut. Omit it for a plain /compact.' },
         nudge: { type: 'boolean', description: 'Whether the session reads a nudge once it is compacted. Defaults to true, which sends "Your session was compacted. Please continue." Pass false to send none.' },
         nudge_text: { type: 'string', description: 'The words of the nudge, in place of "Your session was compacted. Please continue.", such as the next step the session should take. Refused with nudge false.' },
       },

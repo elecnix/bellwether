@@ -14,7 +14,7 @@ import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { harnessStarts, prompted, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { harnessStarts, messagesTyped, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -87,7 +87,7 @@ function lastBriefArgument(space: Room, childId: string): string {
   assert.ok(!args.some((arg) => arg.startsWith('@')), `the launch line points at a brief: ${JSON.stringify(args)}`);
   const newest = record(space, childId)?.briefs?.at(-1);
   assert.ok(newest, 'the record names no brief');
-  const typed = prompted(space.fake, record(space, childId)?.paneId ?? '').at(-1);
+  const typed = messagesTyped(space.fake, record(space, childId)?.paneId ?? '').at(-1);
   assert.equal(typed, fs.readFileSync(newest.file, 'utf8'), 'the start typed the text of its newest brief');
   assert.equal(newest.delivery?.path, 'keystrokes');
   return newest.file;

@@ -31,7 +31,7 @@ import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type RecordedRequest, typedBody } from '../fixtures/fake-herdr.ts';
 import { CLAUDE_EMPTY, paneReadAnswer } from '../fixtures/ghost-screens.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -173,7 +173,7 @@ async function until<T>(what: string, check: () => T | undefined | false | Promi
 
 /** What herdr on the child's machine was asked to type into the child's pane. */
 function typed(far: FakeHerdr): string[] {
-  return far.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === PANE).map((request) => String(request.params['text']));
+  return far.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === PANE).map((request) => typedBody(request.params['text']));
 }
 
 function messages(): ChildMessage[] {
@@ -348,6 +348,22 @@ test('a far session that is not connected gets the message typed into its pane o
   assert.deepEqual(typed(space.far), ['Are you there?']);
   assert.equal(messages()[0]?.path, 'keystrokes');
 });
+
+for (const [what, text] of [
+  ['starts with !', '!touch example-ran'],
+  ['starts with /', '/clear everything you know'],
+  ['starts with ! and is over 900 characters', `!echo ${'k'.repeat(900)}`],
+] as const) {
+  test(`a message typed on a child's machine that ${what} goes behind the header, whole, and names its sender (issue #927)`, async (t) => {
+    const space = await room(t);
+    await relayUp(space);
+    await space.parent.tool('agent_send', { child: NAME, text });
+    const [line] = space.far.requests.filter((request) => request.method === 'agent.prompt').map((request) => String(request.params['text']));
+    const [message] = messages();
+    assert.ok(line?.startsWith(`[bellwether] Message ${message?.id} from your parent, claude-code session `), line?.slice(0, 120));
+    assert.deepEqual(typed(space.far), [text]);
+  });
+}
 
 // Issue #828: a harness with no session path still has a pane, and the daemon
 // that runs the pane gates it there, rather than the parent typing over its

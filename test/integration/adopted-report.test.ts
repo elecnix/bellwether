@@ -19,7 +19,7 @@ import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts'
 import type { ChildMessage, ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
-import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, typedBody } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -151,7 +151,7 @@ async function handStartedPi(t: test.TestContext, space: Room, session = PI_SESS
 
 /** What herdr typed into a pane: every agent.prompt it took for it. */
 function typed(fake: FakeHerdr, paneId: string): string[] {
-  return fake.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === paneId).map((request) => String(request.params['text']));
+  return fake.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === paneId).map((request) => typedBody(request.params['text']));
 }
 
 function messagesOf(space: Room, name: string): ChildMessage[] {

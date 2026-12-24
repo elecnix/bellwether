@@ -145,7 +145,7 @@ export function compactNamed(args: Record<string, unknown>): { target?: string }
   return named === undefined ? {} : { target: named };
 }
 
-/** The text the instructions carry: trimmed, at most 4000 characters, or undefined when empty. */
+/** The text the instructions carry: trimmed, at most 4000 characters, or undefined when empty. A harness can take less (`typedTooLong`). */
 export function checkInstructions(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') throw new CompactRefused('instructions takes the text the compaction keeps, as a string, so nothing was compacted.');
@@ -155,6 +155,29 @@ export function checkInstructions(value: unknown): string | undefined {
   // The text is typed into a pane, where a control character is a key press and a line break submits.
   if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(text)) throw new CompactRefused('instructions holds a line break or another control character, which the pane would take as a key press. Write it as one plain line. Nothing was compacted.');
   return text;
+}
+
+/**
+ * Why a harness that takes its compaction typed cannot take these
+ * instructions, or undefined when it can. Past the harness's `typedMax` the
+ * line arrives as a paste and compacts nothing, with no error (issue #926).
+ * The instructions are never cut or split: the caller shortens them, because
+ * a session compacted on other instructions than the caller gave is not what
+ * the caller asked for.
+ */
+export function typedTooLong(entry: Pick<HarnessEntry, 'label' | 'compact'> | undefined, instructions: string | undefined): string | undefined {
+  const compact = entry?.compact;
+  if (!instructions || compact?.via !== 'typed' || !compact.command || compact.typedMax === undefined) return undefined;
+  const line = compact.command(instructions).length;
+  if (line <= compact.typedMax) return undefined;
+  const most = compact.typedMax - (line - instructions.length);
+  return `the instructions are ${instructions.length} characters, and ${entry?.label} takes at most ${most} with ${compact.command()}, counting an emoji as two. It reads a longer line as pasted text and compacts nothing, so Bellwether typed nothing. Shorten them, or omit instructions for a plain ${compact.command()}`;
+}
+
+/** Refuse instructions the harness cannot take, before anything is recorded or sent. */
+export function requireTypedFits(harness: string, instructions: string | undefined): void {
+  const why = typedTooLong(harnessNamed(harness), instructions);
+  if (why) throw new CompactRefused(`Nothing was compacted: ${why}.`);
 }
 
 /** How many bytes the transcript holds now, or undefined when it cannot be read. */
@@ -451,6 +474,7 @@ function matchChild(record: ParentRecord, target: string): ChildRecord | undefin
 
 function requestCompact(where: Where, place: Place, instructions: string | undefined, nudge: string | false, by: 'self' | 'parent', hooks: CompactHooks, client: HerdrClient): string {
   const plan = planFor(place, hooks);
+  requireTypedFits(place.harness, instructions);
   recordCompact(place, { at: new Date().toISOString(), by, ...(instructions ? { instructions } : {}), nudge }, hooks);
   if (by === 'self') hooks.hold?.(true);
   hooks.defer?.(deferKey(where), () => deferredCompact(client, where, plan, hooks));
@@ -505,6 +529,9 @@ async function compactAct(target: {
 }): Promise<ActResult> {
   const { herdr, place, plan, instructions, hooks, boundMs } = target;
   const { compact } = plan;
+  // A request an older Bellwether recorded, or one another machine sent, was never checked against this harness's limit.
+  const tooLong = typedTooLong(plan.entry, instructions);
+  if (tooLong) return { compacted: false, reason: tooLong };
   const file = plan.proofFile;
   if (!file) return { compacted: false, reason: `Bellwether found no transcript of ${place.label} on machine ${place.host} to prove the compaction` };
   const offset = transcriptBytes(file);
@@ -776,6 +803,7 @@ export function acceptCompactFromAfar(parentId: string, childId: string, request
   const paneId = child.paneId;
   if (!paneId) throw new CompactRefused(`${child.name} (child ${child.id}) is in no pane the daemon can watch, so it cannot tell when this turn ends.`);
   if (!harnessNamed(child.harness)?.compact) throw new CompactRefused(`Bellwether cannot compact ${child.name} (child ${child.id}): its harness ${child.harness} has no compaction Bellwether knows.`);
+  requireTypedFits(child.harness, request.instructions?.trim());
   const now = Date.now();
   let recorded = false;
   updateChild(parentId, childId, (entry) => {

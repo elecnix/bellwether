@@ -17,6 +17,7 @@ import { LOCAL_HOST, hostOf } from './machine.ts';
 import { BLANK_SCREEN, shownScreen } from './screen.ts';
 import { harnessFor, type HarnessEntry } from './harnesses/index.ts';
 import { paneGate, paneRefusalText } from './pane-gate.ts';
+import { typedMessage } from './message-text.ts';
 import { readParent, updateChild } from './registry.ts';
 import { messageDropped, messageHeld, messageNeverSent, messagePushed, messageRead, messageSending, messageTyped, messageUnanswered, phaseOf, preview, relayAnswerLost, toReplay, type NewMessage, type Typing } from './delivery.ts';
 import type { ChildMessage, ChildRecord } from './types.ts';
@@ -508,7 +509,8 @@ async function typeInto(input: MessageInput, id: string, at: string, reason: str
 
 /** herdr types the message, once the pane passed the gate above. */
 async function typeAfterGate(input: MessageInput, id: string, at: string, reason: string, typed: (how: Typing) => ChildMessage): Promise<MessageOutcome> {
-  const { herdr, child, text } = input;
+  const { herdr, child } = input;
+  const line = typedMessage({ id, from: input.from, at, text: input.text });
   // herdr answers agent_not_found for a pane where it lists no agent. For a
   // run still starting that means "not yet", so the line goes once herdr
   // lists the harness, within the start's bound (issue #735).
@@ -525,14 +527,15 @@ async function typeAfterGate(input: MessageInput, id: string, at: string, reason
   if (input.brief) {
     // Pane feature: the parent that spawned this child asked for the brief
     // to reach it, and the session path was not available, so herdr types
-    // the brief itself into the pane Bellwether just started. The person
-    // watching the pane reads the task rather than a path to a file.
-    await prompted(() => herdr.agentPrompt(child.paneId, text));
+    // the brief itself into the pane Bellwether just started, behind the
+    // header every typed message carries. The person watching the pane reads
+    // the task rather than a path to a file.
+    await prompted(() => herdr.agentPrompt(child.paneId, line));
   } else {
     // TODO(api): a harness inbound path retires this for the harnesses that
     // have none yet: a message request in Codex's and Cline's MCP clients, or
     // OpenCode's and Kilo's session message API reached from the daemon.
-    await prompted(() => herdr.agentPrompt(child.paneId, text));
+    await prompted(() => herdr.agentPrompt(child.paneId, line));
   }
   const message = typed({ typed: true });
   return { message, text: `Prompted ${child.name}: herdr typed message ${id} into its pane, because ${reason.replace(/\.$/, '')}.` };

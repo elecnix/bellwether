@@ -324,10 +324,19 @@ export const claude: HarnessEntry = {
   // Claude Code has no compaction API, so Bellwether asks it with the slash
   // command in the session's pane, and proves it by the boundary it writes to
   // the transcript.
+  //
+  // `typedMax` was measured with Claude Code 2.1.352 to 2.1.357 in herdr
+  // 0.9.5 panes on Linux (issue #926). A line of 800 UTF-16 units compacted
+  // and one of 801 reached the model as a message, on every one of those
+  // versions. On 2.1.357 it was the same through agent.prompt and
+  // pane.send_input, in panes 30 to 120 columns wide and 10 to 40 rows high,
+  // and for text of one, two or four bytes a character.
+  // test/lab/claude-typed-lab.test.ts measures it again on the installed version.
   compact: {
     via: 'typed',
     boundary: /"subtype"\s*:\s*"compact_boundary"/,
     command: (instructions) => (instructions ? `/compact ${instructions}` : '/compact'),
+    typedMax: 800,
   },
   launchReads: true,
   // The child's settings file carries the hook, the read set and whatever a

@@ -273,6 +273,22 @@ export function prompted(fake: Pick<FakeHerdr, 'requests'>, paneId: string): str
   return fake.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === paneId).map((request) => String(request.params['text']));
 }
 
+/**
+ * The sender's text in a line herdr was given to type, byte for byte. A typed
+ * message carries Bellwether's header before it (issue #927), so a line with
+ * no header fails here: its first character could run as a command.
+ */
+export function typedBody(line: unknown): string {
+  const header = /^\[bellwether\] Message \S+ from [^\n]+?, sent at \d{4}-\d\d-\d\dT[\d:.]+Z: /.exec(String(line));
+  if (!header) throw new Error(`herdr was asked to type a line with no message header: ${JSON.stringify(String(line).slice(0, 120))}`);
+  return String(line).slice(header[0].length);
+}
+
+/** The text of each message herdr was asked to type into one pane, in order, each behind its header. */
+export function messagesTyped(fake: Pick<FakeHerdr, 'requests'>, paneId: string): string[] {
+  return prompted(fake, paneId).map(typedBody);
+}
+
 /** Every harness start the fake herdr received, in order. */
 export function harnessStarts(fake: Pick<FakeHerdr, 'requests'>): HarnessStartRequest[] {
   return fake.requests.map(harnessStart).filter((start): start is HarnessStartRequest => start !== undefined);

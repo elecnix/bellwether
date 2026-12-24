@@ -8,6 +8,8 @@
 // the brief holds. Last, agent_read has to return the child's answer from the
 // rollout, without reading the screen. A second turn has the model call
 // agent_list, which is not pre-approved: Codex has to refuse it under -a never.
+// Then agent_send types messages that start with `!` and `/`, and each has to
+// reach the rollout as a message, with nothing run.
 //
 // The model is the lab's scripted Responses endpoint, named in a config.toml
 // in the lab's own Codex home, so the case makes no call outside this machine
@@ -172,4 +174,17 @@ test('the Codex drill: a real Codex gets its brief, reports to its parent throug
   });
   assert.match(refusal, /requires approval, but approval policy is never/);
   console.log(`agent_list: ${refusal.slice(0, 200)}`);
+
+  // A message Bellwether types into Codex, which has no session path, is a
+  // message whatever it starts with (issue #927): Codex runs a bare `!` line
+  // in its shell and a bare `/name` as a command.
+  models.reply({ text: 'Noted.' });
+  const ran = path.join(cwd, 'example-ran');
+  for (const text of [`!touch ${ran}`, '/quit', `!touch ${ran} ${'k'.repeat(900)}`]) {
+    await until(async () => (['idle', 'done'].includes(((await herdr.request('agent.get', { target: child.paneId })) as { agent?: { agent_status?: string } }).agent?.agent_status ?? '') ? true : undefined), 'Codex to rest', 60_000);
+    const reply = await runBellwetherTool(ctx, 'agent_send', { child: child.name, text }, {});
+    assert.match(reply, /herdr typed message/);
+    await until(() => (fs.readFileSync(saved.transcript ?? '', 'utf8').split('\n').some((line) => line.includes('"role":"user"') && line.includes(JSON.stringify(`: ${text}`).slice(1, -1))) ? true : undefined), `the message that starts ${text.slice(0, 8)} in the rollout`, 60_000);
+  }
+  assert.equal(fs.existsSync(ran), false, 'no shell command ran');
 });

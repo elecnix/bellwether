@@ -215,6 +215,11 @@ test('a child on another machine compacts itself: the parent records the request
     void session.messageAck(message.id, 'read', { via: 'claude-channel' });
   });
 
+  // Instructions Claude Code would take as a paste are refused on this machine, so no request crosses (issue #926).
+  await assert.rejects(session.tool('agent_compact', { instructions: 'x'.repeat(792) }), /at most 791/);
+  assert.equal(child().compactRequest, undefined);
+  assert.equal(inHome(space.childHome, () => listForwards()).length, 0, 'nothing waits in the relay outbox');
+
   const reply = await session.tool('agent_compact', { instructions: 'keep the parser' });
   assert.match(reply, /^Not this machine's child: the daemon here holds no registry for first-mate \(child child-far\)/, reply);
   assert.match(reply, /Compaction requested for first-mate \(child child-far\) with the instructions "keep the parser"/, reply);

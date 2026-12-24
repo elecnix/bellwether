@@ -734,9 +734,6 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     }
     const target = optionalString(args['resume']) ?? '';
     const held = record.children.find((entry) => entry.id === target || entry.name === target || entry.session?.value === target);
-    if (held && args['owns_worktree'] !== undefined) {
-      throw new Error(`owns_worktree applies to a child that starts now: ${held.name} keeps the claim its spawn gave it, and its record already says whether retirement may remove its worktree.`);
-    }
     if (args['add_channels'] !== undefined) {
       throw new Error(`add_channels starts a channel on a launch that builds a line now, and a resume continues one: call agent_restart on ${held?.name ?? target} with add_channels, which keeps the same session and names the entry on its next launch.`);
     }
@@ -747,6 +744,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // names, which may be another one, and it is a child of this session rather
     // than a message to an earlier one (issue #501).
     if (!held && knowledgeTarget(target)) {
+      if (args['owns_worktree'] !== undefined) {
+        throw new Error(`owns_worktree applies to a child that starts now in a worktree made for it, and ${target} resumes as a consultation, which answers questions in a directory it didn't make, so it takes no claim. Nothing was started: omit owns_worktree.`);
+      }
       return resumeKnowledge(ctx, record, caller, target, args);
     }
     const result = await spawnResume((host) => clientFor(ctx, host), ctx.parentId, {
@@ -756,7 +756,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       name: optionalString(args['name']),
       cwd: optionalString(args['cwd']),
       host: optionalString(args['machine']),
-      ownsWorktree: args['owns_worktree'] === true,
+      // Left out and false differ: a child Bellwether knows refuses either value.
+      ownsWorktree: args['owns_worktree'] === undefined ? undefined : args['owns_worktree'] === true,
       model: optionalString(args['model']),
       via: optionalString(args['via']),
       keyFile: optionalString(args['key_file']),

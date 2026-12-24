@@ -150,6 +150,8 @@ The entry records the same `consulted` stage. While the consultation runs, the e
 
 The resume refuses in one order, and one reply gives every failing check. It refuses an entry with no paragraph, unless `accept_undescribed` came, a transcript that has gone, a harness this machine cannot start, a machine that does not answer, a folder that has gone with no `cwd` from the caller, and a session that already runs. With a `cwd` and a folder that has gone, Bellwether copies the session there with the step a move uses, then reads every file back byte for byte. A start that fails removes the copy.
 
+A consultation takes no `owns_worktree` claim, because it only reads and replies in a directory it didn't make. When a call passes the argument, `true` or `false`, Bellwether refuses the resume before it runs those checks or writes anything. Omit it.
+
 The consultation runs on the machine whose entry describes the session. When the card points at another machine, the caller's daemon sends one `relay-knowledge-resume` request. That machine's daemon reads its own entry and marks it consulting, then starts the child and answers with the pane. For a machine whose Bellwether predates the request, the refusal gives the machine, the version it runs and the release that serves it, and neither machine changes anything.
 
 ## Storage

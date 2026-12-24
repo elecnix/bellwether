@@ -348,3 +348,63 @@ test('a session a person reopened in a folder of its own worktree keeps the clai
   const { w } = await reopened(t, (repo) => dir(repo.feat, 'docs'));
   assert.equal(record(w).ownsWorktree, true);
 });
+
+/**
+ * The adopted child quits in its open pane, and its session returns there from
+ * `cwd`. The watcher itself hears both and brings the child back, with no
+ * adoption in between. Resolves with the watcher stopped and what it logged.
+ */
+async function returnsInPane(t: test.TestContext, cwd: (repo: Repo) => string): Promise<{ w: TwoMachines; here: Repo; ctx: ToolContext; back: string }> {
+  const { w, here, ctx } = await reopened(t, (repo) => repo.feat);
+  assert.equal(record(w).ownsWorktree, true, 'the child claims its own worktree before it quits');
+  const lines: string[] = [];
+  const watcher = new Watcher({ client: w.here.client, clientFor: w.deps.clientFor, parentId: w.parentId, onEntries: () => {}, tickMs: 60_000, screenPollMs: 0, log: (line) => lines.push(line) });
+  t.after(() => watcher.stop());
+  watcher.start();
+  await w.here.herdr.waitFor('events.subscribe');
+  const pane = w.here.world.panes.get('w1:p8')!;
+  const session = pane.agent_session;
+  delete pane.agent;
+  delete pane.agent_session;
+  pane.agent_status = 'unknown';
+  w.here.world.emit({ event: 'pane_agent_detected', data: { pane_id: 'w1:p8', workspace_id: 'w1', agent: 'claude', final_status: 'idle', released: true } });
+  await until('the exit, waiting for the session', () => record(w).awaitsResume !== undefined);
+  assert.equal(record(w).ownsWorktree, true, 'an exit ends no claim');
+  // herdr's event names no directory, so the watcher asks herdr for the pane.
+  Object.assign(pane, { agent: 'claude', agent_session: session, agent_status: 'idle', cwd: cwd(here) });
+  w.here.world.emit({ event: 'pane_agent_detected', data: { pane_id: 'w1:p8', workspace_id: 'w1', agent: 'claude', agent_status: 'idle', agent_session: session } });
+  const cameBack = (): string | undefined => lines.find((line) => line.includes('came back in pane w1:p8'));
+  await until('the watcher to bring the child back', () => cameBack() !== undefined);
+  await watcher.stop();
+  assert.equal(record(w).exitedAt, undefined);
+  assert.equal(record(w).cwd, cwd(here));
+  return { w, here, ctx, back: cameBack() as string };
+}
+
+test('a session that returns in its pane from the shared checkout loses the claim through the watcher, so retirement leaves both directories', async (t) => {
+  const { w, here, ctx, back } = await returnsInPane(t, (repo) => repo.shared);
+  const claimed = record(w).ownsWorktree;
+  // The parent holds the child by adoption, so a stop asks for no retirement yet.
+  assert.equal(heldByAdoption(record(w)), true);
+  assert.equal(await retireOnStop(w.parentId, record(w), realRetireOps()), undefined);
+  assert.equal(record(w).retireIntent, undefined, 'a stop of an adopted child writes no intent');
+  // A resume makes it a child Bellwether started, which a stop retires.
+  w.here.world.panes.delete('w1:p8');
+  updateChild(w.parentId, 'child-worker', (entry) => runEnds(entry, { at: new Date().toISOString() }));
+  await runBellwetherTool(ctx, 'agent_spawn', { resume: 'worker' });
+  assert.equal(heldByAdoption(record(w)), false);
+  git(here.shared, 'switch', '-q', '-c', 'side');
+  git(here.shared, 'commit', '-q', '--allow-empty', '-m', 'side work');
+  git(here.shared, 'push', '-q', '-u', 'origin', 'side');
+  await retire(w);
+  assert.ok(fs.existsSync(here.shared), `retirement removed the shared checkout: ${record(w).retireOutcome}`);
+  assert.ok(fs.existsSync(here.feat), `retirement removed the worktree the child worked in before: ${record(w).retireOutcome}`);
+  assert.equal(claimed, undefined, `the record claims ${here.shared} once the watcher brings the child back`);
+  assert.ok(back.endsWith(`, in ${here.shared}, which its worktree claim on ${here.feat} does not cover, so that claim ended`), back);
+});
+
+test('a session that returns in its pane from a folder of its own worktree keeps the claim through the watcher', async (t) => {
+  const { w, back } = await returnsInPane(t, (repo) => dir(repo.feat, 'docs'));
+  assert.equal(record(w).ownsWorktree, true);
+  assert.doesNotMatch(back, /claim/);
+});

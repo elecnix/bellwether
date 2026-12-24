@@ -141,7 +141,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `FreedHoldsNothing` | A freed child is in no registry | **Holds** at this change, 8 states |
 | `NoStall` | A freeing of a child that exited never stops on the answer of a machine that holds no record of it | **Holds** at this change, 24 states; breaks `FreeFarRefused` in `DispositionFarNeedsHolder-NoStall` |
 | `RecordedAsk` | A child that asked to be retired has its ask on the record | **Holds** at 6873c8e4 with the change of #939 applied, 10,796 states; breaks `RequestRefused` in `Ownership-RequestRefused-RecordedAsk` |
-| `KeptRemovesNothing` | A request that keeps its worktree removes nothing there | **Holds** at d080af7b with the change of #902 applied, 148 states |
+| `KeptRemovesNothing` | A request that keeps its worktree removes nothing there | **Holds** at 6873c8e4 with the change of #939 applied, 10,796 states |
 | `NoAlertForMissingPane` | No alert goes out about a pane herdr no longer lists | **Holds** at this change, 11 states; breaks `AlertOld` in `MissedClose-AlertOld-NoAlertForMissingPane` |
 | `AlertAfterCheck` | An alert follows a check of the pane | **Holds** at this change, 11 states; breaks `AlertOld` in `MissedClose-AlertOld-AlertAfterCheck` |
 | `OneClaimant` | Once the live session said hello, no session but the pane's own claims its child id | **Holds** at this change, 189 states, and 96 from a stale start; breaks `HelloLive, HelloProbe` in `ChildIdentityNoCheck-OneClaimant` |

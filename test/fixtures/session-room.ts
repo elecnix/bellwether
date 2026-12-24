@@ -44,8 +44,10 @@ export interface Room {
   asked: string[];
   /** Stop herdr from answering which processes run in a pane. */
   herdr: { processInfo: ProcessInfoAnswer };
-  /** Have herdr name another session in the child's pane, as after a /clear, or no agent there once the harness ended. */
+  /** Have herdr name another session in the child's pane, as after a /clear, or no agent there while its program runs on. */
   shows: (session: string | undefined) => void;
+  /** Take the harness out of the child's pane, which then shows its shell. */
+  leaves: () => void;
   /** Have herdr report this process as the one in front in the child's pane. */
   foreground: (pid: number) => void;
   /** A session's hello. `harnessPid` is the process that runs its harness. */
@@ -127,6 +129,11 @@ export async function room(t: test.TestContext, shellPid: number, options: { chi
       if (session) pane['agent_session'] = { agent: 'claude', kind: 'id', source: 'herdr:claude', value: session };
       else for (const key of ['agent', 'agent_session']) delete pane[key];
     },
+    leaves: () => {
+      const pane = world.panes.get(CHILD.pane) as unknown as Record<string, unknown>;
+      for (const key of ['agent', 'agent_session']) delete pane[key];
+      pane['foreground'] = 'shell';
+    },
     foreground: (pid) => void (front = pid),
     say,
     sayChild: (harnessPid) => say(CHILD.session, harnessPid, { depth: 1, childId: CHILD_ID, paneId: CHILD.pane, workspaceId: 'w1', argv: ['claude', `--mcp-config=${mcpConfigPath(CHILD_ID)}`] }),
@@ -180,7 +187,7 @@ export async function resumedByHand(space: Room, at: { harness: number; outside:
 
 /** Mark the child's run as ended, and take its harness out of the pane. */
 export function childEnds(space: Room, at = new Date(Date.now() - 60_000)): void {
-  space.shows(undefined);
+  space.leaves();
   updateChild(idOf(PARENT.session), CHILD_ID, (entry) => void Object.assign(entry, { exitedAt: at.toISOString() }));
 }
 

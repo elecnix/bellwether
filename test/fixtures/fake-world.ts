@@ -49,6 +49,8 @@ export interface FakePane {
    * start can use it.
    */
   foreground?: 'program' | 'shell';
+  /** The pid of the pane's shell, when a case runs a real process tree in the pane (issue #849). */
+  shellPid?: number;
   /**
    * The argv of the pane's foreground program, when a case needs one that is
    * not the harness its agent names, such as a terminal multiplexer (issue
@@ -441,7 +443,7 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
                 : pane.agent
                   ? [{ argv: [pane.agent, ...(pane.args ?? [])] }]
                   : [];
-          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: 900_000, foreground_process_group_id: shell ? 900_000 : 900_001, foreground_processes: foreground } };
+          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: pane.shellPid ?? 900_000, foreground_process_group_id: shell ? (pane.shellPid ?? 900_000) : 900_001, foreground_processes: foreground } };
         }
         case 'agent.send_keys': {
           const pane = panes.get(String(params['target']));

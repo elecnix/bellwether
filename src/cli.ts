@@ -9,6 +9,7 @@ import { useMachineTools } from './core/tool-path.ts';
 import { ownPaneFields, placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
 import { num, parseArgs, compactToolInput, restartToolInput, spawnToolInput, str, type Flags } from './cli/flags.ts';
+import { refusedClaimLines } from './core/child-identity.ts';
 import { peerDoctorLines } from './core/peers.ts';
 import { authorityLines } from './core/authority.ts';
 import { listRelayRecords } from './core/relay-records.ts';
@@ -504,6 +505,8 @@ async function doctor(options: { sessionDetail?: boolean; unreachable?: Unreacha
   for (const line of claimUnconfirmedLines(listParents())) console.log(`  ${line}`);
   // Each child a session here freed, and each freed agent whose record is here (issue #262).
   for (const line of peerDoctorLines()) console.log(`  ${line}`);
+  // Each connection whose hello claimed a child id it does not hold (issue #849).
+  for (const line of refusedClaimLines(upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.sessions : [])) console.log(`  ${line}`);
   // Each observer credential, and whether it watches the fleet now (issue #332).
   const observerRecords = listObservers();
   const observerConnections = upgrade.sessions && 'sessions' in upgrade.sessions ? upgrade.sessions.observers : undefined;

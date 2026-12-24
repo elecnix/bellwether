@@ -66,10 +66,12 @@ import { listRelayRecords, readRelayParentList, readRelayRecord, removeRelayPare
 import { childLeft, childSaidHello, claimPane, registryHolderOf, startedHold } from '../core/pane-claims.ts';
 import { holderLife, releaseToFarAdopter, type HolderCheck } from '../core/dead-holder.ts';
 import { adoptedInboxGap, adoptedParentOf, resumedChildFor, type SessionReach } from '../core/adopted-session.ts';
-import { judgeClaim, mismatchNote, nearestHarnessAncestor, reclaimStranded, recordOfChild, refusalNotice, sameHarnessSession, type ClaimVerdict, type HarnessAncestor } from '../core/child-identity.ts';
+import { displacedBy, judgeClaim, mismatchNote, namesChildFile, nearestHarnessAncestor, reclaimStranded, recordOfChild, refusalNotice, sameHarnessSession, type Claimant, type ClaimVerdict, type HarnessAncestor } from '../core/child-identity.ts';
 import { nextStart } from '../core/next-start.ts';
 import { clearDrain, readDrain, writeDrain } from '../core/daemon-record.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
+import { mcpConfigPath } from '../core/paths.ts';
+import { processInfoOf } from '../core/start-check.ts';
 import { harnessFor, harnesses, harnessNamed, resolveTranscript } from '../core/harnesses/index.ts';
 import type { CallerIdentity, ChildRecord, DialogDecision, OutboxEntry, ParentRecord } from '../core/types.ts';
 import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.ts';
@@ -925,6 +927,62 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (note) log(`hello: ${note}`);
     }
     return undefined;
+  };
+
+  /**
+   * Judge the claimants of a child again, after each hello for it that the
+   * nested check accepted (issue #849). `displacedBy` gives the rule. The pane
+   * comes from the child's record and its shell from this machine's own herdr,
+   * never from a hello. With either missing, every claim holds, so a child
+   * whose parent runs on another machine is left out.
+   *
+   * This only takes a claim away. It never gives anyone the child id, and it
+   * never remembers an adapter, so the nested check, which runs before it and
+   * is unaware of it, never accepts more because of it. It forgets a
+   * remembered adapter only when it refuses that very adapter.
+   */
+  const judgeAgain = async (childId: string): Promise<void> => {
+    const held = localParentOf(childId)?.child;
+    const file = mcpConfigPath(childId);
+    const claimants = (named: boolean): { socket: net.Socket; entry: Attached; claimant: Claimant }[] =>
+      [...attached].flatMap(([socket, entry]) => {
+        const { childId: claimed, session, argv, harness } = entry.parent;
+        if (claimed !== childId || namesChildFile(argv, file) !== named || (named && !socket.writable)) return [];
+        // An adapter older than the field names no process, and its harness's own files may still name it.
+        const harnessPid = entry.parent.harnessPid ?? harnessNamed(harness)?.processes?.pidOf(session);
+        return harnessPid === undefined ? [] : [{ socket, entry, claimant: { session, harnessPid } }];
+      });
+    if (!held?.paneId || hostOf(held) !== LOCAL_HOST || !claimants(true).length || !claimants(false).length) return;
+    let shell: number | undefined;
+    try {
+      shell = processInfoOf(await herdrOfThisMachine().request('pane.process_info', { pane_id: held.paneId }, { timeoutMs: CLAIM_HERDR_MS }))?.shellPid;
+    } catch (error) {
+      log(`could not read the shell of pane ${held.paneId}, so every claim on child ${childId} holds until its next hello: ${(error as Error).message}`);
+      return;
+    }
+    if (shell === undefined) return log(`herdr named no shell in pane ${held.paneId}, so every claim on child ${childId} holds until its next hello`);
+    const parents = processParents();
+    const rivals = claimants(true).map((entry) => entry.claimant);
+    for (const { socket, entry, claimant } of claimants(false)) {
+      const refusal = displacedBy(childId, claimant, rivals, shell, parents);
+      if (!refusal) continue;
+      refusedClaims.set(socket, refusal);
+      if (entry.parent.instance && claimInstances.get(childId) === entry.parent.instance) claimInstances.delete(childId);
+      entry.parent = withoutClaim(entry.parent);
+      const holder = childSockets(childId).find(([, other]) => other.parentId !== entry.parentId && sameHarnessSession(other.parent.session, refusal.holder))?.[1].parentId;
+      if (holder) reclaimStranded(childId, holder, () => new Date(now()), entry.parentId);
+      mutateParent(entry.parentId, (parentRecord) => {
+        delete parentRecord.childId;
+        delete parentRecord.paneId;
+        delete parentRecord.workspaceId;
+      });
+      log(`refused a claim on a child id that held until now: ${refusal.reason}`);
+      if (entry.parent.accepts?.includes('message') && socket.writable) {
+        socket.write(formatReply({ type: 'message', message: { id: `ci_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text: refusalNotice(refusal), at: new Date().toISOString() } }));
+      }
+      pushTools();
+      topologyChanged();
+    }
   };
 
   /** A refused session's identity: its own session, with neither the child id nor the pane its environment inherited. */
@@ -2141,6 +2199,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...(service?.herdrConnections ? { herdrConnections: service.herdrConnections() } : {}),
     };
     if (entry.parent.childId) info.childId = entry.parent.childId;
+    const refused = [...refusedClaims].find(([socket]) => attached.get(socket) === entry)?.[1];
+    if (refused) info.refusedClaim = { childId: refused.childId, reason: refused.reason };
     if (entry.parent.paneId) info.paneId = entry.parent.paneId;
     return info;
   };
@@ -3798,6 +3858,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (refusal && request.parent.accepts?.includes('message') && socket.writable) {
           socket.write(formatReply({ type: 'message', message: { id: `ci_${crypto.randomBytes(4).toString('hex')}`, from: 'Bellwether', text: refusalNotice(refusal), at: new Date().toISOString() } }));
         }
+        if (request.parent.childId) void judgeAgain(request.parent.childId).catch((error: unknown) => log(`could not judge the claims on a child again: ${(error as Error).message}`));
         // A hello from another herdr session while this session's children live elsewhere here: said once, at this hello (issue #504).
         const split = request.parent.accepts?.includes('message') ? splitNotice(readParent(session.parentId) ?? { children: [] }, ownPaneHerdr(hello)) : undefined;
         if (split && socket.writable) {
@@ -3986,6 +4047,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     },
   };
 }
+
+/** How long herdr has to name a pane's shell when a child's claimants are judged again. Until then, and without an answer, each claim holds. */
+const CLAIM_HERDR_MS = 2_000;
 
 /** How long a child's session has to take a parent's message, before the daemon types it into the pane instead. */
 export const MESSAGE_ACK_MS = 5_000;

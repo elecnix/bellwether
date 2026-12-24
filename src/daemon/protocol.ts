@@ -1757,6 +1757,11 @@ export interface SessionInfo {
    * it leaves it out (#751).
    */
   herdrSocket?: string;
+  /**
+   * The claim on a child id this session's hello made and the daemon refused.
+   * Added without a protocol bump: a daemon that predates it leaves it out (issue #849).
+   */
+  refusedClaim?: { childId: string; reason: string };
   /** Children of this parent that have not exited. */
   liveChildren: number;
   /** Events that wait for this parent to read them. */

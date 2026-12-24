@@ -76,6 +76,9 @@ function processesOf(ask: RunningAsk): Found[] {
   for (const { pid, file, cwd } of entry?.processes?.running(ask.session) ?? []) add(pid, cwd, `${file} names it`);
   for (const connection of ask.connections?.() ?? []) {
     if (connection.harness !== entry?.harness || !sameSession(connection.session, ask.session)) continue;
+    // The harness's own file is newer than a hello, right after the session in it changed.
+    const now = entry.processes?.sessionOf(connection.pid);
+    if (now && !sameSession(now, ask.session)) continue;
     if (stillRuns(connection.pid, { start: connection.start, ranAt: connection.seenAt })) add(connection.pid, connection.cwd, 'it is connected to this daemon');
   }
   return [...found.values()];
@@ -100,7 +103,11 @@ async function runsInPane(client: HerdrClient, ask: RunningAsk, paneId: string, 
   const entry = harnessFor(ask.kind);
   const here = [...parents.keys()].filter((pid) => placeInPane(pid, shell, parents) === 'inside');
   const connected = (ask.connections?.() ?? []).filter(({ harness, pid, start, seenAt }) => harness === entry?.harness && here.includes(pid) && stillRuns(pid, { start, ranAt: seenAt }));
-  if (connected.length || here.some((pid) => entry?.processes?.sessionOf(pid))) return false;
+  const named = (pid: number): boolean => {
+    const session = entry?.processes?.sessionOf(pid);
+    return session !== undefined && entry?.processes?.running(session).some((run) => run.pid === pid) === true;
+  };
+  if (connected.length || here.some(named)) return false;
   try {
     const now = (await client.paneGet(paneId)).paneId;
     return (await client.agentList()).some((pane) => pane.paneId === now && sameSession(pane.agentSessionId, ask.session));
@@ -116,16 +123,16 @@ export async function runningRefusal(client: HerdrClient, ask: RunningAsk): Prom
   if (ask.pane) {
     const there = await runsInPane(client, ask, ask.pane, found);
     if (there === true) return undefined;
-    if (there !== false) return `session ${ask.session} still runs, in ${describe(found)}, and herdr did not say which processes run in pane ${ask.pane} (${there.unknown}), so Bellwether can't tell whether that is the harness it would replace. It started nothing and closed nothing. Ask again once herdr answers.`;
+    if (there !== false) return `session ${ask.session} still runs, in ${describe(found)}, and herdr did not say which processes run in pane ${ask.pane} (${there.unknown}), so Bellwether can't tell whether that is the harness it would replace. It started nothing and closed nothing. A restart needs that answer from herdr.`;
   }
   // The harness Bellwether just ended may take a moment to leave.
-  const ended = ask.endedAt === undefined ? Number.NaN : Date.parse(ask.endedAt);
-  while (found.length && Date.now() < ended + ENDING_WAIT_MS) {
+  const until = ask.endedAt === undefined ? 0 : Math.min(Date.parse(ask.endedAt), Date.now()) + ENDING_WAIT_MS;
+  while (found.length && Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, ENDING_POLL_MS));
     found = processesOf(ask);
   }
   if (!found.length) return undefined;
-  return `session ${ask.session} still runs${ask.pane ? ` outside pane ${ask.pane}` : ''}: ${describe(found)}. Bellwether started nothing and closed nothing, because two copies would work on one conversation and the same files. Go on in the copy that runs. A new start is possible once it has ended.`;
+  return `session ${ask.session} still runs${ask.pane ? ` outside pane ${ask.pane}` : ''}: ${describe(found)}. Bellwether didn't start it again, because two copies would work on one conversation and the same files. Go on in the copy that runs. A new start is possible once it has ended.`;
 }
 
 function describe(found: readonly Found[]): string {

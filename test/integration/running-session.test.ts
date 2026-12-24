@@ -200,6 +200,10 @@ test('a session that has ended starts, whatever it left behind', async (t) => {
       await space.say(OUTSIDE, at.outside);
       await ends(at.outside);
     },
+    'a connection that still names the session its harness has left for another one': async (space, at) => {
+      await space.say(OUTSIDE, at.outside);
+      processFile(at.outside, CLEARED, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+    },
     'a connection that names no harness process': (space) => space.say(OUTSIDE, undefined),
   };
   for (const [what, leaves] of Object.entries(left)) {
@@ -357,6 +361,12 @@ test('a restart takes the processes in the pane from herdr', async (t) => {
   });
   await t.test('herdr names the session in the pane, and no harness there runs another one: the restart goes ahead', async (t) => {
     const { space } = await outsideNamed(t);
+    const answer = await space.tool('agent_restart', { target: CHILD_ID });
+    assert.ok(space.asked.includes('agent.send_keys') || space.opened.length, answer);
+  });
+  await t.test('a leftover process file whose pid a process in the pane has now does not count: the restart goes ahead', async (t) => {
+    const { at, space } = await outsideNamed(t);
+    processFile(at.harness, CLEARED, { procStart: '1', startedAt: Date.now() - 86_400_000 });
     const answer = await space.tool('agent_restart', { target: CHILD_ID });
     assert.ok(space.asked.includes('agent.send_keys') || space.opened.length, answer);
   });

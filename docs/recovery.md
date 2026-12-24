@@ -263,9 +263,10 @@ The check misses a running session in these cases:
 - For a harness other than Claude Code, Bellwether has only the connection to go by, and only when the adapter sent the process id of its harness.
 - A Claude Code session under another `CLAUDE_CONFIG_DIR` keeps its file there. Bellwether sees such a session only through its connection to the daemon.
 - When this machine starts a session on another one, by `agent_spawn` with `resume`, `agent_move` or `agent_teleport`, Bellwether reads only herdr's panes there.
+- `agent_spawn` with a flag in `args` that reopens a session, such as Claude Code's `--continue` or pi's `--session`, starts without this check.
 - When a session already runs twice, once in the pane and once outside it, a restart replaces the copy in the pane and leaves the other one running ([#857](https://github.com/elecnix/bellwether/issues/857)).
 
-When Bellwether has just ended a session's run, the start waits up to 20 seconds for the old process to leave. A start from a knowledge entry, or from a bare session id, right after `agent_stop` doesn't wait and refuses at once. A new start is possible once the process has ended.
+A child that comes back under its child id right after its run ended waits up to 20 seconds for the old process to leave. So does the session that a failed move or teleport starts again. Most other starts refuse at once, such as `bellwether resume` after a person closed the pane, or a start from a knowledge entry right after `agent_stop`. A new start is possible once the process has ended.
 
 ### Finding a session with no pane
 

@@ -413,7 +413,7 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
     let stays = '';
     if (stopped) {
       await restartParent(client, parentId, { connections: deps.connections }, { paneGone: true, justClosed: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) }).catch((fault: unknown) => {
-        stays = ` The session is stopped, and starting it again here failed: ${(fault as Error).message} To start it here, run \`bellwether resume ${record.id}\`.`;
+        stays = ` Bellwether closed the session's pane, and starting the session again here failed: ${(fault as Error).message.replace(/\.$/, '')}. Once its old process has ended, \`bellwether resume ${record.id}\` starts it here.`;
         log(`parent crossing: ${record.id} stopped, and starting it again here failed: ${(fault as Error).message}`);
       });
     }

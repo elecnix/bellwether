@@ -132,7 +132,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   const naming = runningChildNaming(session, record.id);
   const parentOf = naming ? ` Its parent, session ${naming.parent.id}, acts on the child.` : '';
   const pointer = naming ? ` The record of ${naming.child.name} (child ${naming.child.id}) names this session.${parentOf}` : '';
-  if (holder) throw new ResumeRefused(`session ${record.id} already runs in pane ${holder.paneId} (workspace ${holder.workspaceId}), so Bellwether opened nothing: a second copy would share its session. Restart it there with agent_restart, or close that pane first.${pointer}\nherdr link: ${herdrLink('pane', holder.paneId)}`);
+  if (holder) throw new ResumeRefused(`session ${record.id} already runs in pane ${holder.paneId} (workspace ${holder.workspaceId}), so Bellwether opened nothing: a second copy would share its session. Restart it there with agent_restart.${pointer}\nherdr link: ${herdrLink('pane', holder.paneId)}`);
   if (naming) {
     const { child } = naming;
     const refusal = await runningRefusal(client, { kind: kindOfHarness(harness), session, connections: hooks.connections });

@@ -10,6 +10,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { readArgChange } from '../../src/core/launch-args.ts';
+import { archivedRecord, archiveChild, findArchived } from '../../src/core/exited.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { promptPath } from '../../src/core/paths.ts';
 import { emptyParent, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
@@ -251,6 +252,39 @@ test('a session no child ran comes back with the worktree claim the caller gives
     /owns_worktree applies to a child that starts now: worker keeps the claim its spawn gave it/,
   );
   assert.equal(children(id).find((child) => child.name === 'worker')?.ownsWorktree, undefined, 'the refusal changes nothing');
+});
+
+const CLAIM_REFUSED = /^owns_worktree applies to a child that starts now: worker keeps the claim its spawn gave it, and its record already says whether retirement may remove its worktree\.$/;
+
+test('an archived child refuses owns_worktree however it is named, and stays in its archive (issue #940)', async (t) => {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('claim-on-archived');
+  archiveChild(id, worker({ exitedAt: new Date().toISOString(), ownsWorktree: true }), { unreadBrief: false });
+
+  for (const target of ['child-worker', 'worker', 'sess-1', 'w1:p3']) {
+    for (const owns_worktree of [true, false]) {
+      await assert.rejects(runBellwetherTool(context(id, local), 'agent_spawn', { resume: target, owns_worktree, prompt }), (error: Error) => CLAIM_REFUSED.test(error.message), `resume ${target} with owns_worktree ${owns_worktree}`);
+      assert.ok(findArchived(id, 'child-worker'), `still archived after ${target}`);
+      assert.deepEqual(children(id), [], `no record after ${target}`);
+    }
+  }
+  assert.equal(archivedRecord(id, 'child-worker')?.ownsWorktree, true, 'it keeps the claim its record had');
+  assert.equal(fs.existsSync(promptPath('child-worker')), false, 'no brief file');
+  assert.equal(calls(local.fake, 'tab.create').length, 0, 'no tab');
+});
+
+test('a child still in the record, named by its pane, refuses owns_worktree (issue #940)', async (t) => {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('claim-by-pane');
+  upsertChild(id, worker({ exitedAt: new Date().toISOString() }));
+  const before = children(id);
+
+  await assert.rejects(runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'w1:p3', owns_worktree: true, prompt }), (error: Error) => CLAIM_REFUSED.test(error.message));
+  assert.deepEqual(children(id), before, 'the record is as it was');
+  assert.equal(fs.existsSync(promptPath('child-worker')), false, 'no brief file');
+  assert.equal(calls(local.fake, 'tab.create').length, 0, 'no tab');
 });
 
 test('a live agent that is not a child is refused, and points at agent_adopt', async (t) => {

@@ -173,20 +173,24 @@ export function findResumable(record: ParentRecord, target: string): ChildRecord
   });
 }
 
+/** The child a resume names, from the record or from the parent's archive. It changes nothing, so a refusal can read it first. */
+export function lookupResumable(record: ParentRecord, target: string): ChildRecord | undefined {
+  const live = findResumable(record, target);
+  if (live) return live;
+  const entry = findArchived(record.id, target);
+  return entry ? archivedRecord(record.id, entry.id) : undefined;
+}
+
 /**
- * The child a resume names, from the record or from the parent's archive. An
+ * The child a resume names, as lookupResumable finds it. An
  * exited child the prune archived is put back in the record first, under the
  * same id, so the resume that follows finds it there and a start that fails
  * leaves it where a record of an exited child belongs (issue #447). The
  * caller holds the child lock, or takes it on the id this returns.
  */
 export function resumableChild(record: ParentRecord, target: string): ChildRecord | undefined {
-  const live = findResumable(record, target);
-  if (live) return live;
-  const entry = findArchived(record.id, target);
-  if (!entry) return undefined;
-  const child = archivedRecord(record.id, entry.id);
-  if (!child) return undefined;
+  const child = lookupResumable(record, target);
+  if (!child || record.children.includes(child)) return child;
   // The record takes the child first, and only then does the archive let its entry go: a
   // crash between the two steps leaves the child in both places, where every reader
   // prefers the record and the entry expires, and never in neither.

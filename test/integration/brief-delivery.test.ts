@@ -240,13 +240,16 @@ test('a brief whose session never connects is held for it, never typed, and the 
   assert.deepEqual([...space.world.panes.keys()], before, 'the failed spawn closed the pane it opened');
 });
 
-test('a spawn whose brief was never read and whose pane herdr would not close says only that the pane may still be open', async (t) => {
+for (const [how, kind] of [['never read', 'pi'], ['typed and never taken', FAKE_KIND]] as const) test(`a spawn whose brief was ${how} and whose pane herdr would not close says only that the pane may still be open`, async (t) => {
   const space = await room(t, { sessionWaitMs: 300, briefTurnWaitMs: 400 });
+  space.world.onStart = (pane) => {
+    pane.takesTyping = false;
+  };
   const answer = space.world.answer.bind(space.world);
   space.world.answer = (request) => (request.method === 'pane.close' ? { error: { code: 'busy', message: 'refused the close' } } : answer(request));
-  await assert.rejects(space.parent.tool('agent_spawn', { kind: 'pi', name: 'quiet', prompt: TASK }), (error: Error) => {
-    assert.match(error.message, /BriefNotTaken: .*so the spawn failed\. The last lines .*\. Closing pane \S+ failed, so it may still be open and something may still run in it: /);
-    assert.doesNotMatch(error.message, /pane is closed/);
+  await assert.rejects(space.parent.tool('agent_spawn', { kind, name: 'quiet', prompt: TASK }), (error: Error) => {
+    assert.match(error.message, /BriefNotTaken: .*(so|and) the spawn failed\. The last lines .*\. Closing pane \S+ failed, so it may still be open and something may still run in it: /);
+    assert.doesNotMatch(error.message, /pane (is )?closed/);
     return true;
   });
 });
@@ -284,7 +287,7 @@ test('a typed start whose harness shows no turn fails the spawn by name and clos
     paneId = pane.pane_id;
   };
   await assert.rejects(space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'banner', prompt: TASK }), (error: Error) => {
-    assert.match(error.message, /BriefNotTaken: herdr typed banner's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, but herdr reported no turn within 0\.4 s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed\./);
+    assert.match(error.message, /BriefNotTaken: herdr typed banner's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, but herdr reported no turn within 0\.4 s of the typing, so nothing proves the harness submitted it, and the spawn failed\. The last lines/);
     return true;
   });
   assert.deepEqual(messagesTyped(space.fake, paneId ?? ''), [BRIEF], 'the brief was typed, and the pane showed no turn');

@@ -19,7 +19,7 @@ import { hostName } from '../../src/core/spawn.ts';
 import { store } from '../../src/core/store/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
-import { harnessStarts, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { harnessStart, harnessStarts, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -348,6 +348,30 @@ test('a folder that has gone with cwd copies the session, reads the copy back, a
   assert.equal(children(space).length, 1, 'no second child record');
   assert.equal(store().knowledge(second.key)?.consulting, undefined, 'no marker was set for the failed copy');
   assert.equal(harnessStarts(space.fake).length, 1, 'and no second harness started');
+});
+
+test('a consultation whose start fails and whose pane herdr would not close names the pane, and never says that nothing changed', async (t) => {
+  const space = await room(t);
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) =>
+    harnessStart(request) !== undefined
+      ? { error: { code: 'agent_start_failed', message: 'pi would not start' } }
+      : request.method === 'pane.close'
+        ? { error: { code: 'busy', message: 'refused the close' } }
+        : answer(request);
+  const written = entry(space);
+  const refusal = (args: Record<string, unknown>): Promise<string> => spawn(space, { resume: written.key, name: 'reader', ...args }).then(() => '', (fault: Error) => fault.message);
+  const text = await refusal({});
+  assert.match(text, /was not resumed: .*pi would not start\. Closing pane \S+ failed, so it may still be open and something may still run in it: /);
+  assert.doesNotMatch(text, /nothing changed|removed the copy/);
+
+  // With a folder of its own, the consultation ran on a copy, which goes although the pane may still use it.
+  const moved = path.join(space.root, 'work', 'elsewhere');
+  fs.mkdirSync(moved, { recursive: true });
+  const copied = await refusal({ cwd: moved });
+  assert.match(copied, /Closing pane \S+ failed, so it may still be open and something may still run in it: /);
+  assert.ok(copied.endsWith(`. Bellwether removed the copy of its session that it had made for ${moved}`), copied);
+  assert.equal(fs.existsSync(targetSessionLayout('pi', path.basename(space.file), moved, harnessDirs()).file), false, 'the copy is gone');
 });
 
 /** This case's routes file: one launcher for pi, whose tier its line carries. */

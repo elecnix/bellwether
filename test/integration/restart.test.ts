@@ -1677,6 +1677,24 @@ test('a restart whose start fails looks for its new pane once more when the firs
   assert.doesNotMatch(error, /left it open/);
 });
 
+test('a restart whose undo cannot look up its new pane asks twice and no more, and asks once for a pane that is gone', async (t) => {
+  for (const [code, message, looks] of [['busy', 'refused the look', 2], ['pane_not_found', 'no such pane', 1]] as const) {
+    let asked = 0;
+    const { rig, error } = await failedRestart(t, {
+      what: message,
+      answer: (_rig, request, next, { opened }) => {
+        if (request.method !== 'pane.get' || request.params['pane_id'] !== opened) return next();
+        asked += 1;
+        return { error: { code, message } };
+      },
+      says: () => '',
+    });
+    assert.equal(asked, looks, message);
+    assert.equal(error.includes('left it open'), code === 'busy', error);
+    assert.deepEqual(rig.fake.requests.filter((request) => request.method === 'pane.close'), []);
+  }
+});
+
 test('a restart whose undo cannot close its new pane names it, in the error and on the record', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);
@@ -1703,6 +1721,22 @@ test('a restart that keeps the old tab names a new pane its undo could not close
   const error = await context(id, rig).tool('agent_restart', { target: 'worker' }).then(() => '', (fault: Error) => fault.message);
   assert.ok(opened() && error.includes(`Closing pane ${opened()} failed, so it may still be open and something may still run in it: `), error);
   assert.doesNotMatch(error, /nothing else changed/, 'the new pane may still be open');
+});
+
+test('a session restart that cannot close the old pane, nor then the new one, names the new one', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await closingHerdr(t, 'w74');
+  const id = parent('two-panes-session', { paneId: 'w74:p1', workspaceId: 'w74' });
+  rig.world.add({ pane_id: 'w74:p1', tab_id: 'w74:t1', workspace_id: 'w74', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'two-panes-session' } });
+  const opened = refusePaneClose(rig);
+  const { tool, jobs } = context(id, rig);
+  await tool('agent_restart', {}, { paneId: 'w74:p1' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w74:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+  const told = JSON.stringify([readParent(id), restartLog()]);
+  assert.ok(opened() && told.includes(`Closing pane ${opened()} failed, so it may still be open and something may still run in it: `), told);
+  assert.doesNotMatch(told, /nothing else changed/);
 });
 
 test('a session restart whose undo cannot close its new pane names it on the record', async (t) => {

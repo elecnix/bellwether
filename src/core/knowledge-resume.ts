@@ -394,12 +394,16 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
       throw new KnowledgeResumeRefused(`${name} (${entry.key}) was not resumed, and nothing changed: ${(error as Error).message}`);
     }
   }
-  const discardCopy = async (): Promise<void> => {
-    if (!copied) return;
+  // Removes the copy, when one was made, and returns what the error says about that.
+  const discardCopy = async (): Promise<(text: string) => string> => {
+    const unchanged = (text: string): string => text;
+    if (!copied) return unchanged;
     try {
       await localEndpoint().discard({ childId: request.childId, files: copied.files.map((file) => ({ path: file.path, created: file.created })) });
+      return (text) => copyRemoved(text, cwd);
     } catch (error) {
       deps.log?.(`knowledge resume: the copy for ${entry.key} stayed at ${cwd}: ${(error as Error).message}`);
+      return unchanged;
     }
   };
 
@@ -459,9 +463,14 @@ export async function resumeKnowledgeHere(deps: HereDeps, parent: ParentRecord, 
     return { entry: latest, child: resumed.child, facts: probe.facts, cwd: resumed.child.cwd ?? cwd ?? '', ...(movedFrom ? { movedFrom } : {}), ...(noticeOutcome?.notTaken ? { undelivered: noticeOutcome.notTaken } : {}), ...(plan.undescribed ? { undescribed: true as const } : {}), ...(noticeOutcome ? { notice: noticeOutcome } : {}) };
   } catch (error) {
     endConsultation(entry.card, request.childId);
-    await discardCopy();
-    throw error instanceof KnowledgeResumeRefused ? error : new KnowledgeResumeRefused(`${name} (${entry.key}) was not resumed, and nothing changed: ${(error as Error).message}`);
+    const discarded = await discardCopy();
+    throw error instanceof KnowledgeResumeRefused ? error : new KnowledgeResumeRefused(`${name} (${entry.key}) was not resumed: ${discarded((error as Error).message)}`);
   }
+}
+
+/** A failed consultation's error once its copy of the session is gone, since a harness left in an open pane may still use that copy. */
+function copyRemoved(text: string, cwd: string | undefined): string {
+  return `${text.replace(/\.$/, '')}. Bellwether removed the copy of its session that it had made for ${cwd ?? 'the new folder'}`;
 }
 
 /** A consultation one machine asks another to carry out on the machine that holds the entry. */
@@ -571,9 +580,16 @@ export async function knowledgeResumeForRelay(deps: RelayConsultDeps, ask: Relay
       return { resumed: false, reason: `${name} (${entry.key}) was not resumed, and nothing changed: ${(error as Error).message}` };
     }
   }
-  const discardCopy = async (): Promise<void> => {
-    if (!copied) return;
-    await localEndpoint().discard({ childId: ask.childId, files: copied.files.map((file) => ({ path: file.path, created: file.created })) }).catch((error: unknown) => deps.log?.(`knowledge resume: the copy for ${entry.key} stayed at ${cwd}: ${(error as Error).message}`));
+  const discardCopy = async (): Promise<(text: string) => string> => {
+    const unchanged = (text: string): string => text;
+    if (!copied) return unchanged;
+    return localEndpoint().discard({ childId: ask.childId, files: copied.files.map((file) => ({ path: file.path, created: file.created })) }).then(
+      () => (text) => copyRemoved(text, cwd),
+      (error: unknown) => {
+        deps.log?.(`knowledge resume: the copy for ${entry.key} stayed at ${cwd}: ${(error as Error).message}`);
+        return unchanged;
+      },
+    );
   };
 
   // The record the child reports under, so its adapter says hello under this
@@ -601,13 +617,13 @@ export async function knowledgeResumeForRelay(deps: RelayConsultDeps, ask: Relay
       { ...(deps.herdrSession ? { herdrSession: deps.herdrSession } : {}), ...(deps.hooks ? { hooks: deps.hooks } : {}), ...(deps.connect ? { connect: deps.connect } : {}), machine: 'this machine' },
     );
   } catch (error) {
-    answer = { restarted: false, reason: `the consultation did not start, and nothing stayed: ${(error as Error).message}` };
+    answer = { restarted: false, reason: `the consultation did not start: ${(error as Error).message}` };
   }
   if (!answer.restarted) {
     endConsultation(entry.card, ask.childId);
-    await discardCopy();
+    const discarded = await discardCopy();
     removeRelayRecord(ask.childId);
-    return { resumed: false, reason: answer.reason };
+    return { resumed: false, reason: discarded(answer.reason) };
   }
 
   const notice = consultationNotice(entry, { by: ask.caller.address, ...(ask.caller.name ? { name: ask.caller.name } : {}), ...(ask.caller.host && ask.caller.host !== LOCAL_HOST ? { machine: ask.caller.host } : {}), at, ...(movedFrom && cwd ? { movedFrom, cwd } : {}) });

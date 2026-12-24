@@ -281,7 +281,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
     const message = outcome.message;
     if (message.undelivered) return briefNotTaken(`herdr did not type ${child.name}'s brief into its pane: ${message.undelivered.replace(/[.\s]+$/, '')}. The spawn failed.`);
     if (message.typedInDoubt) return briefNotTaken(`herdr may have typed ${child.name}'s brief into its pane, but ${message.typedInDoubt.replace(/[.\s]+$/, '')}, and no turn followed within ${seconds(waitMs)} s, so nothing proves the harness submitted it. The spawn failed.`);
-    return briefNotTaken(`herdr typed ${child.name}'s brief into its pane as message ${message.id}, because ${(message.reason ?? 'the session path was not available').replace(/\.$/, '')}, but herdr reported no turn within ${seconds(waitMs)} s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed.`);
+    return briefNotTaken(`herdr typed ${child.name}'s brief into its pane as message ${message.id}, because ${(message.reason ?? 'the session path was not available').replace(/\.$/, '')}, but herdr reported no turn within ${seconds(waitMs)} s of the typing, so nothing proves the harness submitted it, and the spawn failed.`);
   };
   const what = input.notice ? 'its teleport notice' : 'its brief';
   let notTaken: string | undefined;

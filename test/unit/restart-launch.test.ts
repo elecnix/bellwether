@@ -84,6 +84,24 @@ test('a pi session that leaves a route needs the pair its bare start runs on', (
   assert.deepEqual(launchFor(pi, { via: 'none', model: 'example-model', provider: 'example-provider' }, 'restarted', placed), { harnessModel: 'example-model', provider: 'example-provider', from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
 });
 
+// The far machine answers from its panes, or predates the route in its answer, so the record takes this reading (issue #954).
+for (const [what, record, change, launch] of [
+  ['the route it already runs on keeps the tier and the key file', {}, { via: 'example-router' }, { route: { name: 'example-router', tier: 'example-fast', keyFile: '/example/key', launcher: 'example-launcher' } }],
+  ['a model is the new tier of that route', {}, { model: 'example-deep' }, { route: { name: 'example-router', tier: 'example-deep', keyFile: '/example/key', launcher: 'example-launcher' } }],
+  ['a key file replaces the one on the record', {}, { keyFile: '/example/key-2' }, { route: { name: 'example-router', tier: 'example-fast', keyFile: '/example/key-2', launcher: 'example-launcher' } }],
+  ['a provider means nothing to a bare claude child', { route: undefined, bareModel: 'example-kept' }, { provider: 'example-provider' }, { harnessModel: 'example-kept' }],
+  ['another route takes nothing from the one it replaces', {}, { via: 'example-other' }, { route: { name: 'example-other' } }],
+  ['another route takes the tier and the key file of the call', {}, { via: 'example-other', model: 'example-tier', keyFile: '/example/key-2' }, { route: { name: 'example-other', tier: 'example-tier', keyFile: '/example/key-2' } }],
+  ['a pi child keeps the pair on its record', { kind: 'pi', route: undefined, model: { provider: 'example-provider', id: 'example-model', source: 'parent' } }, {}, { provider: 'example-provider', harnessModel: 'example-model' }],
+  ['a pi child that leaves its route takes the pair of the call', { kind: 'pi' }, { via: 'none', provider: 'example-provider', model: 'example-model' }, { provider: 'example-provider', harnessModel: 'example-model' }],
+  ['a single model on a pi record is no pair', { kind: 'pi', route: undefined, bareModel: 'example-kept' }, {}, {}],
+] as [string, Partial<ChildRecord>, Parameters<typeof requestedLaunch>[1], ReturnType<typeof requestedLaunch>][]) {
+  test(`a far restart whose answer names no route: ${what}`, () => {
+    const child = { name: 'worker', kind: 'claude', route: { name: 'example-router', tier: 'example-fast', keyFile: '/example/key', launcher: 'example-launcher' }, ...record } as ChildRecord;
+    assert.deepEqual(requestedLaunch(child, change), launch);
+  });
+}
+
 test('a far restart whose answer is lost records the model the far machine starts on', () => {
   const child = (extra: Partial<ChildRecord>): ChildRecord => ({ name: 'worker', kind: 'claude', ...extra }) as ChildRecord;
   assert.deepEqual(requestedLaunch(child({ route: { name: 'example-router' }, bareModel: 'example-old' }), { via: 'none' }), { harnessModel: BARE_MODEL }, 'a model from before the route stays behind');

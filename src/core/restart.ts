@@ -85,7 +85,7 @@ import { restartUnconnected, RESTART_DEFER_MS, restartAnswered, restartArmed, re
 import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed, paneOpened, releaseEvents, reportPending, runFailedToRestart, runStarts, type Place } from './incarnation.ts';
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, recordedModelNote, replaysModel, routeSource, startHarness, startWithRetry, subjectOf, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, changeAsk, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, recordedModelNote, replaysModel, routeSource, startHarness, startWithRetry, subjectOf, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
 import { foregroundArgvOf } from './start-check.ts';
 import { quitHarness, type QuitResult } from './pane-reuse.ts';
 import { CONSULT_DELIVER_ENV, consultEnvironment, knowledgeKey } from './knowledge.ts';
@@ -1552,17 +1552,24 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
  * request asked for, and the answer replaces it with the route that ran.
  */
 export function requestedLaunch(child: ChildRecord, change: RouteChange, plan?: ChannelPlan): RestartInDoubt['launch'] {
-  const via = change.via?.trim();
-  const route = via === BARE ? undefined : via ? { name: via, ...(change.model ? { tier: change.model } : {}) } : child.route;
   // The channels the request named, which the record takes once that machine says the child came back.
   const channels = plan ? { channels: { plan } } : {};
-  if (route) return { route, ...(change.provider ? { provider: change.provider } : {}), ...channels };
-  // A bare start: the pair the change names, the pair the child ran on, or the bare model its last launch named (issue #883).
-  const provider = change.provider ?? child.model?.provider;
-  // As launchFor decides it: a model recorded beside a route is from before that route, and `via none` with none recorded takes the entry's own.
-  const recorded = child.route ? undefined : child.bareModel;
-  const harnessModel = change.model ?? child.model?.id ?? recorded ?? (via === BARE ? requireHarness(child.kind).bareModel : undefined);
-  return { ...(provider ? { provider } : {}), ...(harnessModel ? { harnessModel } : {}), ...channels };
+  const asked = changeAsk(subjectOf(child), change, 'restarted');
+  if (asked.via && asked.via !== BARE) {
+    // The tier picks the model on a route, so a provider has no place beside one. The launcher is the kept route's own, and another route's is that machine's to say.
+    const launcher = asked.via === child.route?.name ? child.route.launcher : undefined;
+    return { route: { name: asked.via, ...(asked.model ? { tier: asked.model } : {}), ...(asked.keyFile ? { keyFile: asked.keyFile } : {}), ...(launcher ? { launcher } : {}) }, ...channels };
+  }
+  const entry = requireHarness(child.kind);
+  // As launchFor decides it: a pair from the change or the record, or a single model, which takes no provider.
+  if (entry.chosenBy === 'pair') {
+    const provider = change.provider ?? child.model?.provider;
+    const harnessModel = change.model ?? child.model?.id;
+    return { ...(provider ? { provider } : {}), ...(harnessModel ? { harnessModel } : {}), ...channels };
+  }
+  // A model recorded beside a route is from before that route, and `via none` with none recorded takes the entry's own (issue #883).
+  const harnessModel = change.model ?? (child.route ? undefined : child.bareModel) ?? (asked.via === BARE ? entry.bareModel : undefined);
+  return { ...(harnessModel ? { harnessModel } : {}), ...channels };
 }
 
 /**

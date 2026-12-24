@@ -102,6 +102,18 @@ function flagEnd(tokens: readonly string[], index: number, spec: FlagValues): nu
   return end;
 }
 
+/** The flags that a line names, up to the `--` that ends them. A value that looks like a flag is not one. */
+function flagNames(tokens: readonly string[], spec: FlagValues): string[] {
+  const names = new Set<string>();
+  for (let index = 0; index < tokens.length && tokens[index] !== '--'; index += 1) {
+    const name = flagName(tokens[index] as string);
+    if (name === undefined) continue;
+    names.add(name);
+    index = flagEnd(tokens, index, spec);
+  }
+  return [...names];
+}
+
 /** The tokens of one line with these flags taken out, each with all its values. Everything after `--` stays as it is. */
 export function withoutFlags(tokens: readonly string[], flags: ReadonlySet<string>, spec: FlagValues): string[] {
   const out: string[] = [];
@@ -300,8 +312,7 @@ function beforeEnd(tokens: readonly string[]): readonly string[] {
 
 /** What a plan leaves of the spawn's arguments, less each flag a restart took off or replaced. */
 function spawnLeft(plan: ArgPlan, spec: FlagValues): string[] {
-  const replaced = (plan.added ?? []).map(flagName).filter((name): name is string => name !== undefined);
-  return withoutFlags(plan.spawn ?? [], new Set([...(plan.removed ?? []), ...replaced]), spec);
+  return withoutFlags(plan.spawn ?? [], new Set([...(plan.removed ?? []), ...flagNames(plan.added ?? [], spec)]), spec);
 }
 
 /** The arguments a plan puts on the launch line, after the harness's own: the spawn's, less what a restart took off or replaced, then what one added. */
@@ -668,7 +679,7 @@ export function resumedPlan(kind: string, stored: ArgPlan | undefined, args: rea
   const given = spawnBase(kind, args);
   if (!given.length) return previous;
   const spec: LineSpec = specOf(kind) ?? { values: [] };
-  const names = [...new Set(beforeEnd(given).map(flagName).filter((name): name is string => name !== undefined))];
+  const names = flagNames(given, spec);
   const repeats = (flag: string): boolean => Boolean(spec.lists?.includes(flag) || spec.repeats?.includes(flag));
   const before = previous?.added ?? [];
   const replaced = new Set(names.filter((flag) => !repeats(flag)));

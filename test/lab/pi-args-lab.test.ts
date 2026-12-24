@@ -19,7 +19,7 @@ import { listParents } from '../../src/core/registry.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { DaemonClient, drainDaemon } from '../../src/daemon/client.ts';
 import { startDaemon, type Daemon } from '../../src/daemon/server.ts';
-import { hasHerdr, herdrBinary, startLab } from './herdr-lab.ts';
+import { hasHerdr, herdrBinary, startLab, type Lab } from './herdr-lab.ts';
 import { piAvailability } from './harness-probe.ts';
 import { startScriptedModels } from './scripted-models.ts';
 
@@ -45,16 +45,15 @@ test('a pi child starts and restarts with --thinking=low, and runs with it as tw
   // Every lab pane inherits the herdr server's environment, so the children find this home, this socket and this pi configuration.
   const saved = Object.fromEntries(['BELLWETHER_HOME', 'BELLWETHER_DAEMON_SOCKET', 'BELLWETHER_CONFIG', 'PI_CODING_AGENT_DIR', 'PI_OFFLINE'].map((key) => [key, process.env[key]]));
   Object.assign(process.env, { BELLWETHER_HOME: home, BELLWETHER_DAEMON_SOCKET: socket, BELLWETHER_CONFIG: path.join(root, 'config.json'), PI_CODING_AGENT_DIR: agent, PI_OFFLINE: '1' });
-  const lab = await startLab();
-  piConfig(path.join(lab.root, '.pi', 'agent'));
   const logged: string[] = [];
+  let lab: Lab | undefined;
   let daemon: Daemon | undefined;
   let owner: DaemonClient | undefined;
   t.after(async () => {
     await owner?.close();
     await daemon?.close().catch(() => undefined);
     await drainDaemon(socket).catch(() => undefined);
-    await lab.stop();
+    await lab?.stop();
     await models.stop();
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
@@ -62,13 +61,17 @@ test('a pi child starts and restarts with --thinking=low, and runs with it as tw
     }
     fs.rmSync(root, { recursive: true, force: true });
   });
+  // The lab starts after the cleanup is registered, so a herdr that fails to start leaves nothing behind.
+  const started = await startLab();
+  lab = started;
+  piConfig(path.join(started.root, '.pi', 'agent'));
   // herdr reports a pi session through its integration, which a restart needs.
-  await run(herdrBinary(), ['--session', lab.session, 'integration', 'install', 'pi'], { env: { ...process.env, HOME: lab.root, XDG_CONFIG_HOME: path.join(lab.root, 'config') }, timeout: 30_000 });
-  const herdr = new HerdrClient({ socketPath: lab.socketPath });
+  await run(herdrBinary(), ['--session', started.session, 'integration', 'install', 'pi'], { env: { ...process.env, HOME: started.root, XDG_CONFIG_HOME: path.join(started.root, 'config') }, timeout: 30_000 });
+  const herdr = new HerdrClient({ socketPath: started.socketPath });
   const created = (await herdr.request('workspace.create', { cwd: work, label: 'pi-args-lab', focus: true })) as { workspace?: { workspace_id?: string } };
   assert.ok(created.workspace?.workspace_id, 'the lab created a workspace');
   daemon = await startDaemon({ socketPath: socket, home, pruneEveryMs: false, log: (message) => void logged.push(message) });
-  owner = await DaemonClient.connect({ harness: 'claude-code', session: `pi-args-${path.basename(root)}`, cwd: work, host: 'local', depth: 0, herdrSocket: lab.socketPath }, { home, socketPath: socket });
+  owner = await DaemonClient.connect({ harness: 'claude-code', session: `pi-args-${path.basename(root)}`, cwd: work, host: 'local', depth: 0, herdrSocket: started.socketPath }, { home, socketPath: socket });
   const tool = owner.tool.bind(owner);
 
   const child = (name: string): ChildRecord | undefined => listParents().flatMap((parent) => parent.children).find((one) => one.name === name);

@@ -526,3 +526,10 @@ test("a route's own arguments for pi go on the line as two words", () => {
   const { argv } = routeLaunch({ launcher: ['example-router'], harnessArgs: { pi: ['--thinking=low'] } } as unknown as Parameters<typeof routeLaunch>[0], { name: 'example' }, 'pi', ['--approve']);
   assert.deepEqual(argv, ['example-router', 'pi', '--thinking', 'low', '--approve']);
 });
+
+test('an added value that looks like a flag takes no flag of that name off the line', () => {
+  const plan: ArgPlan = { spawn: ['--verbose'] };
+  assert.deepEqual(piLine(piRestart(plan, { add: ['--append-system-prompt=--verbose'] })), ['--verbose', '--append-system-prompt', '--verbose'], 'a restart');
+  assert.deepEqual(piLine(resumedPlan('pi', plan, ['--append-system-prompt=--verbose'], 'worker was not resumed:')), ['--verbose', '--append-system-prompt', '--verbose'], 'a resume');
+  assert.deepEqual(restarted({ spawn: ['--verbose'] }, { add: ['--append-system-prompt', '--verbose'] }), ['--verbose', '--append-system-prompt', '--verbose'], 'a harness that reads both forms');
+});

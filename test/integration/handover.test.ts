@@ -275,6 +275,30 @@ test('a relay message that waits for a session to connect does not hold a drain,
   assert.ok(Date.now() - drainedAt < 10_000, `the drain closed after ${Date.now() - drainedAt} ms, so it waited for the session`);
 });
 
+test("a draining daemon waits for a connected session to answer a relay message, and hands the answer back", async (t) => {
+  const machine = space(t);
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'c1', name: 'worker', kind: 'pi', parentId: 'p1', cwd: '/work', registeredAt: new Date().toISOString() });
+  const daemon = await startDaemon({ socketPath: machine.socket, home: machine.home, messageAckMs: 30_000 });
+  t.after(() => daemon.close());
+  const session = await rawPeer(t, machine.socket);
+  session.send({ type: 'hello', protocol: DAEMON_PROTOCOL, client: 'test', parent: { ...parent('child-session', machine.herdr), childId: 'c1', depth: 1, accepts: ['message'] } });
+  await until(() => session.answers().find((answer) => answer['type'] === 'hello'), 'the child session to connect');
+  const peer = await rawPeer(t, machine.socket);
+  peer.send({ type: 'relay-message', id: 'm1', parentId: 'p1', childId: 'c1', message: { id: 'm1', from: 'parent', text: 'carry on', at: new Date().toISOString() } });
+  await until(() => session.answers().find((answer) => answer['type'] === 'message'), 'the message to reach the session');
+
+  // A drain ends the connection it came on, so it takes one of its own.
+  (await rawPeer(t, machine.socket)).send({ type: 'drain' });
+  await until(() => (daemon.draining ? true : undefined), 'the drain to start');
+  await delay(200);
+  assert.equal(daemon.closed, false, 'the daemon waits for the session to answer the message');
+
+  session.send({ type: 'message-ack', id: 'm1', outcome: 'queued' });
+  await daemon.whenClosed();
+  const answer = await until(() => peer.answers().find((entry) => entry['id'] === 'm1'), 'the answer to the message');
+  assert.equal((JSON.parse(answer['text'] as string) as { delivered: boolean }).delivered, true);
+});
+
 test('a draining daemon finishes a retirement that a forwarded request started and nobody waits for', async (t) => {
   const machine = space(t);
   let release: () => void = () => {};

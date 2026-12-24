@@ -1390,7 +1390,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       await awaitSession(request.childId, waitMs);
       // Only the hand-over counts as an act. No session can connect to a daemon
       // that drains, so a drain that sat through the waits above would run out
-      // its grace for nothing, and what they leave is on the relay record.
+      // its grace for nothing. A drain in the first wait leaves nothing here,
+      // and one in the second leaves the message on the relay record.
       return acts.acting(() => handOver(waitMs));
     })();
     relayMessagesInFlight.set(id, answering);

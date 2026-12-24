@@ -32,6 +32,10 @@ interface Room {
   /** The arguments of each harness start, and the child's record as it stood then. */
   starts: { args: string[]; record: ChildRecord | undefined; exit: number | null }[];
   child(): ChildRecord;
+  /** The events the parent's watcher handed over. */
+  heard: string[];
+  /** The workspaces herdr was asked to close. */
+  closedWorkspaces: string[];
   /** herdr refuses the next start, after the line was typed. */
   refuseNext: boolean;
   /** The claude the tab's shell runs, when it is not the one the daemon finds. */
@@ -40,7 +44,7 @@ interface Room {
   dies?: string;
   /** How long a harness that dies holds the pane first. */
   diesAfterMs?: number;
-  /** herdr detects the harness before it exits. */
+  /** herdr detects the harness before it exits, then releases it and calls the pane idle, as 0.9.5 does. */
   seenFirst?: boolean;
 }
 
@@ -56,9 +60,12 @@ async function room(t: test.TestContext, kind: FakeClaudeKind, options: FakeWorl
   const parentId = saveParent(emptyParent('claude-code', path.basename(root), root, { workspaceId: 'w1' })).id;
   const world = fakeWorld('w1', options);
   const starts: Room['starts'] = [];
+  const heard: string[] = [];
+  const closedWorkspaces: string[] = [];
   const space: Pick<Room, 'refuseNext' | 'inShell' | 'dies' | 'diesAfterMs' | 'seenFirst'> = { refuseNext: false };
   const fake = await startFakeHerdr({
     respond: (request) => {
+      if (request.method === 'workspace.close') closedWorkspaces.push(String(request.params['workspace_id']));
       const start = harnessStart(request);
       if (start !== undefined) {
         const args = start.args as string[];
@@ -72,7 +79,14 @@ async function room(t: test.TestContext, kind: FakeClaudeKind, options: FakeWorl
           pane.foreground = space.diesAfterMs ? 'program' : 'shell';
           if (space.diesAfterMs) setTimeout(() => (pane.foreground = 'shell'), space.diesAfterMs);
           pane.screen = `$ command claude ${args.join(' ')}\n${printed.trim()}\n$ `;
-          if (space.seenFirst) setTimeout(() => world.emit({ event: 'pane_agent_detected', data: { pane_id: pane.pane_id, agent: 'claude' } }), 20);
+          if (space.seenFirst) {
+            const data = { pane_id: pane.pane_id, workspace_id: 'w1', agent: 'claude' };
+            setTimeout(() => world.emit({ event: 'pane_agent_detected', data }), 20);
+            setTimeout(() => {
+              world.emit({ event: 'pane_agent_detected', data: { ...data, released: true, final_status: 'idle' } });
+              world.emit({ event: 'pane.agent_status_changed', data: { ...data, agent_status: 'idle' } });
+            }, 60);
+          }
           return { result: { type: 'ok' } };
         }
         if (space.refuseNext) {
@@ -93,9 +107,9 @@ async function room(t: test.TestContext, kind: FakeClaudeKind, options: FakeWorl
       throw new Error(`herdr has no saved machine ${host}`);
     },
     parentId,
-    watcher: new Watcher({ client, parentId, onEntries: () => {} }),
+    watcher: new Watcher({ client, parentId, onEntries: (entries) => heard.push(...entries.map((entry) => `${entry.name} ${entry.event}`)), tickMs: 60_000, screenPollMs: 0 }),
   };
-  return Object.assign(space, { world, parentId, ctx, starts, child: () => readParent(parentId)?.children[0] as ChildRecord });
+  return Object.assign(space, { world, parentId, ctx, starts, heard, closedWorkspaces, child: () => readParent(parentId)?.children[0] as ChildRecord });
 }
 
 const session = (start: Room['starts'][number] | undefined): string | undefined => (start?.args.includes('--session-id') ? start.args[start.args.indexOf('--session-id') + 1] : undefined);
@@ -157,7 +171,9 @@ for (const seenFirst of [false, true]) {
     const space = await room(t, 'takes');
     space.inShell = fakeClaude(path.join(process.env['BELLWETHER_HOME'] as string, 'shell-bin', 'claude'), 'lacks').file;
     space.seenFirst = seenFirst;
-    const { sessionNote } = await spawnChild(space.ctx.client, readParent(space.parentId) as ParentRecord, { kind: 'claude', name: 'builder', startupTimeoutMs: 2_000, redrawMs: 20 });
+    space.ctx.watcher.start();
+    t.after(() => space.ctx.watcher.stop());
+    const { sessionNote } = await spawnChild(space.ctx.client, readParent(space.parentId) as ParentRecord, { kind: 'claude', name: 'builder', startupTimeoutMs: 2_000, redrawMs: 20 }, undefined, { forget: (id) => space.ctx.watcher.forget(id) });
     assert.equal(space.starts.length, 2);
     const [first, second] = space.starts;
     assert.match(session(first) ?? '', UUID);
@@ -165,31 +181,56 @@ for (const seenFirst of [false, true]) {
     assert.equal(session(second), undefined);
     assert.equal(second?.exit, 0);
     assert.equal(second?.record?.session, undefined, 'the chosen id left the record before the second start');
-    const seen = space.child().session?.value;
+    const child = space.child();
+    assert.equal(readParent(space.parentId)?.children.length, 1, 'nothing is left of the first start');
+    assert.notEqual(second?.record?.id, first?.record?.id);
+    assert.ok(!space.world.panes.has(first?.record?.paneId ?? ''), 'its tab is closed');
+    assert.equal(child.exitedAt, undefined, 'the running child is not recorded as exited');
+    assert.deepEqual(space.heard.filter((entry) => entry.endsWith('exited')), [], 'the parent hears of no exit');
+    const seen = child.session?.value;
     assert.ok(seen?.startsWith('fresh-'), 'the record has the session herdr named');
-    assert.match(sessionNote ?? '', /was observed after the launch, .*: the claude in its tab exited on the flag as an unknown option, so Bellwether started it once more without it\./);
+    assert.match(sessionNote ?? '', /was observed after the launch, .*: the claude in its tab exited on the flag as an unknown option, so Bellwether started the child once more without it\./);
   });
 }
 
-for (const [name, printed] of [
-  ['an unrelated error', 'Error: the example settings file is broken'],
-  ['another unknown option', "error: unknown option '--example'"],
+for (const [name, printed, seenFirst] of [
+  ['an unrelated error', 'Error: the example settings file is broken', false],
+  ['an unrelated error after herdr detected it', 'Error: the example settings file is broken', true],
+  ['another unknown option', "error: unknown option '--example'", false],
 ] as const) {
   test(`an exit on ${name} is not tried again`, async (t) => {
     const space = await room(t, 'takes');
     space.dies = printed;
-    space.seenFirst = true;
-    await assert.rejects(spawnChild(space.ctx.client, readParent(space.parentId) as ParentRecord, { kind: 'claude', name: 'builder', startupTimeoutMs: 300 }), new RegExp(printed.replaceAll(/[.*]/g, '\\$&')));
+    space.seenFirst = seenFirst;
+    space.diesAfterMs = 700;
+    const spawned = spawnChild(space.ctx.client, readParent(space.parentId) as ParentRecord, { kind: 'claude', name: 'builder', startupTimeoutMs: 3_000 });
+    // Once herdr detected it, the release ends the dialog wait, as it did before the flag.
+    if (seenFirst) await spawned;
+    else await assert.rejects(spawned, new RegExp(printed.replaceAll(/[.*]/g, '\\$&')));
     assert.equal(space.starts.length, 1);
-    assert.equal(readParent(space.parentId)?.children.length, 0);
   });
 }
+
+test('the reply names the second start, and a workspace made for the child is made again', async (t) => {
+  const space = await room(t, 'takes');
+  space.inShell = fakeClaude(path.join(process.env['BELLWETHER_HOME'] as string, 'shell-bin', 'claude'), 'lacks').file;
+  const reply = await runBellwetherTool(space.ctx, 'agent_spawn', { kind: 'claude', name: 'builder', workspace: 'new' });
+  const [first, second] = space.starts.map(({ record }) => record);
+  const child = space.child();
+  assert.equal(space.starts.length, 2);
+  assert.equal(child.id, second?.id);
+  assert.ok(reply.includes(`builder started as a claude agent in pane ${child.paneId}, tab ${child.tabId}`), reply);
+  assert.ok(first && !reply.includes(first.paneId) && !reply.includes(first.id), reply);
+  assert.equal(child.ownsWorkspace, true);
+  assert.notEqual(child.workspaceId, first?.workspaceId);
+  assert.deepEqual(space.closedWorkspaces, [first?.workspaceId], "the first start's workspace closed, and the child's own did not");
+});
 
 test('an older claude that exits the same way twice fails, and is not tried a third time', async (t) => {
   const space = await room(t, 'takes');
   space.dies = "error: unknown option '--session-id'";
-  space.seenFirst = true;
-  await assert.rejects(spawnChild(space.ctx.client, readParent(space.parentId) as ParentRecord, { kind: 'claude', name: 'builder', startupTimeoutMs: 300 }));
+  space.diesAfterMs = 700;
+  await assert.rejects(spawnChild(space.ctx.client, readParent(space.parentId) as ParentRecord, { kind: 'claude', name: 'builder', startupTimeoutMs: 3_000 }), /exited at startup/);
   assert.equal(space.starts.length, 2);
   assert.equal(readParent(space.parentId)?.children.length, 0);
 });

@@ -297,7 +297,7 @@ export const claude: HarnessEntry = {
     integration: 'claude',
     launchId: {
       flag: CLAUDE_SESSION_FLAG,
-      rivals: ['--resume', '-r', '--continue', '-c', '--fork-session', '--from-pr', '--teleport'],
+      rivals: ['--resume', '-r', '--continue', '-c', '--fork-session', '--from-pr', '--teleport', '--cloud', '--environment'],
       mint: () => randomUUID(),
       unknown: /^error: unknown option '--session-id'/m,
     },

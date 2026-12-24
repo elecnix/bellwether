@@ -50,6 +50,8 @@ export interface ScheduleActOptions {
   archived?: (owner: string, childId: string) => ChildRecord | undefined;
   /** Tell the owner's service that a child arrived in its registry, so its watcher follows the pane now. */
   adopted?: (owner: string, childId: string) => void;
+  /** Drop what an owner's watcher holds for a child whose start was undone. */
+  forget?: (owner: string, childId: string) => void;
   /** Watch the panes of a record a job holds, which no session's hello would start (issue #809). */
   holding?: (record: ParentRecord) => void;
   /**
@@ -157,6 +159,7 @@ async function startScheduled(options: ScheduleActOptions, request: SpawnRequest
       : {}),
     ...(options.inbox ? { inbox: options.inbox } : {}),
     from: `Bellwether, at the scheduled job ${job.name}`,
+    forget: (childId) => options.forget?.(record.id, childId),
     localWorkspaces: async () => parseWorkspaces(await ownerClient(options, LOCAL_HOST, record).then((local) => local.workspaceList())),
   });
   options.adopted?.(record.id, child.id);

@@ -9,8 +9,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { requireHarness, type HarnessEntry } from '../../src/core/harnesses/index.ts';
 import type { LaunchId } from '../../src/core/harnesses/types.ts';
-import { flagGap, LAUNCH_ID_BINARY_ENV, sessionFlagIn } from '../../src/core/launch-session.ts';
+import { LOCAL_HOST } from '../../src/core/machine.ts';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { chooseLaunchSession, exitedOnFlag, flagGap, LAUNCH_ID_BINARY_ENV, sessionFlagIn } from '../../src/core/launch-session.ts';
 import { fakeClaude } from '../fixtures/fake-claude.ts';
+import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
 const entry: HarnessEntry = requireHarness('claude');
 const spec = (entry.session as { launchId: LaunchId }).launchId;
@@ -61,4 +65,49 @@ test("the caller's own session flags are found in every form, and a prompt's wor
     assert.ok(sessionFlagIn(spec, args), args.join(' '));
   }
   for (const args of [undefined, [], ['--permission-mode', 'auto'], ['--', '--resume'], ['-p'], ['continue']]) assert.equal(sessionFlagIn(spec, args), undefined, String(args));
+});
+
+test('a file that cannot be run, or that is gone, counts as no answer and throws nothing', async (t) => {
+  const file = path.join(room(t), 'claude');
+  // Held open for writing, as an update holds it: the kernel refuses to run it.
+  fs.writeFileSync(file, '#!/bin/sh\n', { mode: 0o755 });
+  const writer = fs.openSync(file, 'r+');
+  t.after(() => fs.closeSync(writer));
+  assert.equal(await flagGap(entry, spec, only(file)), `${file} did not list --session-id in its help`);
+});
+
+test('a route, another machine and a session flag choose no id, and a plain start does', async (t) => {
+  const { file } = fakeClaude(path.join(room(t), 'claude'), 'takes');
+  const saved = process.env[LAUNCH_ID_BINARY_ENV];
+  process.env[LAUNCH_ID_BINARY_ENV] = file;
+  t.after(() => {
+    if (saved === undefined) delete process.env[LAUNCH_ID_BINARY_ENV];
+    else process.env[LAUNCH_ID_BINARY_ENV] = saved;
+  });
+  const choose = async (start: { host?: string; routed?: boolean; args?: string[] }): Promise<string> => {
+    const chosen = await chooseLaunchSession(entry, { host: LOCAL_HOST, routed: false, ...start });
+    assert.ok(chosen);
+    return 'id' in chosen ? 'id' : chosen.observed;
+  };
+  assert.equal(await choose({}), 'id');
+  assert.match(await choose({ routed: true }), /^its route's launcher picks/);
+  assert.match(await choose({ host: 'example-host' }), /on machine example-host/);
+  assert.match(await choose({ args: ['--cloud', 'example'] }), /^its args carry --cloud/);
+});
+
+test('a harness that printed the line and still holds the pane has not exited', async (t) => {
+  const shows = "$ claude --session-id x\nerror: unknown option '--session-id'\n";
+  let foreground = 200;
+  const herdr = await startFakeHerdr({
+    respond: (request) => {
+      if (request.method === 'pane.process_info') return { result: { type: 'pane_process_info', process_info: { pane_id: 'w1:p1', shell_pid: 100, foreground_process_group_id: foreground, foreground_processes: [] } } };
+      if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, shows) };
+      return undefined;
+    },
+  });
+  t.after(() => herdr.stop());
+  const client = new HerdrClient({ socketPath: herdr.socketPath });
+  assert.equal(await exitedOnFlag(client, 'w1:p1', spec.unknown), false);
+  setTimeout(() => (foreground = 100), 150);
+  assert.equal(await exitedOnFlag(client, 'w1:p1', spec.unknown, { settleMs: 5_000 }), true, 'it waits for the harness to leave');
 });

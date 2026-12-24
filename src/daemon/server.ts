@@ -1106,6 +1106,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }),
       archived: (owner, childId) => archivedRecord(owner, childId),
       adopted: (owner, childId) => services.get(owner)?.adopted?.(childId),
+      forget: (owner, childId) => services.get(owner)?.forget?.(childId),
       // Only a job's own record needs a service started here; a session's own service starts at its hello or with the spawn.
       holding: (record) => {
         if (record.holder === 'schedule') watchScheduleHolder(record);

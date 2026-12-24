@@ -14,8 +14,8 @@
 //   - the child runs on another machine, whose harness this one cannot ask.
 //
 // The tab's shell can still run another copy than the one that answered. That
-// copy exits on the unknown option, and the spawn starts it once more without
-// the flag (`exitedOnFlag`). So the check needs to be right most of the time,
+// copy exits on the unknown option (`exitedOnFlag`), and `spawnChild` undoes
+// that start and makes one more without the flag. So the check needs to be right most of the time,
 // not every time, and only a yes is kept, under the file's identity on disk.
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -74,14 +74,20 @@ export async function flagGap(entry: Pick<HarnessEntry, 'kind' | 'label'>, spec:
   const named = env[LAUNCH_ID_BINARY_ENV];
   const file = executables(named === undefined ? [...pathCandidates(entry.kind, env['PATH']), ...installCandidates(entry.kind, env)] : [named])[0];
   if (!file) return `Bellwether found no ${entry.kind} to ask whether it takes ${spec.flag}`;
-  const real = fs.realpathSync(file);
-  const { dev, ino, size, mtimeMs, ctimeMs } = fs.statSync(real);
-  const key = [real, dev, ino, size, mtimeMs, ctimeMs].join('\n');
-  if (yes.has(key)) return undefined;
-  const help = await helpOf(file, timeoutMs);
-  if (help === undefined || !new RegExp(`^\\s+${spec.flag} `, 'm').test(help)) return `${file} did not list ${spec.flag} in its help`;
-  yes.add(key);
-  return undefined;
+  const silent = `${file} did not list ${spec.flag} in its help`;
+  try {
+    const real = fs.realpathSync(file);
+    const { dev, ino, size, mtimeMs, ctimeMs } = fs.statSync(real);
+    const key = [real, dev, ino, size, mtimeMs, ctimeMs].join('\n');
+    if (yes.has(key)) return undefined;
+    const help = await helpOf(file, timeoutMs);
+    if (help === undefined || !new RegExp(`^\\s+${spec.flag} `, 'm').test(help)) return silent;
+    yes.add(key);
+    return undefined;
+  } catch {
+    // An update in progress can take the file away, or keep it from running.
+    return silent;
+  }
 }
 
 /** Choose the session id of a new child, or say why the spawn observes it. Undefined for a harness whose entry takes no id this way. */
@@ -100,20 +106,40 @@ export function launchIdOf(entry: Pick<HarnessEntry, 'session'>): LaunchId | und
   return entry.session.from === 'herdr' ? entry.session.launchId : undefined;
 }
 
+/** The harness in the tab exited on the flag. The message is the reason the next start observes its session. */
+export class FlagRefused extends Error {
+  constructor(kind: string) {
+    super(`the ${kind} in its tab exited on the flag as an unknown option, so Bellwether started the child once more without it`);
+    this.name = 'FlagRefused';
+  }
+}
+
+/** How often a pane is read again while the harness that printed the line still holds it. */
+const EXIT_LOOK_MS = 100;
+
 /**
  * Whether the harness in a pane exited because it does not know the flag: the
  * shell has the foreground back, so nothing runs there, and the screen shows
- * the harness's own line about that option. Any other exit, and any answer
- * herdr does not give, is a no.
+ * the harness's own line about that option. A harness that printed the line
+ * and still holds the pane gets `settleMs` to leave it. Any other exit, and
+ * any answer herdr does not give, is a no.
  */
-export async function exitedOnFlag(client: HerdrClient, paneId: string, unknown: RegExp, signal?: AbortSignal): Promise<boolean> {
-  const info = processInfoOf(await client.request('pane.process_info', { pane_id: paneId }, { signal }).catch(() => undefined));
-  if (!info || info.foregroundGroup !== info.shellPid) return false;
-  // TODO(api): herdr reports no exit status or output for a program that ends
-  // in a pane whose shell stays, so the line comes off the screen. An exit
-  // event with the program's last output would retire this read.
-  const screen = await client.paneRead({ paneId, source: 'visible', lines: 40 }, signal).catch(() => undefined);
-  return screen !== undefined && unknown.test(screen.plain);
+export async function exitedOnFlag(client: HerdrClient, paneId: string, unknown: RegExp, options: { signal?: AbortSignal; settleMs?: number } = {}): Promise<boolean> {
+  const { signal, settleMs = 0 } = options;
+  const deadline = Date.now() + settleMs;
+  for (;;) {
+    const info = processInfoOf(await client.request('pane.process_info', { pane_id: paneId }, { signal }).catch(() => undefined));
+    if (!info) return false;
+    const atShell = info.foregroundGroup === info.shellPid;
+    if (!atShell && Date.now() >= deadline) return false;
+    // TODO(api): herdr reports no exit status or output for a program that ends
+    // in a pane whose shell stays, so the line comes off the screen. An exit
+    // event with the program's last output would retire this read.
+    const screen = await client.paneRead({ paneId, source: 'visible', lines: 40 }, signal).catch(() => undefined);
+    if (!screen || !unknown.test(screen.plain)) return false;
+    if (atShell) return true;
+    await new Promise((resolve) => setTimeout(resolve, EXIT_LOOK_MS));
+  }
 }
 
 /** What the spawn's reply says of a session the spawn did not choose. */

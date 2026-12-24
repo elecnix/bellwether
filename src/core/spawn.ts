@@ -37,11 +37,11 @@ import type { RemoteRegistration } from './remote.ts';
 import { FarChannelRefused, undecidedFlagsNote, type FarChannelAsk } from './far-channels.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routedArgsRefusal, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
-import { chooseLaunchSession, exitedOnFlag, launchIdOf, observedNote } from './launch-session.ts';
+import { chooseLaunchSession, exitedOnFlag, FlagRefused, launchIdOf, observedNote } from './launch-session.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree, refuseMainClaim, type FarMainWorktree } from './retire.ts';
 import type { ChannelChange, ChannelPlan, ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
-import { firstRun, harnessSeen, holdEvents, paneOpened, releaseEvents, sessionDropped, sessionSeen, statusSeen } from './incarnation.ts';
+import { firstRun, harnessSeen, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
 import { agentNamed, firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 
@@ -530,7 +530,24 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
 /** What `spawnPreflight` decided, which the spawn then acts on. */
 export type SpawnPlan = Awaited<ReturnType<typeof spawnPreflight>>;
 
+/**
+ * Start a child. A harness in the tab that is older than the one the daemon
+ * asked exits on the flag that names its session, and that spawn is undone
+ * whole, its record, its tab and any event about it. The child is then started
+ * once more without the flag, as a new record, so nothing of the first start
+ * can speak for the second.
+ */
 export async function spawnChild(client: HerdrClient, parent: ParentRecord, given: SpawnOptions, signal?: AbortSignal, hooks: SpawnHooks = {}): Promise<SpawnResult> {
+  try {
+    return await spawnOnce(client, parent, given, signal, hooks);
+  } catch (error) {
+    if (!(error instanceof FlagRefused) || signal?.aborted) throw error;
+    return spawnOnce(client, parent, given, signal, hooks, error.message);
+  }
+}
+
+/** One start of a child. With `observed`, the reason its session id is not chosen before the launch. */
+async function spawnOnce(client: HerdrClient, parent: ParentRecord, given: SpawnOptions, signal: AbortSignal | undefined, hooks: SpawnHooks, observed?: string): Promise<SpawnResult> {
   // A --settings in the caller's args merges into the child's own settings
   // file rather than replacing it on the line (issue #837).
   const lifted = callerSettings(given.kind, given.args, `${given.name} was not started:`);
@@ -542,7 +559,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   const store = entry.session.from === 'store' ? entry.session : undefined;
   // The session id is chosen before the record when the harness that will run
   // takes one, so the record names the session however early herdr is asked.
-  let launchSession = await chooseLaunchSession(entry, { host, routed: launchVia !== undefined, args: options.args });
+  const launchSession = observed === undefined ? await chooseLaunchSession(entry, { host, routed: launchVia !== undefined, args: options.args }) : { observed };
+  const refuses = launchSession && 'id' in launchSession ? launchIdOf(entry)?.unknown : undefined;
   const now = new Date().toISOString();
   const id = newChildId();
   const chosenSession = store?.mint?.({ id }) ?? (launchSession && 'id' in launchSession ? launchSession.id : undefined);
@@ -600,27 +618,6 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   let started: StartOutcome = { confirmed: true };
   let briefNote: string | undefined;
   let farChannelNote: string | undefined;
-  let start: (() => Promise<StartOutcome>) | undefined;
-  /**
-   * Start the child again without the session flag, once, when the harness in
-   * its tab exited on it. The chosen id leaves the record before the second
-   * start, so a daemon that stops in between leaves no session that never
-   * began. False when that is not what happened.
-   */
-  const startedObserved = async (): Promise<boolean> => {
-    const unknown = launchIdOf(entry)?.unknown;
-    if (!start || !unknown || !launchSession || !('id' in launchSession) || !(await exitedOnFlag(client, child.paneId, unknown, signal))) return false;
-    launchSession = { observed: `the ${options.kind} in its tab exited on the flag as an unknown option, so Bellwether started it once more without it` };
-    const held = new Date(Date.now() + ROUTED_START_MS + STARTUP_HOLD_MS).toISOString();
-    const drop = (record: ChildRecord): void => {
-      sessionDropped(record);
-      holdEvents(record, held);
-    };
-    drop(child);
-    updateChild(parent.id, child.id, drop);
-    started = await start();
-    return true;
-  };
   // The entries a far child's machine loads without a dialog, as that machine decided (issue #714).
   let admitted: string[] | undefined;
   try {
@@ -681,16 +678,8 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     // 3. Start the harness in the tab's root pane. A tab answers tab.create
     // before its shell is at a prompt, so herdr refuses the start with
     // agent_pane_busy until the shell is ready.
-    start = () => {
-      const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session, ...(channels.length ? { channels } : {}), ...(admitted ? { admitted } : {}) });
-      const refuses = launchSession && 'id' in launchSession ? launchIdOf(entry)?.unknown : undefined;
-      return startHarness(client, { name: child.name, kind: options.kind, paneId: child.paneId, args, ...(refuses ? { refuses } : {}), ...(entry.startupFatal ? { fatal: entry.startupFatal, confirmMs: options.confirmMs } : {}), ...(launchVia ? { launch: routeLaunch(launchVia.config, launchVia.route, options.kind, args), start: tabStart(child.cwd, env) } : {}) }, signal);
-    };
-    try {
-      started = await start();
-    } catch (error) {
-      if (!(await startedObserved())) throw error;
-    }
+    const args = childArgs(options.kind, { ...harnessOptions, ...(chosen ? { provider: chosen.provider, model: chosen.id } : {}) }, files, { session: child.session, ...(channels.length ? { channels } : {}), ...(admitted ? { admitted } : {}) });
+    started = await startHarness(client, { name: child.name, kind: options.kind, paneId: tab.paneId, args, ...(refuses ? { refuses } : {}), ...(entry.startupFatal ? { fatal: entry.startupFatal, confirmMs: options.confirmMs } : {}), ...(launchVia ? { launch: routeLaunch(launchVia.config, launchVia.route, options.kind, args), start: tabStart(child.cwd, env) } : {}) }, signal);
 
     // The harness's store is the only proof the brief arrived when herdr
     // reports no session for it. A harness that takes a session id was given
@@ -736,11 +725,12 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
   if (startup) {
     try {
       // herdr can detect a harness in the instant before it exits on the
-      // flag, and then the exit shows here rather than at the start.
-      const first = await startup.answer().then((value) => ({ value }), (error: unknown) => ({ error }));
-      if (await startedObserved()) answered = await startup.answer();
-      else if ('error' in first) throw first.error;
-      else answered = first.value;
+      // flag. The dialogs then never come, or the release reads as idle, so
+      // the exit is looked for whether or not the answers ended well.
+      const answers = startup.answer();
+      await answers.catch(() => undefined);
+      if (refuses && (await exitedOnFlag(client, child.paneId, refuses, { signal, settleMs: EXIT_SETTLE_MS }))) throw new FlagRefused(options.kind);
+      answered = await answers;
       recordDecisions(parent.id, child.id, startup.decisions, true);
     } catch (error) {
       startup.close();
@@ -1137,7 +1127,7 @@ export interface HarnessStart {
    * this line. From the harness's entry.
    */
   fatal?: RegExp;
-  /** The line a harness prints as it exits on a flag it does not know. With it, a start that finds this line fails at once. */
+  /** The line a harness prints as it exits on a flag it does not know. With it, a start that finds this line fails with FlagRefused. */
   refuses?: RegExp;
   /** How long to wait for that first status. Tests shorten it. */
   confirmMs?: number;
@@ -1249,9 +1239,9 @@ export async function startHarness(client: HerdrClient, params: HarnessStart, si
       await next(Math.min(PROCESS_CHECK_MS, deadline - Date.now()));
       if (detected) break;
       const info = processInfoOf(await client.request('pane.process_info', { pane_id: params.paneId }, { signal }).catch(() => undefined));
+      // Asked first, because a harness that refuses a flag can be gone before any check sees it run.
+      if (params.refuses && (await exitedOnFlag(client, params.paneId, params.refuses, { signal }))) throw new FlagRefused(params.kind);
       if (foreground.exited(info)) throw await exited(`at startup, before herdr detected it`);
-      // A harness that refuses a flag can be gone before the first check sees it run.
-      if (params.refuses && (await exitedOnFlag(client, params.paneId, params.refuses, signal))) throw await exited('at startup, before herdr detected it');
     }
     if (controller.signal.aborted) throw new Error(`the spawn was cancelled while ${params.kind} in pane ${params.paneId} was starting`);
 
@@ -1304,6 +1294,8 @@ export async function startHarness(client: HerdrClient, params: HarnessStart, si
 
 /** How often a start checks the pane's foreground until herdr detects the harness. */
 const PROCESS_CHECK_MS = 500;
+/** How long a harness that printed its last line may still hold the pane before the spawn reads it as running. */
+const EXIT_SETTLE_MS = 2_000;
 
 /** How long a start waits for the first status of a harness that can stop on a fatal error. */
 export const START_CONFIRM_MS = 20_000;

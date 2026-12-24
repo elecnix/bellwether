@@ -152,7 +152,7 @@ In every other case, the child starts without the flag. Bellwether observes the 
 - The child starts through a [route](routes.md), whose launcher may run another `claude`.
 - The child runs on another machine ([#963](https://github.com/elecnix/bellwether/issues/963)).
 
-The shell in the child's tab can still run an older `claude` than the one Bellwether asked. When that copy exits with `unknown option '--session-id'`, the spawn starts it once more without the flag and observes the id.
+The shell in the child's tab can still run an older `claude` than the one Bellwether asked. When that copy exits with `unknown option '--session-id'`, the spawn closes that tab and starts the child once more in a new one, without the flag.
 
 Any other exit fails the spawn.
 

@@ -19,6 +19,12 @@
 //          --file-timeout=900000 --import ./test/fixtures/isolation.ts
 //          "test/integration/**/*.test.ts"
 // Every other flag that starts with --test goes to each file as it is.
+//
+// Four files at once is the default, because each integration file starts its
+// own daemons, fake machines, ssh stand-ins and git, and a machine that also
+// runs agents needs its cores. Measured on a 16-core machine: four files take
+// 37 s at a 532 MiB peak, fifteen take 22 s at 1 GiB, and two take 67 s at
+// 347 MiB.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';

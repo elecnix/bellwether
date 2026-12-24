@@ -129,6 +129,7 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
       const client = host === LOCAL_HOST ? stepHerdr(holder) : await (far as NonNullable<typeof far>).clientFor(host, farChildrenSession(holder, host));
       const { child } = await spawnChild(client, holder, spawnOptions, undefined, {
         beforeRecord,
+        forget: (childId) => options.holderService(holder).forget?.(childId),
         ...(options.inbox ? { inbox: options.inbox } : {}),
         from: `Bellwether, for the workflow ${holder.workflowId ?? holder.id}`,
         ...(host === LOCAL_HOST

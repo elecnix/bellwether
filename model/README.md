@@ -500,6 +500,8 @@ The spec has one child and four directories: the one it starts in, the one a mov
 
 A crossing takes two steps, because the child can run at the destination and ask to be retired before the move commits. `Cross` names the destination and writes whether the record claims it, `Commit` writes the departure from the crossing's mark, and `Undo` puts back the claim the mark kept. A daemon that recovers a crossing takes the same `Commit` or `Undo`. `answers` is whether the destination's machine can judge the directory. `Reopen` is a person who runs the exited session in the other directory. `MoveKeepsClaim`, `ReopenKeepsClaim`, `StopJudgesCwdOnly` and `FarNamesCwd` each restore one part of the code before #939.
 
+A place in the spec is a worktree, and the code names it by a path. Resolving a subfolder or a missing directory to its worktree adds no step, because the code does it inside one that is already there: before the one write of `Cross` or `Stop`, or under the child's lock in `Reap`. It only decides which place a path stands for, and a place that is gone leaves `Reap` nothing to remove.
+
 | Invariant | Verdict at 6873c8e4, with the change of #939 applied |
 | --- | --- |
 | `ForeignWorktreeKept` | **Holds**, 10,796 states. Under `InferFromCwd` it breaks in 175 states on `Stop, Reap`: the daemon removed the directory the parent was working in (#341). |

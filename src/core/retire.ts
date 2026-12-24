@@ -191,6 +191,8 @@ export function declaredWorktree(owns: boolean): Pick<ChildRecord, 'ownsWorktree
 export interface MainWorktree {
   worktree: string;
   why: string;
+  /** Set when the record says so and git may not: the child left this worktree as not its own. */
+  left?: true;
 }
 
 /**
@@ -209,8 +211,8 @@ export type FarMainWorktree = (host: string, dir: string, shared?: readonly stri
  * counts as main too (issue #939).
  */
 export async function mainWorktreeAt(dir: string, shared: readonly string[] = []): Promise<MainWorktree | undefined> {
-  const left = shared.find((entry) => sameWorktree(entry, dir));
-  if (left) return { worktree: worktreeRootOf(dir) ?? dir, why: 'the child left it before as a directory that was not its own' };
+  // A folder the child left may be missing on the branch checked out now, so the nearest one above it stands for it.
+  if (shared.some((entry) => sameWorktree(nearestExisting(entry), dir))) return { worktree: worktreeRootOf(dir) ?? dir, why: 'the child left it before as a directory that was not its own', left: true };
   const facts = await realRetireOps().inspect(dir);
   if (!('error' in facts)) return facts.main ? { worktree: facts.worktree, why: facts.main } : undefined;
   if (facts.noWorktree) return undefined;
@@ -259,7 +261,7 @@ export async function crossingClaim(child: Pick<ChildRecord, 'ownsWorktree' | 'd
   const left = ownsWorktree(child);
   const { host, dir } = to;
   const there = departuresOf(child).filter((entry) => machineNames.same(entry.host, host) && entry.cwd !== undefined);
-  if (!dir || (!left && !there.some((entry) => entry.owned === true && path.resolve(entry.cwd as string) === path.resolve(dir)))) return { left, kept: false };
+  if (!dir || (!left && !there.some((entry) => entry.owned === true && (path.resolve(entry.cwd as string) === path.resolve(dir) || (host === LOCAL_HOST && sameWorktree(entry.cwd as string, dir)))))) return { left, kept: false };
   const shared = there.filter((entry) => entry.owned !== true).map((entry) => entry.cwd as string);
   const on = host === LOCAL_HOST ? '' : ` on machine ${host}`;
   let main: MainWorktree | undefined;
@@ -271,6 +273,7 @@ export async function crossingClaim(child: Pick<ChildRecord, 'ownsWorktree' | 'd
     return { left, kept: false, dropped: `Bellwether could not check that ${dir}${on} is not a repository's main worktree: ${(error as Error).message.replace(/[.\s]*$/, '')}` };
   }
   if (!main) return { left, kept: true };
+  if (main.left) return { left, kept: false, dropped: `${dir} is in worktree ${main.worktree}${on}, and ${main.why}` };
   return { left, kept: false, dropped: `${dir} is in the repository's main worktree ${main.worktree}${on}, which other sessions share (${main.why})` };
 }
 
@@ -304,6 +307,13 @@ function worktreeRootOf(dir: string): string | undefined {
     if (fs.existsSync(path.join(at, '.git'))) return at;
     if (at === path.dirname(at)) return undefined;
   }
+}
+
+/** The directory itself, or the nearest one above it that exists. */
+function nearestExisting(dir: string): string {
+  let at = path.resolve(dir);
+  while (!fs.existsSync(at) && at !== path.dirname(at)) at = path.dirname(at);
+  return at;
 }
 
 /** Whether two directories on this machine are one, or sit in one worktree. A linked worktree nested in another is a worktree of its own. */
@@ -806,9 +816,9 @@ export function clearRetirement(record: ChildRecord): void {
   delete child.retireHead;
 }
 
-/** Whether retirement removed the worktree the intent names, whatever else stayed in place. */
+/** Whether retirement removed the worktree the child ran in, whatever else stayed in place. A request that kept that directory removed only the ones the child left. */
 export function retiredItsWorktree(child: ChildRecord): boolean {
-  return child.retireOutcome === 'removed' || child.retireOutcome === 'partial';
+  return !child.retireIntent?.kept && (child.retireOutcome === 'removed' || child.retireOutcome === 'partial');
 }
 
 /**
@@ -860,28 +870,30 @@ export function retireLine(child: ChildRecord): string | undefined {
           ? ` ${item.worktree} on ${item.host} no longer existed, so nothing was left to retire there.`
           : ` Retirement of ${item.worktree} on ${item.host} waits for the answer of the daemon there.`,
   );
+  // Each worktree the child left here by an earlier move has its own outcome (issue #241).
+  const earlier = left.map((item) =>
+    item.outcome === 'removed' ? ` Also removed worktree ${item.worktree} and branch ${item.branch}, which it left on this machine by an earlier move.` : item.outcome === 'refused' ? ` Left worktree ${item.worktree}, which it left on this machine by an earlier move, in place, because ${plain(item.refusal ?? '')}` : '',
+  );
+  const leftPending = `Bellwether removes the worktree${left.length === 1 ? '' : 's'} it left on this machine by an earlier move, ${left.map((item) => item.worktree).join(', ')}, once herdr no longer lists the pane, if it can still prove the work merged.`;
+  const branch = intent.branch ? ` and branch ${intent.branch}` : '';
   if (!intent.worktree) {
     if (!child.retireOutcome && !child.retireRequestedAt) return undefined;
     if (!child.retireOutcome && far.every((item) => !item.outcome && !item.requestId)) {
-      if (intent.kept) return `${intent.kept} Nothing more is removed once herdr no longer lists the pane.`;
+      if (intent.kept) return `${intent.kept} ${left.length ? leftPending : 'Nothing more is removed once herdr no longer lists the pane.'}${far.length ? ` It then asks ${farAsk(far)}, after the same checks.` : ''}`;
       return `Retirement pending: once herdr no longer lists the pane, Bellwether asks ${farAsk(far)}, if it can prove the work merged. agent_list and retire.log show the outcome.`;
     }
-    return `${intent.kept ? `${plain(intent.kept)} ` : ''}${child.retireOutcome === 'removed' ? 'Retired:' : child.retireOutcome === 'partial' ? 'Retired in part:' : 'Retirement left each worktree in place:'}${farDone.join('')}`;
+    return `${intent.kept ? `${plain(intent.kept)} ` : ''}${child.retireOutcome === 'removed' ? 'Retired:' : child.retireOutcome === 'partial' ? 'Retired in part:' : 'Retirement left each worktree in place:'}${earlier.join('')}${farDone.join('')}`;
   }
   if (child.retireOutcome) {
-    // Each worktree the child left here by an earlier move has its own outcome (issue #241).
-    const earlier = left.map((item) =>
-      item.outcome === 'removed' ? ` Also removed worktree ${item.worktree} and branch ${item.branch}, which it left on this machine by an earlier move.` : item.outcome === 'refused' ? ` Left worktree ${item.worktree}, which it left on this machine by an earlier move, in place, because ${plain(item.refusal ?? '')}` : '',
-    );
     const removed = `removed worktree ${intent.worktree} and branch ${intent.branch}${child.retireProof ? `, because ${child.retireProof}` : ''}.${earlier.join('')}${farDone.join('')}`;
     if (child.retireOutcome === 'removed') return `Retired: ${removed}`;
     if (child.retireOutcome === 'partial') return `Retired in part: ${removed}`;
     const unproved = child.retireReason?.startsWith('condition 3');
-    return `Retirement left worktree ${intent.worktree} and branch ${intent.branch} in place, because ${unproved ? 'Bellwether could not prove the work merged: ' : ''}${plain(child.retireReason ?? '')}${earlier.join('')}${farDone.join('')}`;
+    return `Retirement left worktree ${intent.worktree}${branch} in place, because ${unproved ? 'Bellwether could not prove the work merged: ' : ''}${plain(child.retireReason ?? '')}${earlier.join('')}${farDone.join('')}`;
   }
   const also = left.length ? `, and the worktree${left.length === 1 ? '' : 's'} it left on this machine by an earlier move, ${left.map((item) => item.worktree).join(', ')},` : '';
   const there = far.length ? ` It then asks ${farAsk(far)}, after the same checks.` : '';
-  if (child.retireRequestedAt && intent.kept) return `Retirement pending: ${intent.kept} ${left.length ? `Bellwether removes the worktree${left.length === 1 ? '' : 's'} it left on this machine by an earlier move, ${left.map((item) => item.worktree).join(', ')}, once herdr no longer lists the pane, if it can still prove the work merged.` : 'Nothing is removed here once herdr no longer lists the pane.'}${there} agent_list and retire.log show the outcome.`;
+  if (child.retireRequestedAt && intent.kept) return `Retirement pending: ${intent.kept} ${left.length ? leftPending : 'Nothing is removed here once herdr no longer lists the pane.'}${there} agent_list and retire.log show the outcome.`;
   if (child.retireRequestedAt) return `Retirement pending: Bellwether removes worktree ${intent.worktree} and branch ${intent.branch}${also} once herdr no longer lists the pane, if it can still prove the work merged.${there} agent_list and retire.log show the outcome.`;
   return undefined;
 }
@@ -919,15 +931,11 @@ export async function retireOnStop(parentId: string, child: ChildRecord, ops: Re
   const stay = async (line: string, kept?: { why: string; facts: WorktreeFacts }): Promise<string | undefined> => {
     if (!others.length && !far.length) return line;
     const earlier = await leftWorktrees(child, kept?.facts.worktree ?? dir, others, ops);
-    const also = { reason: STOP_REASON, ...movedAway, ...(far.length ? { far } : {}) };
-    if (kept) {
-      const { worktree, repo, branch, head, defaultBranch } = kept.facts;
-      writeIntent(parentId, child.id, { worktree, repo, ...(branch ? { branch } : {}), head, ...(defaultBranch ? { defaultBranch } : {}), kept: kept.why, ...(earlier.left.length ? { left: earlier.left } : {}), ...also }, earlier.gone);
-      return undefined;
-    }
-    const [first, ...rest] = earlier.left;
-    if (first || far.length) writeIntent(parentId, child.id, { ...(first ?? {}), ...(rest.length ? { left: rest } : {}), ...also }, earlier.gone);
-    return line;
+    if (!earlier.left.length && !far.length) return line;
+    // A directory that is gone or is no worktree gives the intent none, so no reader takes a place the child left for the one it ran in.
+    const { worktree, repo, branch, head, defaultBranch } = kept?.facts ?? {};
+    writeIntent(parentId, child.id, { ...(worktree && repo ? { worktree, repo } : {}), ...(branch ? { branch } : {}), ...(head ? { head } : {}), ...(defaultBranch ? { defaultBranch } : {}), reason: STOP_REASON, kept: kept?.why ?? line, ...movedAway, ...(earlier.left.length ? { left: earlier.left } : {}), ...(far.length ? { far } : {}) }, earlier.gone);
+    return undefined;
   };
   if (!ops.dirExists(dir)) return stay(runsHere ? `${child.name}'s working directory ${dir} no longer exists, so retirement had no worktree left to remove.` : `${subject} no longer exists, so retirement had nothing left to remove here.`);
   const facts = await ops.inspect(dir);
@@ -1139,6 +1147,9 @@ async function reapLocked(parentId: string, childId: string, deps: ReapDeps, log
     const local = await reapHere(parentId, child, { ...(intent as Required<Pick<RetireIntent, 'worktree' | 'repo' | 'branch'>> & RetireIntent) }, deps, log);
     if (local.outcome === 'skipped') return { outcome: 'skipped' };
     if (local.outcome === 'removed') proof = local.proof;
+  } else if (!intent.worktree && (await reapLeft(parentId, child, intent.left ?? [], deps, log))) {
+    // The child's own directory is gone or is no worktree, and the ones it left are retired all the same (issue #939).
+    return { outcome: 'skipped' };
   }
 
   // Then each worktree on another machine, by the daemon there (issue #242).
@@ -1209,7 +1220,21 @@ async function reapHere(parentId: string, child: ChildRecord, intent: RetireInte
     log(`retire ${child.name}: the child came back while the retirement checked ${intent.worktree}, so it stays`);
     return { outcome: 'skipped' };
   }
-  for (const left of intent.left ?? []) {
+  if (await reapLeft(parentId, child, intent.left ?? [], deps, log)) return { outcome: 'skipped' };
+  if (first.outcome === 'refused') return refuse(first.reason);
+  if (intent.movedAway) {
+    updateChild(parentId, child.id, (entry) => {
+      dropDeparture(entry, LOCAL_HOST, intent.worktree);
+    });
+  }
+  // The outcome waits for the worktrees on other machines, in conclude.
+  log(`retire ${child.name}: removed ${intent.worktree} and branch ${intent.branch}${first.proof ? `, because ${first.proof}` : ''}`);
+  return { outcome: 'removed', ...(first.proof ? { proof: first.proof } : {}) };
+}
+
+/** Conditions 2 to 6 for each worktree the child left here by an earlier move (issue #241). True when the child came back meanwhile, which stops the retirement. */
+async function reapLeft(parentId: string, child: ChildRecord, places: readonly LeftWorktree[], deps: ReapDeps, log: (message: string) => void): Promise<boolean> {
+  for (const left of places) {
     if (left.outcome) continue;
     const at = (entry: ChildRecord): LeftWorktree | undefined => entry.retireIntent?.left?.find((item) => item.worktree === left.worktree);
     const result = await retireWorktree(left, recordOf(parentId, child.id, (entry, stage) => {
@@ -1218,7 +1243,7 @@ async function reapHere(parentId: string, child: ChildRecord, intent: RetireInte
     }), deps);
     if (result.outcome === 'skipped') {
       log(`retire ${child.name}: the child came back while the retirement checked ${left.worktree}, so it stays`);
-      return { outcome: 'skipped' };
+      return true;
     }
     updateChild(parentId, child.id, (entry) => {
       const item = at(entry);
@@ -1235,15 +1260,7 @@ async function reapHere(parentId: string, child: ChildRecord, intent: RetireInte
       log(`retire ${child.name}: removed ${left.worktree} and branch ${left.branch}, which it left here by an earlier move${result.proof ? `, because ${result.proof}` : ''}`);
     }
   }
-  if (first.outcome === 'refused') return refuse(first.reason);
-  if (intent.movedAway) {
-    updateChild(parentId, child.id, (entry) => {
-      dropDeparture(entry, LOCAL_HOST, intent.worktree);
-    });
-  }
-  // The outcome waits for the worktrees on other machines, in conclude.
-  log(`retire ${child.name}: removed ${intent.worktree} and branch ${intent.branch}${first.proof ? `, because ${first.proof}` : ''}`);
-  return { outcome: 'removed', ...(first.proof ? { proof: first.proof } : {}) };
+  return false;
 }
 
 /** The hooks retireWorktree needs from a child record on this machine. */

@@ -251,7 +251,8 @@ test('a child that comes back to a shared checkout it switched away from the def
 
   // A folder of that checkout is the same checkout, and only box can tell.
   await moveChild(moveDeps(w), w.parentId, { child: 'worker', machine: 'local', cwd: here.feat });
-  await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: dir(box.shared, 'packages') });
+  const packages = dir(box.shared, 'packages');
+  await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: packages });
   assert.equal(record(w).ownsWorktree, undefined, `the record claims ${record(w).cwd} on ${record(w).host}`);
 
   // A linked worktree nested in it is a worktree of its own.
@@ -260,6 +261,15 @@ test('a child that comes back to a shared checkout it switched away from the def
   git(box.shared, 'worktree', 'add', '-q', '-b', 'nested', nested);
   await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: nested });
   assert.equal(record(w).ownsWorktree, true, 'a linked worktree keeps the claim, wherever it sits');
+});
+
+test('a child that comes back to a folder of its own worktree takes the claim up again', async (t) => {
+  const { w, here, box, ctx } = await bench(t);
+  await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: box.shared });
+  await moveChild(moveDeps(w), w.parentId, { child: 'worker', machine: 'local', cwd: dir(here.feat, 'docs') });
+  await retire(w);
+  assert.equal(record(w).retireOutcome, 'removed', record(w).retireReason);
+  assert.equal(fs.existsSync(here.feat), false, 'the worktree is still the child\'s to retire');
 });
 
 test('a stop in the shared checkout still retires each worktree the child left, here and on the other machine', async (t) => {

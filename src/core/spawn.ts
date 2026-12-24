@@ -1076,8 +1076,12 @@ export function recordLaunch(entry: LaunchRecord, launch: NextLaunch, change: Ro
   else delete entry.bareModel;
 }
 
-/** The request a resume or restart makes of the machine that runs the child. */
-function changeAsk(child: Pick<LaunchSubject, 'name' | 'kind' | 'route'>, change: RouteChange, verb: string) {
+/**
+ * The request a resume or restart makes of the machine that runs the child. A
+ * child that stays on its route keeps the tier and the key file the change does
+ * not name, and one that moves to another route takes neither with it.
+ */
+export function changeAsk(child: Pick<LaunchSubject, 'name' | 'kind' | 'route'>, change: RouteChange, verb: string) {
   const via = change.via?.trim() || child.route?.name;
   const staying = via !== undefined && via === child.route?.name;
   return {

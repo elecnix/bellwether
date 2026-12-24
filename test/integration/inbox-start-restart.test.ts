@@ -11,7 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { emptyParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
-import { startFakeHerdr, harnessStarts } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, harnessStarts, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { startFakeInbox } from '../fixtures/fake-inbox.ts';
 import { fakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -19,16 +19,13 @@ import { until } from '../fixtures/until.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
-test('a start that waits in line when another daemon takes over runs once, and nobody asks again', async (t) => {
+/** One machine whose daemons are processes: the fake inbox and herdr, three exited children, and a way to start a daemon. */
+async function machine(t: test.TestContext, wait: (request: RecordedRequest) => Promise<void> | undefined) {
   const { root, home } = isolate(t, 'bellwether-inbox-start-');
   const inbox = await startFakeInbox();
   t.after(() => inbox.close());
   const world = fakeWorld('w1');
-  // A resume looks for its session in herdr's pane list before it opens
-  // anything. The first two wait there, so they hold both places.
-  let blocked = false;
-  const never = new Promise<void>(() => {});
-  const fake = await startFakeHerdr({ respond: (request) => world.respond(request), wait: (request) => (blocked && request.method === 'pane.list' ? never : undefined) });
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request), wait });
   world.emit = (frame) => fake.send(frame);
   t.after(() => fake.stop());
 
@@ -59,15 +56,32 @@ test('a start that waits in line when another daemon takes over runs once, and n
     }
   });
 
-  const first = startOne();
-  await until('the pairing request', () => inbox.pairs.length === 1);
-  inbox.approve();
-  await until('the spawner to connect', () => inbox.framesOf('spawner-hello').length === 1);
-  const self = String(inbox.framesOf('spawner-hello')[0]?.['self']);
   const steps = (n: number): string[] => inbox.frames.filter((frame) => frame['id'] === `s_example${n}` && frame.type.startsWith('start-')).map((frame) => frame.type);
+  const ask = (n: number): void => {
+    const self = String(inbox.framesOf('spawner-hello')[0]?.['self']);
+    inbox.start({ type: 'start', id: `s_example${n}`, key: `c${n}:1`, card: `c${n}`, agent: `claude:example-session-${n}`, harness: 'claude', session: `example-session-${n}`, host: self, by: 'person', why: 'answer', at: Date.now() });
+  };
+  const paired = async (): Promise<ChildProcess> => {
+    const daemon = startOne();
+    await until('the pairing request', () => inbox.pairs.length === 1);
+    inbox.approve();
+    await until('the spawner to connect', () => inbox.framesOf('spawner-hello').length === 1);
+    return daemon;
+  };
+  return { inbox, world, fake, holder, home, socketPath, startOne, paired, steps, ask };
+}
+
+const never = new Promise<void>(() => {});
+
+test('a start that waits in line when another daemon takes over runs once, and nobody asks again', async (t) => {
+  // A resume looks for its session in herdr's pane list before it opens
+  // anything. The first two wait there, so they hold both places.
+  let blocked = false;
+  const { inbox, fake, holder, socketPath, startOne, paired, steps, ask } = await machine(t, (request) => (blocked && request.method === 'pane.list' ? never : undefined));
+  const first = await paired();
   blocked = true;
   for (const n of [1, 2, 3]) {
-    inbox.start({ type: 'start', id: `s_example${n}`, key: `c${n}:1`, card: `c${n}`, agent: `claude:example-session-${n}`, harness: 'claude', session: `example-session-${n}`, host: self, by: 'person', why: 'answer', at: Date.now() });
+    ask(n);
     await until(`start ${n} to be taken`, () => steps(n).includes('start-accepted'));
   }
   await until('the third start to wait in line', () => steps(3).includes('start-queued'));
@@ -91,7 +105,36 @@ test('a start that waits in line when another daemon takes over runs once, and n
   assert.equal(starts(), 1, 'one harness for the session');
 
   // A repeat of the same key from the inbox answers what the start came to.
-  inbox.start({ type: 'start', id: 's_example3', key: 'c3:1', card: 'c3', agent: 'claude:example-session-3', harness: 'claude', session: 'example-session-3', host: self, by: 'person', why: 'answer', at: Date.now() });
+  ask(3);
   await until('the repeat to hear the outcome', () => steps(3).filter((type) => type === 'start-started').length === 2);
   assert.equal(starts(), 1, 'and starts nothing');
+});
+
+test('a start cut after its pane opened runs under the next daemon once herdr says that pane is gone, and waits for a look while it is there', async (t) => {
+  let blocked = true;
+  const { inbox, world, fake, home, startOne, paired, steps, ask } = await machine(t, (request) => (blocked && request.method === 'agent.start' ? never : undefined));
+  const first = await paired();
+  const starts = (n: number) => harnessStarts(fake).filter((start) => start.args.includes(`example-session-${n}`)).length;
+  for (const n of [1, 2]) {
+    ask(n);
+    await until(`the start command for ${n}`, () => starts(n) === 1);
+  }
+  const opened = (n: number) => [...world.panes.values()].find((pane) => pane.args?.includes(`example-session-${n}`));
+  const gone = opened(1);
+  const stays = opened(2);
+  assert.ok(gone && stays && fs.existsSync(home));
+  first.kill('SIGKILL');
+  await once(first, 'exit');
+  // Neither harness has named its session yet, and one pane closes while no daemon runs.
+  delete stays.agent_session;
+  world.panes.delete(gone.pane_id);
+
+  blocked = false;
+  startOne();
+  await until('the spawner of the next daemon', () => inbox.framesOf('spawner-hello').length === 2);
+  await until('both starts to settle', () => [1, 2].every((n) => steps(n).some((type) => type === 'start-started' || type === 'start-failed')));
+  assert.ok(steps(1).includes('start-started'), `the start whose pane is gone: ${steps(1).join(', ')}`);
+  assert.equal(starts(1), 2, 'which ran once more');
+  assert.ok(steps(2).includes('start-failed'), `the start whose pane is there: ${steps(2).join(', ')}`);
+  assert.equal(starts(2), 1, 'which did not run again');
 });

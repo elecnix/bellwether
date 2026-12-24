@@ -211,7 +211,7 @@ export function resumeRequestOf(start) {
  */
 function askedAt(start, taken) {
   const at = typeof start['at'] === 'number' ? start['at'] : Number.NaN;
-  return at < Date.parse(taken) ? new Date(at).toISOString() : taken;
+  return at > 0 && at < Date.parse(taken) ? new Date(at).toISOString() : taken;
 }
 
 /**

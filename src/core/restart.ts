@@ -78,7 +78,7 @@ import { claimantOf, decideClaim } from './pane-claims.ts';
 import { joinDuplicate } from './duplicates.ts';
 import { sameSession } from './pane-fate.ts';
 import { rootStartFailed } from './failed-start.ts';
-import { childNamingText, runningChildNaming, lastPaneOf, lastPaneRefusal } from './pane-agent.ts';
+import { childNamingText, childPaneRefusal, runningChildNaming, lastPaneOf, lastPaneRefusal } from './pane-agent.ts';
 import { readRelayRecord, removeRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
 import { describeDecisions, takeUntoldDecisions, emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
@@ -779,6 +779,9 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
       child = readParent(parentId)?.children.find((entry) => entry.id === id) ?? child;
       hooks.log?.(`restart: ${child.name} runs in pane ${live.paneId}, and its record named pane ${from}, so the restart reads the pane herdr reports`);
     }
+    // A failed start can leave a harness at a question in its new pane, which herdr names no session for yet (issue #1037).
+    const inPane = !live && child.restartFailed?.mayStillRun ? await childPaneRefusal(client, child, session.value, hooks.signal) : undefined;
+    if (inPane) throw new RestartRefused(`${child.name} was not restarted: ${inPane}`);
   }
   // Decided before the old pane closes, so a refused route leaves the child running.
   // A child on another machine has its route decided there, by the same rule a

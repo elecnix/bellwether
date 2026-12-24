@@ -343,6 +343,46 @@ test('a child whose restart failed is not started again beside the new pane that
   assert.equal(it.child()?.restartFailed, undefined);
 });
 
+/** A child whose first restart failed at a question and left its new pane open. */
+async function failedRestart(it: Awaited<ReturnType<typeof rig>>): Promise<string> {
+  it.world.add({ ...PANE, agent: 'claude', agent_status: 'idle', agent_session: { ...OTHER, value: 'sess-1' }, screen: CLAUDE_EMPTY, quitLeaves: 'close' });
+  upsertChild(it.parentId, worker(it.root));
+  const opened = stopsInMovedPane(it);
+  await it.restart('worker');
+  assert.equal(it.starts(), 1);
+  assert.equal(it.child()?.restartFailed?.mayStillRun, opened());
+  return opened();
+}
+
+test('agent_restart starts nothing beside the pane the last failed restart left open (issue #1037)', async (t) => {
+  const it = await rig(t);
+  const opened = await failedRestart(it);
+  const again = await it.restart('worker');
+  assert.equal(it.starts(), 1, `the restart started a second copy beside ${opened}, and answered: ${again}`);
+  assert.ok(again.includes(opened), again);
+  assert.equal(it.world.panes.get(opened)?.agent, 'claude', 'the pane stays as it was');
+  assert.equal(it.child()?.restartFailed?.mayStillRun, opened, 'the record still names the pane');
+});
+
+test('agent_restart goes on once the pane the last failed restart left open has closed', async (t) => {
+  const it = await rig(t);
+  it.world.panes.delete(await failedRestart(it));
+  const again = await it.restart('worker');
+  assert.equal(it.starts(), 2, again);
+  assert.equal(it.child()?.restartFailed, undefined);
+});
+
+test('agent_restart goes on once the pane the last failed restart left open is at its shell', async (t) => {
+  const it = await rig(t);
+  const pane = it.world.panes.get(await failedRestart(it));
+  assert.ok(pane);
+  delete pane.agent;
+  Object.assign(pane, { agent_status: 'unknown', screen: '$ ', foreground: 'shell' });
+  const again = await it.restart('worker');
+  assert.equal(it.starts(), 2, again);
+  assert.equal(it.child()?.restartFailed, undefined);
+});
+
 test('a service that starts for a session without its hello keeps the open pane its failed start left', async (t) => {
   const it = await rig(t);
   const own = root(it);

@@ -881,11 +881,6 @@ interface RestartStore {
 }
 
 /**
- * The act of a restart on the machine the child runs on: open the new tab,
- * close the old pane, start the same harness on the same session in the new
- * tab under the same child id, and read the session herdr reports there.
- */
-/**
  * A look at the pane a child's record names, which refuses when another
  * agent's session runs there. herdr gives a closed pane's id to the next pane
  * it opens, so the id alone does not say whose pane it is, and quitting or
@@ -917,6 +912,11 @@ function strangerCheck(client: HerdrClient, parentId: string, child: ChildRecord
   };
 }
 
+/**
+ * The act of a restart on the machine the child runs on: open the new tab,
+ * close the old pane, start the same harness on the same session in the new
+ * tab under the same child id, and read the session herdr reports there.
+ */
 async function restartInPlace(client: HerdrClient, store: RestartStore, child: ChildRecord, session: HarnessSession, launch: NextLaunch, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
   const parentId = store.parent.id;
   const resume = resumeArgs(child.kind, session);

@@ -240,6 +240,19 @@ test('a removal that reaches into the next argument never leaves that argument i
   assert.deepEqual(restarted(plan, { remove: ['--example-flag one --other-flag two'] }), []);
 });
 
+test('a removal that stops at the next known flag is refused, because the value of that flag would run as a prompt', () => {
+  const plan: ArgPlan = { spawn: ['--effort', 'low', '--system-prompt', 'high'] };
+  const message = refusal(plan, { remove: ['--effort low --system-prompt'] });
+  assert.ok(message.includes("worker's launch line has --effort low"), message);
+  assert.deepEqual(offered(message), ['--effort low']);
+  assert.deepEqual(lineOf(plan), ['--effort', 'low', '--system-prompt', 'high'], 'the refusal took nothing off');
+  assert.deepEqual(restarted(plan, { remove: offered(message) }), ['--system-prompt', 'high'], 'the request it shows works');
+});
+
+test('a removal that names two whole arguments takes both off', () => {
+  assert.deepEqual(restarted({ spawn: ['--effort', 'low', '--system-prompt', 'high'] }, { remove: ['--effort low --system-prompt high'] }), []);
+});
+
 test('a value named apart from its flag is refused with the one entry that works', () => {
   const plan: ArgPlan = { spawn: ['--example-flag', 'high', '--verbose'] };
   const message = refusal(plan, { remove: ['--example-flag', 'high'] });

@@ -23,6 +23,7 @@ import { PI_EXTENSION_ENV, piExtensionEntry, standDown } from '../../src/core/pi
 import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { fakeGit } from '../fixtures/fake-git.ts';
 import { makeInstall } from '../fixtures/installs.ts';
 import { tree } from '../fixtures/tree.ts';
 
@@ -193,6 +194,53 @@ test('a draining daemon answers its calls in flight, takes no new connection, an
   finish('the spawn finished');
   assert.equal(await inFlight, 'the spawn finished');
   await daemon.whenClosed();
+  assert.equal(readLock(machine.home), undefined, 'the lock is released for the next daemon');
+});
+
+test("a draining daemon finishes a retirement a parent's daemon on another machine asked for, answers it, and then exits", async (t) => {
+  const machine = space(t);
+  const git = fakeGit();
+  git.add('/far/repo/feat-x', { repo: '/far/repo/main', branch: 'feat-x' });
+  git.merged.add('/far/repo/main:feat-x');
+  let inspecting = false;
+  let release: () => void = () => {};
+  const blocked = new Promise<void>((resolve) => (release = resolve));
+  git.override.inspect = async (dir) => {
+    inspecting = true;
+    await blocked;
+    delete git.override.inspect;
+    return git.inspect(dir);
+  };
+  const daemon = await startDaemon({ socketPath: machine.socket, home: machine.home, retireOps: git });
+  t.after(() => daemon.close());
+  t.after(() => release());
+
+  const net = await import('node:net');
+  let answered = '';
+  const relay = net.createConnection(machine.socket);
+  relay.on('data', (chunk) => (answered += chunk.toString('utf8')));
+  relay.on('error', () => {});
+  t.after(() => void relay.destroy());
+  relay.write(`${JSON.stringify({ type: 'relay-retire', id: 'far-1', parentId: 'p1', childId: 'c1', dir: '/far/repo/feat-x', requestId: 'rq-1' })}\n`);
+  await until(() => (inspecting ? true : undefined), 'the retirement to start');
+
+  await new Promise<void>((resolve) => {
+    const drain = net.createConnection(machine.socket);
+    drain.resume();
+    drain.once('connect', () => drain.end('{"type":"drain"}\n'));
+    drain.once('close', () => resolve());
+  });
+  await until(() => (daemon.draining ? true : undefined), 'the drain to start');
+  // The drain reads its count every 20 ms, so several reads pass here.
+  await delay(200);
+  assert.equal(daemon.closed, false, 'the daemon waits for the retirement in flight');
+  assert.deepEqual(git.calls, [], 'the retirement is still at its first check');
+
+  release();
+  await daemon.whenClosed();
+  await until(() => (answered.includes('\n') ? true : undefined), 'the answer to the retirement');
+  const reply = JSON.parse(answered.trim()) as { type: string; id: string; text: string };
+  assert.deepEqual([reply.type, reply.id, (JSON.parse(reply.text) as { outcome: string }).outcome], ['result', 'far-1', 'removed']);
   assert.equal(readLock(machine.home), undefined, 'the lock is released for the next daemon');
 });
 

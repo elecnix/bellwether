@@ -331,10 +331,17 @@ export async function assertTypedAsText({ it, pane, kind, unwrap = (block) => bl
 /** agent_send's refusal of a pane whose input box Bellwether cannot read, which the fix for issue #964 turns around. */
 export async function assertSendRefused(it: TypedLab, pane: string, kind: string): Promise<void> {
   const { ctx } = typedChild(it, pane, kind);
-  const before = it.models.requests.length;
-  const refused = runBellwetherTool(ctx, 'agent_send', { child: 'typed', text: '!touch example-ran' }, {});
+  // It occurs nowhere else, and it is short: omp takes a pasted token of 20 characters or more for a secret when it looks random enough.
+  const refusedLine = 'example-refused';
+  const refused = runBellwetherTool(ctx, 'agent_send', { child: 'typed', text: `!touch ${refusedLine}` }, {});
   await assert.rejects(refused, /shows no input box Bellwether can read as empty/).catch(async (error: Error) => {
     throw new Error(`${error.message}\nThe pane:\n${await paneText(it.client, pane)}`);
   });
-  assert.equal(it.models.requests.length, before, 'nothing reached the model');
+  // agent_send returns only after its typing, so these look once, for a line that already shows in the box,
+  // on the screen or at the model. The harness sends requests of its own, so their number says nothing.
+  // Pane feature: the case reads its own lab's screen for the line that must not be there.
+  const screen = (await it.client.paneRead({ paneId: pane, source: 'recent_unwrapped', lines: 40 })).plain;
+  assert.equal(screen.includes(refusedLine), false, `the refused line is on the screen:\n${screen}`);
+  assert.equal(userBlocks(it.models.requests).some((block) => block.includes(refusedLine)), false, 'the refused line reached the model');
+  assert.equal(fs.existsSync(path.join(it.work, refusedLine)), false, 'the harness ran the refused line in its shell');
 }

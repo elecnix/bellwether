@@ -2,8 +2,8 @@
 // it runs have settled, or once the grace runs out, so the next daemon never
 // starts beside a retirement, a restart or a freeing cut in the middle. The
 // table below says which requests act, and the dispatch in server.ts reads it,
-// so no branch counts for itself. The compiler refuses a request type the
-// table leaves out.
+// so no branch counts for itself except one the table calls `self`. The
+// compiler refuses a request type the table leaves out.
 import type { REQUEST_TYPES } from './protocol.ts';
 
 /**

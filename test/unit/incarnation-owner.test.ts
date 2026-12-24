@@ -98,7 +98,7 @@ test('the family covers the fields the design matrix names', () => {
   assert.ok(Object.keys(LIFETIMES).length > INCARNATION_FIELDS.length, 'the table lists every field of ChildRecord, owned or not');
 });
 
-test('one place writes the pane a failed start of a root session may still run in', () => {
+test('only the restart, the look and the type name the pane a failed start of a root session may still run in', () => {
   // A root session has no ChildRecord, so its failure is written where its restart fails (issue #1024).
   const files = fs.readdirSync(path.join(ROOT, 'src'), { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.ts'));
   const named = files.filter((file) => fs.readFileSync(path.join(ROOT, 'src', file), 'utf8').includes('mayStillRun')).map((file) => file.split(path.sep).join('/'));

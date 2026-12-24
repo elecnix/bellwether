@@ -247,7 +247,7 @@ Name the session by registry id, session id or pi session file, or by the last p
 - a program runs in the pane where the session last ran, and herdr hasn't named its session yet ([#1024](https://github.com/elecnix/bellwether/issues/1024)). It may be this session, still waiting at a startup question. The refusal gives the program and the pane to look at. The next start goes through once the program quits, the pane closes or herdr names another session there. The command itself doesn't count when you type it in that pane
 - herdr doesn't say what runs in that pane
 
-A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. After a failed start they look at the pane where its harness may still run.
+A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. After a failed `bellwether resume`, restart or consultation they look at the pane where its harness may still run. A failed `agent_spawn` with `resume` doesn't record that pane, so read its error for the pane it left open.
 
 Starting is a parent restart with no pane to close. It takes the same lock and writes the same `restartFailed` line when the harness doesn't come up.
 

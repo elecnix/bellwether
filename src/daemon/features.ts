@@ -562,6 +562,14 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.41', {
     'resume-request.host': "A plugin names the machine a resume request starts the session on, so a person's request for a session no record answers brings it back as a root from its transcript on that machine, when the request carries no text.",
   }, [PR_RESUME_TRANSCRIPT]),
+  // The daemon marks a resume it starts, so a plugin may keep a request with
+  // no outcome and send it to the next daemon (issue #971). A plugin that hears
+  // no `resumeMarks` keeps none, and an older daemon ignores `asked`.
+  ...brought('argument', 6, '0.1.49', {
+    'init.resumeMarks': 'The daemon tells a watch plugin that it marks each resume it starts, so the plugin can send a request with no outcome to the next daemon under the same key without a second copy of the session.',
+    'resume-request.asked': 'A plugin that kept a request says when it first took it, so a daemon that finds an earlier start of the same session cut off does not start a second copy.',
+    'resume-result.cut-off': 'The daemon refuses with `cut off` when an earlier daemon stopped while it started the session and nothing proves whether it runs, and with `not started` when it could not record the start first.',
+  }),
   // An agent writes the paragraph a reader sees months later, and a parent
   // writes one for a child it holds (issue #501). A daemon that predates it
   // does not list the tool, and the adapter refuses it by name.

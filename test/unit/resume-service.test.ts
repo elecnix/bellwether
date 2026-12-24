@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { HerdrApiError, HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { parentId } from '../../src/core/paths.ts';
@@ -19,7 +20,10 @@ import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { ResumeService, type Requester, type ResumeAnswer } from '../../src/daemon/resume-service.ts';
 import type { WatchService } from '../../src/daemon/watch-service.ts';
 import type { WatchEvent } from '../../src/core/watch-types.ts';
+import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { fakeWorld } from '../fixtures/fake-world.ts';
 import { ISOLATION_ROOT } from '../fixtures/isolation.ts';
+import { until } from '../fixtures/until.ts';
 
 const trusted: Requester = { plugin: 'example-inbox', mayResume: true, sees: () => true };
 
@@ -481,14 +485,35 @@ test('a start the request names for another machine keeps no such agent even whe
 // A resume that its daemon left halfway: the key keeps a mark, and the next
 // daemon looks for the session before it answers a repeat of that key.
 
-type Pane = { paneId: string; agent?: string; agentSessionId?: string };
+type Pane = { paneId: string; agent?: string; agentSessionId?: string; formerId?: string };
+
+/** The socket file of the herdr both daemons talk to. A herdr that starts again makes it anew. */
+const herdrSocket = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bw-herdr-')), 'herdr.sock');
+const herdrStarts = (): void => {
+  fs.writeFileSync(`${herdrSocket}.next`, '');
+  fs.renameSync(`${herdrSocket}.next`, herdrSocket);
+};
+herdrStarts();
+
+/** A herdr that lists `panes`, and finds a moved pane by the id it had before, as `pane.get` does. */
+const herdrOf = (panes: () => Pane[]): never =>
+  ({
+    socketPath: herdrSocket,
+    paneList: async () => panes(),
+    paneGet: async (id: string) => {
+      const found = panes().find((pane) => pane.paneId === id || pane.formerId === id);
+      if (!found) throw new HerdrApiError('pane_not_found', `no pane ${id}`);
+      return found;
+    },
+  }) as never;
 
 /** One daemon's service over the store both share: `cut` leaves a resume where its daemon stopped, before or after the pane is known. */
-function daemonOf(panes: () => Pane[], cut?: 'before-pane' | 'after-pane'): { service: ResumeService; started: string[] } {
+function daemonOf(panes: () => Pane[], cut?: 'before-pane' | 'after-pane', now?: () => number): { service: ResumeService; started: string[] } {
   const started: string[] = [];
   const service = new ResumeService({
     watches: { deliver: () => {} } as unknown as WatchService,
-    clientFor: async () => ({ paneList: async () => panes() }) as never,
+    clientFor: async () => herdrOf(panes),
+    ...(now ? { now } : {}),
     reading: () => ({ at: 'now', load: 0.1 }),
     resumeChild: async (holder, target, onPane) => {
       started.push(target.id);
@@ -553,7 +578,7 @@ test('a resume cut off where nothing shows whether a harness started is refused,
   await cutShort(first.service, first.started, request);
   const next = daemonOf(() => [{ paneId: 'w1:p50' }]);
   const answer = await next.service.request({ ...request, text: '' }, trusted);
-  assert.deepEqual(answer, { outcome: 'refused', reason: 'cut off: the daemon stopped while it was starting worker-c-cut-unsure, which may or may not run now. Look at herdr pane w1:p50. If the session does not run there, close that pane, then ask again' });
+  assert.deepEqual(answer, { outcome: 'refused', reason: 'cut off: the daemon stopped while it was starting worker-c-cut-unsure, which may or may not run now. Look at herdr pane w1:p50. If that is the tab of worker-c-cut-unsure and the session does not run there, close it, then ask again' });
   assert.deepEqual(next.started, []);
 
   const deaf = daemonOf(() => { throw new Error('example: herdr is gone'); });
@@ -561,7 +586,7 @@ test('a resume cut off where nothing shows whether a harness started is refused,
   const second = daemonOf(() => [], 'after-pane');
   await cutShort(second.service, second.started, { key: 'cut-deaf', to: 'child:c-cut-deaf' });
   const unheard = (await deaf.service.request({ key: 'cut-deaf', to: 'child:c-cut-deaf', text: '' }, trusted)) as { reason: string };
-  assert.match(unheard.reason, /^cut off: .*herdr did not list its panes/);
+  assert.match(unheard.reason, /^cut off: .*herdr did not answer/);
   assert.deepEqual(deaf.started, []);
 });
 
@@ -595,4 +620,85 @@ test('a resume whose mark cannot be written does not start', async () => {
   assert.equal(answer.outcome, 'refused');
   assert.match(answer.reason, /^not started: .*no space left/);
   assert.deepEqual(started, []);
+});
+
+test('a cut resume leaves alone a child that another act brought back since, whose pane shows no session yet', async () => {
+  setup([withSession('c-cut-taken')]);
+  const request = { key: 'cut-taken', to: 'child:c-cut-taken' };
+  const first = daemonOf(() => [], 'before-pane');
+  await cutShort(first.service, first.started, request);
+  const holder = listParents().find((parent) => parent.children.some((entry) => entry.id === 'c-cut-taken'));
+  assert.ok(holder);
+  upsertChild(holder.id, { ...withSession('c-cut-taken'), paneId: 'w1:p77', exitedAt: undefined });
+  const next = daemonOf(() => [{ paneId: 'w1:p77', agent: 'claude' }]);
+  const answer = await next.service.request({ ...request, text: '' }, trusted);
+  assert.deepEqual(answer, { outcome: 'refused', reason: 'already live: worker-c-cut-taken (child c-cut-taken) still runs in pane w1:p77' });
+  assert.deepEqual(next.started, []);
+});
+
+test('a pane that moved, or that another herdr server opened, is no proof that a cut resume ended', async () => {
+  setup([withSession('c-cut-moved'), withSession('c-cut-herdr')]);
+  const moved = { key: 'cut-moved', to: 'child:c-cut-moved' };
+  const first = daemonOf(() => [], 'after-pane');
+  await cutShort(first.service, first.started, moved);
+  const next = daemonOf(() => [{ paneId: 'w2:p3', formerId: 'w1:p50' }]);
+  const answer = (await next.service.request({ ...moved, text: '' }, trusted)) as { outcome: string; reason: string };
+  assert.match(answer.reason ?? answer.outcome, /^cut off: /);
+  assert.deepEqual(next.started, []);
+
+  const other = { key: 'cut-herdr', to: 'child:c-cut-herdr' };
+  const second = daemonOf(() => [], 'after-pane');
+  await cutShort(second.service, second.started, other);
+  herdrStarts();
+  const last = daemonOf(() => []);
+  const unsure = (await last.service.request({ ...other, text: '' }, trusted)) as { outcome: string; reason: string };
+  assert.match(unsure.reason ?? unsure.outcome, /^cut off: .*herdr has restarted since/);
+  assert.deepEqual(last.started, []);
+});
+
+test('a second request for a root whose start was cut starts no second copy, and one made after the person read so does', async () => {
+  const root = saveParent({ ...emptyParent('claude-code', 'example-root-two', os.tmpdir(), {}), host: hostName() });
+  const to = `session:${root.id}`;
+  let clock = Date.parse('2026-01-01T10:00:00.000Z');
+  const now = (): number => (clock += 1_000);
+  const first = daemonOf(() => [], 'before-pane', now);
+  await cutShort(first.service, first.started, { key: 'two-a', to });
+  const waited = new Date(now()).toISOString();
+  const next = daemonOf(() => [], undefined, now);
+  // The one that waited in line is asked first, and nobody has asked for the cut one yet.
+  const b = (await next.service.request({ key: 'two-b', to, text: '', asked: waited }, trusted)) as { outcome: string; reason: string };
+  assert.match(b.reason ?? b.outcome, /^cut off: .*for another request.*Look for it in herdr/);
+  assert.match(((await next.service.request({ key: 'two-a', to, text: '' }, trusted)) as { reason: string }).reason, /^cut off: /);
+  const later = (await next.service.request({ key: 'two-c', to, text: '', asked: waited }, trusted)) as { outcome: string; reason: string };
+  assert.match(later.reason ?? later.outcome, /^cut off: /, 'the answer to the first key does not free the others that waited');
+  assert.deepEqual(next.started, []);
+  assert.equal((await next.service.request({ key: 'two-d', to, text: '' }, trusted)).outcome, 'resumed', 'a request the person made since passes');
+  assert.deepEqual(next.started, [root.id]);
+});
+
+test('a session the person opened in a pane of their own is answered as resumed, and its holder hears no false notice', async () => {
+  setup([withSession('c-cut-own')]);
+  const request = { key: 'cut-own', to: 'child:c-cut-own' };
+  const first = daemonOf(() => [], 'before-pane');
+  await cutShort(first.service, first.started, request);
+  const holder = listParents().find((parent) => parent.children.some((entry) => entry.id === 'c-cut-own'));
+  assert.ok(holder);
+  const next = daemonOf(() => [{ paneId: 'w1:p88', agent: 'claude', agentSessionId: 'example-c-cut-own' }]);
+  assert.equal((await next.service.request({ ...request, text: '' }, trusted)).outcome, 'resumed');
+  assert.equal((store().reportsSince(holder.id, { bytes: 0, units: 0 })?.reports ?? []).filter((report) => report.resumed?.childId === 'c-cut-own').length, 0);
+});
+
+test('the packaged resume puts the pane on the mark before the harness starts', async (t) => {
+  const world = fakeWorld('w1');
+  let held = false;
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request), wait: (request) => (['agent.start', 'pane.send_input'].includes(request.method) ? ((held = true), new Promise<void>(() => {})) : undefined) });
+  t.after(() => fake.stop());
+  setup([withSession('c-wired')]);
+  const service = new ResumeService({ watches: { deliver: () => {} } as unknown as WatchService, clientFor: async () => new HerdrClient({ socketPath: fake.socketPath }), reading: () => ({ at: 'now', load: 0.1 }) });
+  void service.request({ key: 'wired', to: 'child:c-wired', text: '' }, trusted);
+  await until('the start command', () => held);
+  const mark = store().meta<{ began?: { tellsPane: boolean; paneId?: string; herdr?: string } }>('resume', 'wired')?.began;
+  assert.equal(mark?.tellsPane, true);
+  assert.ok(mark?.paneId, 'the mark names the pane by the time a start command goes out');
+  assert.ok(mark?.herdr, 'and the herdr server it belongs to');
 });

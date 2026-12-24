@@ -16,6 +16,7 @@ import type { Topology, TopologyEvent } from '../core/topology.ts';
 import type { ObserverConnection } from '../core/observers.ts';
 import { isSealed } from '../core/sealed.ts';
 import type { WatchPushEvent } from '../core/watch-fence.ts';
+import { isoTime } from '../core/watch-protocol.ts';
 
 export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 
@@ -1276,6 +1277,8 @@ export interface PluginResumeRequest {
   by?: 'person';
   /** The machine the request starts the session on, as the inbox names it (issue #861). */
   host?: string;
+  /** When the plugin first took the request, for one it kept and sends to a later daemon (issue #971). */
+  asked?: string;
 }
 
 /** An attached plugin says it is alive, with nothing to say. */
@@ -2661,8 +2664,9 @@ export function parseRequest(line: string): DaemonRequest {
       if (!key || key.length > 500 || !to || typeof value['text'] !== 'string') throw new ProtocolError('invalid_resume_request', 'a resume-request needs a key of at most 500 characters, a to and a text');
       const card = text(value['card']);
       const host = text(value['host']);
+      const asked = isoTime(value['asked']);
       if (value['by'] !== undefined && value['by'] !== 'person') throw new ProtocolError('invalid_resume_request', 'a resume-request: by is person or absent');
-      return { type: 'resume-request', key, to, text: value['text'], ...(card ? { card } : {}), ...(value['by'] === 'person' ? { by: 'person' as const } : {}), ...(host ? { host } : {}) };
+      return { type: 'resume-request', key, to, text: value['text'], ...(card ? { card } : {}), ...(value['by'] === 'person' ? { by: 'person' as const } : {}), ...(host ? { host } : {}), ...(asked ? { asked } : {}) };
     }
     case 'plugin-revoke': {
       const id = text(value['id']);

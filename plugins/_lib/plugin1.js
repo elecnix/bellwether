@@ -11,11 +11,11 @@
 // the plugin, and a heartbeat goes out while the event loop turns.
 
 /**
- * @typedef {{ watch: { id: string, name: string }, owner?: string, params: Record<string, any>, secrets: Record<string, string>, cursor?: any, hasCursor: boolean, since: string, stateDir: string, instance?: string, machines?: string[] }} Init
+ * @typedef {{ watch: { id: string, name: string }, owner?: string, params: Record<string, any>, secrets: Record<string, string>, cursor?: any, hasCursor: boolean, since: string, stateDir: string, instance?: string, resumeMarks?: boolean, machines?: string[] }} Init
  * @typedef {{ session: string, pane?: string, harness?: string, childId?: string }} Caller
  * @typedef {{ ok: boolean, text?: string, error?: string }} CallResult
  * @typedef {{ id: string, kind: string, text: string, at?: string, meta?: Record<string, string>, coalesce?: string, cursor?: any }} PluginEvent
- * @typedef {{ key: string, to: string, text: string, card?: string, by?: 'person' }} ResumeRequest
+ * @typedef {{ key: string, to: string, text: string, card?: string, by?: 'person', asked?: string }} ResumeRequest
  * @typedef {{ outcome: 'resumed', paneId?: string, session?: string, text?: string } | { outcome: 'queued', position: number, reason: string } | { outcome: 'refused', reason: string }} ResumeAnswer
  * @typedef {object} Host
  * @property {Init} init

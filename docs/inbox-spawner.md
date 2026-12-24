@@ -83,7 +83,7 @@ Each step goes back to the inbox as one frame:
 | `queued` | `start-queued`, with the place in line and the reason |
 | `resumed` | `start-started`, with this machine and the pane, or the session when the answer has no pane |
 | `refused` | `start-refused`, with the first words of the daemon's answer as the reason |
-| `refused`, with the reason `cut off` | `start-failed`, whose text the card shows as the daemon wrote it |
+| `refused`, with the reason `cut off` or `not started` | `start-failed`, whose text the card shows as the daemon wrote it |
 
 A refusal keeps the daemon's reasons: `no such agent`, `already live`, `consulted now`, `worktree unrecoverable`, `machine busy`, `not allowed`, and `no parent record` as given. When the daemon reports that the session file has gone, the plugin sends `transcript gone`.
 
@@ -95,9 +95,9 @@ This adds authority: a compromised inbox can start any session whose transcript 
 
 `starts.json` keeps the steps of the last 500 keys. A key seen before gets the same steps again, under the new request's id, and nothing starts. After each hello, the plugin sends `start-state` with the state of each key it keeps.
 
-The plugin also keeps the request of an unfinished start there, until its outcome comes. After each hello, the plugin sends that request to its daemon again under the same key, so a start that waited in line runs under the next daemon. A request older than 24 hours isn't sent, and the card says that the spawner dropped it.
+The plugin also keeps the request of an unfinished start there, until its outcome comes. After each hello, the plugin sends that request to its daemon again under the same key, so a start that waited in line runs under the next daemon. A request older than 24 hours isn't sent, and the card says that the spawner dropped it. The last step of a start also goes out again after each hello, until the inbox acknowledges it or 24 hours pass. All of this needs a daemon from 0.1.49, because an older one leaves nothing on disk that shows a start it was running.
 
-When a daemon stops while it starts a session, the next one asks herdr whether a pane shows that session. If one does, the start counts as done. If nothing the first daemon opened can run it, the start runs again. In any other case nothing starts, and the card tells the person where to look before they ask again. A session that isn't a child gets that last answer whenever no pane shows it, because Bellwether doesn't record its pane until the harness runs.
+When a daemon stops while it starts a session, the next one asks herdr whether a pane shows that session. If one does, the start counts as done. If nothing the first daemon opened can run it, the start runs again. A herdr that restarted in between proves nothing about the panes it had. In any other case nothing starts, and the card tells the person where to look before they ask again. A session that isn't a child gets that last answer whenever no pane shows it, because Bellwether doesn't record its pane until the harness runs. Another card's request for that session gets it too, unless the person made that request after the first card said so.
 
 ## Doctor and the log
 

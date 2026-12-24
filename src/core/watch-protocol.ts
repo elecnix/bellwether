@@ -31,10 +31,10 @@ export type PluginFrame =
   | { type: 'heartbeat' }
   | { type: 'result'; request: string; ok: boolean; text?: string; error?: string }
   | { type: 'done'; reason: string }
-  | { type: 'resume-request'; key: string; to: string; text: string; card?: string; by?: 'person'; host?: string };
+  | { type: 'resume-request'; key: string; to: string; text: string; card?: string; by?: 'person'; host?: string; asked?: string };
 
 export type DaemonFrame =
-  | { type: 'init'; watch: { id: string; name: string }; owner?: string; params: Record<string, unknown>; secrets: Record<string, string>; cursor?: WatchCursor; hasCursor: boolean; since: string; stateDir: string; instance?: string; machines?: string[] }
+  | { type: 'init'; watch: { id: string; name: string }; owner?: string; params: Record<string, unknown>; secrets: Record<string, string>; cursor?: WatchCursor; hasCursor: boolean; since: string; stateDir: string; instance?: string; machines?: string[]; resumeMarks?: true }
   | { type: 'machines'; machines: string[] }
   | { type: 'ack'; id: string }
   | { type: 'delivered'; id: string }
@@ -44,6 +44,12 @@ export type DaemonFrame =
   | { type: 'resume' }
   | { type: 'stop' }
   | { type: 'resume-result'; key: string; outcome: 'resumed' | 'queued' | 'refused'; paneId?: string; session?: string; position?: number; reason?: string };
+
+/** A time as ISO 8601 in UTC, so two compare as text, or nothing for a value that is no time. */
+export function isoTime(value: unknown): string | undefined {
+  const at = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(at) ? undefined : new Date(at).toISOString();
+}
 
 /** A frame the daemon refused, with a code the log and the health event name. */
 export class FrameError extends Error {
@@ -172,9 +178,10 @@ export function parsePluginFrame(line: string): PluginFrame {
       if (typeof frame['text'] !== 'string') throw bad('resume-request needs text as a string');
       const card = shortString(frame, 'card', 200, false);
       const host = shortString(frame, 'host', 253, false);
+      const asked = isoTime(frame['asked']);
       // A person's act asked (issue #596). Any other value is refused, so a plugin cannot claim a third kind of asker.
       if (frame['by'] !== undefined && frame['by'] !== 'person') throw bad('resume-request: by is person or absent');
-      return { type: 'resume-request', key, to, text: frame['text'], ...(card ? { card } : {}), ...(frame['by'] === 'person' ? { by: 'person' as const } : {}), ...(host ? { host } : {}) };
+      return { type: 'resume-request', key, to, text: frame['text'], ...(card ? { card } : {}), ...(frame['by'] === 'person' ? { by: 'person' as const } : {}), ...(host ? { host } : {}), ...(asked ? { asked } : {}) };
     }
     default:
       throw new FrameError('unknown_type', `a frame of type ${JSON.stringify(frame['type'])} is not in plugin/1`);

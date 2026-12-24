@@ -186,6 +186,8 @@ export interface RestartInDoubt {
    * decided for that launch, absent from a doubt an older daemon wrote.
    */
   launch: { route?: ChildRoute; harnessModel?: string; provider?: string; channels?: { plan?: ChannelPlan } };
+  /** The launch arguments this machine decided for that launch, which cross as one line. Absent from a doubt an older daemon wrote. */
+  argPlan?: ArgPlan;
 }
 
 /**

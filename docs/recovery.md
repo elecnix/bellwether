@@ -264,6 +264,7 @@ The check misses a running session in these cases:
 - A Claude Code session under another `CLAUDE_CONFIG_DIR` keeps its file there. Bellwether sees such a session only through its connection to the daemon.
 - When this machine starts a session on another one, by `agent_spawn` with `resume`, `agent_move` or `agent_teleport`, Bellwether reads only herdr's panes there.
 - `agent_spawn` with a flag in `args` that reopens a session, such as Claude Code's `--continue` or pi's `--session`, starts without this check.
+- A restart of a parent session, or of a pane outside every registry, checks before it waits for a turn to end. If the session ends during that wait and somebody opens it again outside herdr, the restart can start a second copy.
 - When a session already runs twice, once in the pane and once outside it, a restart replaces the copy in the pane and leaves the other one running ([#857](https://github.com/elecnix/bellwether/issues/857)).
 
 When a child's record shows that its run has just ended, a start under its child id waits up to 20 seconds for the old process to leave. So does the session that a failed move or teleport starts again on this machine. Most other starts refuse at once, such as `bellwether resume` after a person closed the pane, a start from a knowledge entry right after `agent_stop`, or a restart that a parent on another machine asks for. A new start is possible once the process has ended.

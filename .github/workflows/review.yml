@@ -6,8 +6,10 @@ name: review
 # action is pinned to a full commit SHA, which also pins the release binary it
 # downloads, and the run log prints the endpoint and model it used.
 #
-# A repository with no review model configured gets no review and no red check:
-# the cite job is skipped while REVIEW_MODEL_API_KEY is empty.
+# When Cite cannot run, for a missing key or a fork, the `cite` check fails. The
+# ruleset requires that check, and GitHub counts a skipped required job as
+# passed, so the cite job has no `if` and no `needs`: its first step fails
+# instead. Cite itself still passes a change made only of files it skips.
 
 on:
   pull_request_target:  # zizmor: ignore[dangerous-triggers]
@@ -23,38 +25,36 @@ concurrency:
 
 jobs:
   preflight:
-    # A job-level `if` cannot read `secrets`, so this job turns the key into an
-    # output the cite job can gate on. A repository with no review model should
-    # show a skipped review, not a red one.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # The ruleset requires a check with this name, so the job stays until the
+    # ruleset drops it. The cite job decides whether a review can run.
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    outputs:
-      model_key: ${{ steps.key.outputs.present }}
     steps:
-      - id: key
-        env:
-          REVIEW_MODEL_API_KEY: ${{ secrets.REVIEW_MODEL_API_KEY }}
-        run: |
-          if [ -n "$REVIEW_MODEL_API_KEY" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::REVIEW_MODEL_API_KEY is not set, so the Cite review is skipped."
-          fi
+      - run: echo "The cite job reports whether a review ran."
 
   cite:
-    # Pull_request_target reads this file from the default branch, so the skip
-    # starts working once this change is on that branch. Both conditions hold:
-    # the secret must be set, and the pull request must come from this repo.
-    needs: preflight
-    if: >-
-      needs.preflight.outputs.model_key == 'true' &&
-      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # A fork is refused by choice: this workflow does not spend the key on a
+      # branch from outside the repository. A Dependabot branch is in this
+      # repository and gets the same secret as any other.
+      - name: Fail when no review can run
+        env:
+          KEY_PRESENT: ${{ secrets.REVIEW_MODEL_API_KEY != '' }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          THIS_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$THIS_REPO" ]; then
+            echo "::error::No Cite review ran: this pull request comes from a fork, which Cite does not review. After reading the commits, a maintainer can push them to a branch in this repository and open a pull request from it."
+            exit 1
+          fi
+          if [ "$KEY_PRESENT" != "true" ]; then
+            echo "::error::No Cite review ran: the repository secret REVIEW_MODEL_API_KEY is missing or empty. The repository owner sets it, then re-run this job."
+            exit 1
+          fi
       - name: Review this pull request with Cite
+        if: github.event.pull_request.head.repo.full_name == github.repository
         uses: elecnix/cite@e790f27116e76c26aa8b4f6c6437c5bec6c5cc30 # v0.16.0
         with:
           model_api_key: ${{ secrets.REVIEW_MODEL_API_KEY }}

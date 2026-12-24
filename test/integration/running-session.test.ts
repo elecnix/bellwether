@@ -230,6 +230,26 @@ test('a file an earlier process left does not hide a connected session that runs
   assert.match(answer, new RegExp(`still runs.*process ${at.outside}\\b`));
 });
 
+test('a process file caught half written still shows the session', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  await (await space.say(OUTSIDE, undefined)).close();
+  processFile(at.outside, OUTSIDE, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+  space.transcript(OUTSIDE);
+  const read = fs.readFileSync;
+  let halves = 0;
+  t.mock.method(fs, 'readFileSync', ((...args: Parameters<typeof read>) => {
+    const text = read(...args);
+    if (halves || !String(args[0]).endsWith(`${path.sep}${at.outside}.json`)) return text;
+    halves += 1;
+    return text.slice(0, 12);
+  }) as typeof read);
+  const answer = await space.resume(OUTSIDE);
+  assert.equal(halves, 1, 'the start read the file while half of it was there');
+  assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+  assert.match(answer, new RegExp(`still runs.*process ${at.outside}\\b`));
+});
+
 test('a child that ended a moment ago comes back once its harness has left, 7 s later', async (t) => {
   const at = await places(t);
   const space = await room(t, at.shell);

@@ -311,7 +311,7 @@ test('a crossing that fails after the stop, and cannot start the session here ag
       return host === LOCAL_HOST ? { ...end, exportSession: async (ask) => ((exports += 1) > 1 ? Promise.reject(new Error('the session could not be read again')) : end.exportSession(ask)) } : end;
     },
   };
-  await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), new RegExp(`Bellwether closed the session's pane, and starting the session again here failed: .*opens no tab\\. Once its old process has ended, .bellwether resume ${record.id}. starts it here`));
+  await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), new RegExp(`Bellwether closed the session's pane, and starting the session again here failed: .*opens no tab\\. Once the cause is gone, .bellwether resume ${record.id}. starts it here`));
   // The command the refusal gives brings the session back from that state, once herdr opens a tab again.
   opensNone = false;
   assert.match(await resumeSession(new HerdrClient({ socketPath: fake.socketPath }), record.id), new RegExp(`^Resumed session ${record.id} `));

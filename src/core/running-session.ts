@@ -127,8 +127,9 @@ export async function runningRefusal(client: HerdrClient, ask: RunningAsk): Prom
     if (there !== false) return `session ${ask.session} still runs, in ${describe(found)}, and herdr did not say which processes run in pane ${ask.pane} (${there.unknown}), so Bellwether can't tell whether that is the harness it would replace. It started nothing and closed nothing. A restart needs that answer from herdr.`;
   }
   // The harness Bellwether just ended may take a moment to leave.
-  const until = ask.endedAt === undefined ? 0 : Math.min(Date.parse(ask.endedAt), Date.now()) + ENDING_WAIT_MS;
-  while (found.length && Date.now() < until) {
+  // The clock can be set back meanwhile, so the wait runs on one that can't.
+  const until = ask.endedAt === undefined ? 0 : performance.now() + Math.min(Date.parse(ask.endedAt) - Date.now(), 0) + ENDING_WAIT_MS;
+  while (found.length && performance.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, ENDING_POLL_MS));
     found = processesOf(ask);
   }

@@ -266,7 +266,7 @@ The check misses a running session in these cases:
 - `agent_spawn` with a flag in `args` that reopens a session, such as Claude Code's `--continue` or pi's `--session`, starts without this check.
 - When a session already runs twice, once in the pane and once outside it, a restart replaces the copy in the pane and leaves the other one running ([#857](https://github.com/elecnix/bellwether/issues/857)).
 
-A child that comes back under its child id right after its run ended waits up to 20 seconds for the old process to leave. So does the session that a failed move or teleport starts again. Most other starts refuse at once, such as `bellwether resume` after a person closed the pane, or a start from a knowledge entry right after `agent_stop`. A new start is possible once the process has ended.
+When a child's record shows that its run has just ended, a start under its child id waits up to 20 seconds for the old process to leave. So does the session that a failed move or teleport starts again on this machine. Most other starts refuse at once, such as `bellwether resume` after a person closed the pane, a start from a knowledge entry right after `agent_stop`, or a restart that a parent on another machine asks for. A new start is possible once the process has ended.
 
 ### Finding a session with no pane
 

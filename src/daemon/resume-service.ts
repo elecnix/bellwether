@@ -61,7 +61,7 @@ export interface ResumeRequest {
   text: string;
   /** The card the answer is for, which the message and the lineage name. */
   card?: string;
-  /** When the plugin first took the request, for one it kept and sends to a later daemon. The daemon takes its arrival otherwise. */
+  /** When the request was made, for one that waited before it reached this daemon. The daemon takes its arrival otherwise. */
   asked?: string;
   /**
    * `person` when a person's own act asked, such as an answer saved on a card
@@ -151,12 +151,16 @@ interface KeptKey {
   answer: ResumeAnswer;
   at: string;
   began?: ResumeMark;
-  /** On a `cut off` outcome, the session its mark named: a request older than this outcome does not start it either. */
-  cutSession?: string;
+  /**
+   * On a `cut off` outcome, what its mark named. A request older than the
+   * outcome does not start that session either, and one made after the person
+   * closed that pane does not take the child for a live one.
+   */
+  cut?: Pick<ResumeMark, 'session' | 'paneId' | 'herdr'>;
 }
 
 /** Where a look for a cut resume ended: its session runs, nothing it started can run, or a refusal. */
-type CutLook = { runs: string } | 'nothing-started' | { refused: ResumeAnswer };
+type CutLook = { runs: string; ours: boolean } | 'nothing-started' | { refused: ResumeAnswer };
 
 export interface ResumeServiceOptions {
   watches: WatchService;
@@ -186,13 +190,18 @@ function herdrServer(client: HerdrClient): string | undefined {
   }
 }
 
-/** Whether herdr has the pane, by the id it had before a move as well, which its pane list leaves out. */
-async function paneThere(client: HerdrClient, paneId: string): Promise<boolean> {
+/**
+ * Whether a pane is provably gone: the herdr server that opened it says so.
+ * herdr finds a pane that moved by the id it had before, which its pane list
+ * leaves out. A server that started in between knows no earlier pane.
+ */
+async function paneGone(client: HerdrClient, paneId: string, herdr: string | undefined): Promise<boolean> {
+  if (herdr === undefined || herdr !== herdrServer(client)) return false;
   try {
     await client.paneGet(paneId);
-    return true;
+    return false;
   } catch (error) {
-    if (error instanceof HerdrApiError && error.code === 'pane_not_found') return false;
+    if (error instanceof HerdrApiError && error.code === 'pane_not_found') return herdr === herdrServer(client);
     throw error;
   }
 }
@@ -232,7 +241,9 @@ export class ResumeService {
    * promise settles when it runs or when the daemon gives up on it.
    */
   request(given: ResumeRequest, requester: Requester, onQueued: (answer: ResumeAnswer) => void = () => {}): Promise<ResumeAnswer> {
-    const request = { ...given, asked: given.asked ?? new Date(this.now()).toISOString() };
+    // A request is never newer than its arrival, whatever the clock it was made by.
+    const arrived = new Date(this.now()).toISOString();
+    const request = { ...given, asked: given.asked && given.asked < arrived ? given.asked : arrived };
     // A resume under way here has its mark on the key, so the repeat joins it before the store is read.
     const joining = this.inFlight.get(request.key);
     if (joining) return joining;
@@ -280,13 +291,13 @@ export class ResumeService {
       const look = began ? await this.lookForCut(request, resolved, began) : undefined;
       if (began && look && typeof look === 'object') {
         if ('refused' in look) return look.refused;
-        return await this.settleCut(request, requester, resolved, began, look.runs);
+        return await this.settleCut(request, requester, resolved, look);
       }
       const band = bandOf((this.options.reading ?? readLocal)());
       if (band.band === 'high') return refuse('machine busy', `this machine's band is high (${band.because.join(', ')})`);
       const held = resolved.held;
       if (held && hostOf(held.child) !== LOCAL_HOST) return refuse('not allowed', `${held.child.name} ran on machine ${hostOf(held.child)}, whose own daemon resumes it there`);
-      if (held && !held.child.exitedAt && look !== 'nothing-started') return stillRuns(held.child);
+      if (held && !held.child.exitedAt && look !== 'nothing-started' && !(await this.cutPaneClosed(held.child))) return stillRuns(held.child);
       const consulted = await this.runsNow(resolved);
       if (consulted === 'live') return refuse('already live', `herdr shows the session of ${resolved.label} in a pane now`);
       const byPerson = request.by === 'person';
@@ -357,12 +368,12 @@ export class ResumeService {
     const store = this.storeOf();
     for (const other of store.listMeta<KeptKey>('resume')) {
       if (other.key === key) continue;
-      const { began, cutSession, at, answer } = other.value;
+      const { began, cut, at, answer } = other.value;
       if (began?.session === session) {
         if (this.starting.has(other.key)) return refuse('already live', `another request is starting session ${session} now`);
         // Nobody may ask for that key again, and its mark would then refuse the session for good, so it ends here as cut off.
-        if (!this.inFlight.has(other.key)) store.putMeta('resume', other.key, { answer, at: new Date(this.now()).toISOString(), cutSession: session } satisfies KeptKey);
-      } else if (cutSession !== session || at <= asked) continue;
+        if (!this.inFlight.has(other.key)) store.putMeta('resume', other.key, { answer, at: new Date(this.now()).toISOString(), cut: { session } } satisfies KeptKey);
+      } else if (cut?.session !== session || at < asked) continue;
       return refuse('cut off', `a daemon stopped while it was starting session ${session} for another request, and it may or may not run now. Look for it in herdr. If no pane runs it, ask again`);
     }
     return undefined;
@@ -387,20 +398,25 @@ export class ResumeService {
       return { refused: refuse('cut off', `the daemon stopped while it was starting ${name}, which may or may not run now${because}. ${where}`) };
     };
     const look = async (): Promise<CutLook> => {
+      const now = this.resolve(request);
+      const record = 'error' in now ? undefined : now.held?.child;
+      const running = record?.exitedAt ? undefined : record?.paneId;
+      // Bellwether's own pane, under the id it has now: a pane that moved to another workspace took a new one.
+      const ours = async (paneId: string): Promise<boolean> => !child || paneId === began.paneId || paneId === running || (began.paneId !== undefined && (await client.paneGet(began.paneId).then((pane) => pane.paneId === paneId, () => false)));
       const client = await this.options.clientFor(child ? hostOf(child) : LOCAL_HOST);
       const shown = session ? (await client.paneList()).find((pane) => holdsSession(pane, session)) : undefined;
       if (shown) {
         // A consultation reads the session in that pane, and a resume beside it would be a second copy.
         const consulted = await this.runsNow(resolved, began.at);
-        return consulted === undefined || consulted === 'live' ? { runs: shown.paneId } : { refused: refuse('consulted now', consulted) };
+        return consulted === undefined || consulted === 'live' ? { runs: shown.paneId, ours: await ours(shown.paneId) } : { refused: refuse('consulted now', consulted) };
       }
       if (!began.tellsPane) return unsure();
-      const now = this.resolve(request);
-      const record = 'error' in now ? undefined : now.held?.child;
-      const sameHerdr = began.herdr !== undefined && began.herdr === herdrServer(client);
-      const there = async (paneId: string): Promise<boolean> => !sameHerdr || (await paneThere(client, paneId));
-      if (record && !record.exitedAt && record.paneId && record.paneId !== began.paneId && (await there(record.paneId))) return { refused: stillRuns(record) };
-      if (began.paneId && (await there(began.paneId))) return unsure(sameHerdr ? '' : ', and herdr has restarted since');
+      for (const paneId of [running, began.paneId]) {
+        if (!paneId || (await paneGone(client, paneId, began.herdr))) continue;
+        const sameHerdr = began.herdr !== undefined && began.herdr === herdrServer(client);
+        if (record && sameHerdr && paneId !== began.paneId) return { refused: stillRuns(record) };
+        return unsure(sameHerdr ? '' : ', and herdr may have restarted since');
+      }
       return 'nothing-started';
     };
     const key = child ? child.id : `parent:${resolved.record?.id ?? resolved.label}`;
@@ -411,8 +427,26 @@ export class ResumeService {
     }
   }
 
+  /**
+   * Whether a child reads as live only because a start of it was cut, in a
+   * pane that has closed since. The `cut off` answer tells the person to close
+   * it and ask again, and nothing else may have recorded the end by then.
+   */
+  private async cutPaneClosed(child: ChildRecord): Promise<boolean> {
+    if (hostOf(child) !== LOCAL_HOST) return false;
+    // Another herdr server gives its panes the same ids, so every outcome that names this one counts, and only its own server can prove it closed.
+    const cuts = this.storeOf().listMeta<KeptKey>('resume').flatMap(({ value: { cut } }) => (cut?.paneId !== undefined && cut.paneId === child.paneId ? [cut] : []));
+    try {
+      const client = await this.options.clientFor(LOCAL_HOST);
+      for (const { herdr } of cuts) if (await paneGone(client, child.paneId, herdr)) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   /** Finish what a cut resume left undone for a session that runs: its holder's notice, its lineage and its first message. */
-  private async settleCut(request: ResumeRequest, requester: Requester, resolved: Resolved, began: ResumeMark, paneId: string): Promise<ResumeAnswer> {
+  private async settleCut(request: ResumeRequest, requester: Requester, resolved: Resolved, { runs: paneId, ours }: { runs: string; ours: boolean }): Promise<ResumeAnswer> {
     const child = resolved.held?.child;
     const session = child ? sessionOf(child)?.value : resolved.record ? holderSessionOf(resolved.record)?.session : resolved.facts?.session;
     const runs: Started = { paneId, ...(session ? { session } : {}), text: `${resolved.label} runs in pane ${paneId}` };
@@ -420,7 +454,6 @@ export class ResumeService {
     const landing = resumeLanding(resolved.link, { byPerson });
     const why = { by: byPerson ? 'inbox' : `plugin ${requester.plugin}`, plugin: requester.plugin, ...(request.card ? { card: request.card } : {}) };
     // A person may have opened the session in a pane of their own. The child did not come back there, so its holder hears nothing.
-    const ours = !child || paneId === began.paneId || (!child.exitedAt && paneId === child.paneId);
     if ('refused' in landing || !ours) {
       this.firstMessage(requester.plugin, resolved.owner, request);
       return { outcome: 'resumed', ...runs };
@@ -539,8 +572,9 @@ export class ResumeService {
 
   private remember(key: string, answer: ResumeAnswer): void {
     const store = this.storeOf();
-    const cutSession = answer.outcome === 'refused' && answer.reason.startsWith('cut off') ? store.meta<KeptKey>('resume', key)?.began?.session : undefined;
-    store.putMeta('resume', key, { answer, at: new Date(this.now()).toISOString(), ...(cutSession ? { cutSession } : {}) } satisfies KeptKey);
+    const mark = answer.outcome === 'refused' && answer.reason.startsWith('cut off') ? store.meta<KeptKey>('resume', key)?.began : undefined;
+    const cut = mark && { ...(mark.session ? { session: mark.session } : {}), ...(mark.paneId ? { paneId: mark.paneId } : {}), ...(mark.herdr ? { herdr: mark.herdr } : {}) };
+    store.putMeta('resume', key, { answer, at: new Date(this.now()).toISOString(), ...(cut ? { cut } : {}) } satisfies KeptKey);
     const kept = store.listMeta<{ at: string }>('resume').sort((a, b) => b.value.at.localeCompare(a.value.at));
     for (const [index, entry] of kept.entries()) if (index >= RESUME_KEYS && this.now() - Date.parse(entry.value.at) > RESUME_KEY_MS) store.removeMeta('resume', entry.key);
   }

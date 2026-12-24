@@ -23,26 +23,33 @@
 \*                 moved is still found; off, it reads the pane list only  OneCopy
 \*   KnowsHerdr    a pane another herdr server opened is never proof       OneCopy
 \*   RivalLooks    a rival for a root reads the marks of other keys        OneCopy
+\*   PersonsTime   a request counts from when the person made it, so a
+\*                 rival that waited elsewhere is older than a `cut off`
+\*                 answer; off, it counts from its arrival                 OneCopy
+\*   ReadsCut      a new request finds a child's record stale when herdr
+\*                 says the pane of the cut start closed                   AskAgain
 EXTENDS Integers, FiniteSets
 
 CONSTANTS PluginKeeps, Look, TellsPane, BeganProves, TrustShell, ReadsRecord, AsksPane,
-          KnowsHerdr, RivalLooks, MaxCrash, MaxPane
+          KnowsHerdr, RivalLooks, PersonsTime, ReadsCut, MaxCrash, MaxPane
 
 VARIABLES up, crashes, phase, kept, mark, pane, opened, heard,
-  record,  \* The pane a child's record names, 0 for none. A root's record is written too late to tell.
+  record,  \* The pane a child's record names as live, 0 for none, stale until a daemon notes the end. A root's is written too late to tell.
   rival,   \* 0 until the rival asks, then the pane it opened, or -1 when it was refused.
+  again,   \* The new request a person makes once the card said `cut off`: 0, its pane, -1 refused, -2 refused with nothing running.
   moved,   \* The panes a person moved, which herdr lists under another id.
   herdr    \* FALSE once herdr restarted, after which it knows none of the panes before.
 
-world == <<record, rival, moved, herdr>>
+world == <<record, rival, again, moved, herdr>>
 vars == <<up, crashes, phase, kept, mark, pane, opened, heard, world>>
 
 Panes == 1..MaxPane
 \* A key's mark: nothing, a resume under way with the pane it told (0 for none), or its outcome.
 None == [state |-> "none", pane |-> 0]
 Began(p) == [state |-> "began", pane |-> p]
-Outcome(o) == [state |-> o, pane |-> 0]
-Final == {"resumed", "refused"}
+\* A `cut` outcome is the refusal that tells the person where to look, and it keeps the pane.
+Outcome(o) == [state |-> o, pane |-> IF o = "cut" THEN mark.pane ELSE 0]
+Final == {"resumed", "refused", "cut"}
 
 Init ==
   /\ up = TRUE
@@ -55,6 +62,7 @@ Init ==
   /\ heard = "nothing"
   /\ record = 0
   /\ rival = 0
+  /\ again = 0
   /\ moved = {}
   /\ herdr = TRUE
 
@@ -70,7 +78,7 @@ Gone(p) ==
 \* What a look at herdr answers for a marked key.
 Verdict ==
   IF Shown THEN "runs"
-  ELSE IF ReadsRecord /\ record # 0 /\ record # mark.pane /\ ~Gone(record) THEN "unsure"
+  ELSE IF ReadsRecord /\ record # 0 /\ record # mark.pane /\ ~Gone(record) THEN (IF herdr THEN "live" ELSE "unsure")
   ELSE IF mark.pane = 0 THEN (IF BeganProves THEN "nothing-started" ELSE "unsure")
   ELSE IF Gone(mark.pane) \/ TrustShell THEN "nothing-started"
   ELSE "unsure"
@@ -78,8 +86,8 @@ Verdict ==
 \* A start holds the lock, so a rival waits for it, and the look too.
 Busy == phase \in {"began", "tab", "told", "sent"}
 
-\* A child's record names a pane until that pane is gone, and any start refuses until then.
-HeldByRecord == TellsPane /\ record # 0 /\ pane[record] # "gone"
+\* Any start of a child refuses while its record names a pane.
+HeldByRecord == TellsPane /\ record # 0
 
 \* A rival for a root leaves a mark of its own, which stands until herdr shows the session.
 RivalStarting == ~TellsPane /\ RivalLooks /\ rival > 0 /\ pane[rival] = "starting"
@@ -94,7 +102,7 @@ Begin ==
   /\ IF mark.state = "none" /\ (Shown \/ HeldByRecord \/ RivalStarting)
        THEN Settle("refused")
      ELSE IF mark.state = "began" /\ Look /\ Verdict # "nothing-started"
-       THEN Settle(IF Verdict = "runs" THEN "resumed" ELSE "refused")
+       THEN Settle(CASE Verdict = "runs" -> "resumed" [] Verdict = "live" -> "refused" [] OTHER -> "cut")
        ELSE mark' = Began(0) /\ phase' = "began"
   /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, world>>
 
@@ -110,7 +118,7 @@ TellPane ==
   /\ mark' = IF TellsPane THEN Began(opened) ELSE mark
   /\ record' = IF TellsPane THEN opened ELSE record
   /\ phase' = "told"
-  /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, rival, moved, herdr>>
+  /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, rival, again, moved, herdr>>
 
 SendStart ==
   /\ up /\ phase = "told" /\ pane[opened] = "shell"
@@ -162,31 +170,51 @@ Start ==
   /\ UNCHANGED <<crashes, kept, mark, pane, opened, heard, world>>
 
 \* The rival: a child's parent resumes it, or the next key in line asks for the same root.
-\* The first rival of a root that finds a mark is refused, as the marked key is.
+\* Its person asked before the first card said `cut off`, whenever the request arrives.
 Rival ==
   /\ up /\ rival = 0 /\ ~Busy /\ opened < MaxPane
-  /\ IF Shown \/ HeldByRecord \/ (~TellsPane /\ RivalLooks /\ mark.state \in {"began", "refused"})
+  /\ IF Shown \/ HeldByRecord \/ (~TellsPane /\ RivalLooks /\ mark.state \in (IF PersonsTime THEN {"began", "cut"} ELSE {"began"}))
        THEN rival' = -1 /\ UNCHANGED <<opened, pane, record>>
        ELSE /\ opened' = opened + 1
             /\ rival' = opened + 1
             /\ pane' = [pane EXCEPT ![opened + 1] = "starting"]
             /\ record' = IF TellsPane THEN opened + 1 ELSE record
-  /\ UNCHANGED <<up, crashes, phase, kept, mark, heard, moved, herdr>>
+  /\ UNCHANGED <<up, crashes, phase, kept, mark, heard, again, moved, herdr>>
+
+\* The person did what the card says, closed that pane or found no copy, and asks again under a new key.
+CutPaneClosed == ReadsCut /\ herdr /\ record = mark.pane /\ pane[record] = "gone"
+Again ==
+  /\ up /\ again = 0 /\ heard = "cut" /\ ~Busy /\ opened < MaxPane
+  /\ IF TellsPane /\ mark.pane # 0 THEN pane[mark.pane] = "gone" ELSE Copies = 0
+  /\ IF Shown \/ RivalStarting \/ (HeldByRecord /\ ~CutPaneClosed)
+       THEN /\ again' = IF Copies = 0 /\ herdr /\ rival <= 0 THEN -2 ELSE -1
+            /\ UNCHANGED <<opened, pane, record>>
+       ELSE /\ opened' = opened + 1
+            /\ again' = opened + 1
+            /\ pane' = [pane EXCEPT ![opened + 1] = "starting"]
+            /\ record' = IF TellsPane THEN opened + 1 ELSE record
+  /\ UNCHANGED <<up, crashes, phase, kept, mark, heard, rival, moved, herdr>>
+
+\* A watcher or a quiet pass writes the end of a closed pane. Nothing says when: a parent may not be connected.
+NoteExit ==
+  /\ up /\ ~Busy /\ record # 0 /\ pane[record] = "gone"
+  /\ record' = 0
+  /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, rival, again, moved, herdr>>
 
 Move ==
   /\ moved = {}
   /\ \E p \in Panes : pane[p] \in {"shell", "starting"} /\ moved' = {p}
-  /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, record, rival, herdr>>
+  /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, record, rival, again, herdr>>
 
 \* herdr restarts while no daemon runs. Its panes stay in `pane`, because a harness may outlive them.
 HerdrRestarts ==
   /\ ~up /\ herdr
   /\ herdr' = FALSE
-  /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, record, rival, moved>>
+  /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, record, rival, again, moved>>
 
 Next ==
   \/ Begin \/ OpenTab \/ TellPane \/ SendStart \/ ShowSession \/ Finish \/ Fail \/ Hear
-  \/ ClosePane \/ Stop \/ Start \/ Rival \/ Move \/ HerdrRestarts
+  \/ ClosePane \/ Stop \/ Start \/ Rival \/ Again \/ NoteExit \/ Move \/ HerdrRestarts
 
 Spec == Init /\ [][Next]_vars
 FairSpec == Spec /\ WF_vars(Begin) /\ WF_vars(OpenTab) /\ WF_vars(TellPane) /\ WF_vars(SendStart)
@@ -194,6 +222,8 @@ FairSpec == Spec /\ WF_vars(Begin) /\ WF_vars(OpenTab) /\ WF_vars(TellPane) /\ W
 
 \* A session never runs twice.
 OneCopy == Copies <= 1
+\* A person who closed the pane the card names is not refused over a copy that no longer runs.
+AskAgain == again # -2
 \* The person hears what became of the request, without asking again.
 Settles == <>(heard # "nothing")
 =============================================================================

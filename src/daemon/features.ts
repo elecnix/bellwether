@@ -567,7 +567,7 @@ const BASE: readonly Feature[] = [
   // no `resumeMarks` keeps none, and an older daemon ignores `asked`.
   ...brought('argument', 6, '0.1.49', {
     'init.resumeMarks': 'The daemon tells a watch plugin that it marks each resume it starts, so the plugin can send a request with no outcome to the next daemon under the same key without a second copy of the session.',
-    'resume-request.asked': 'A plugin that kept a request says when it first took it, so a daemon that finds an earlier start of the same session cut off does not start a second copy.',
+    'resume-request.asked': 'A plugin says when a request was made, for one that waited before it reached the daemon, so a daemon that finds an earlier start of the same session cut off does not start a second copy.',
     'resume-result.cut-off': 'The daemon refuses with `cut off` when an earlier daemon stopped while it started the session and nothing proves whether it runs, and with `not started` when it could not record the start first.',
   }),
   // An agent writes the paragraph a reader sees months later, and a parent

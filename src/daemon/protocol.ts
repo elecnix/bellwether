@@ -1277,7 +1277,7 @@ export interface PluginResumeRequest {
   by?: 'person';
   /** The machine the request starts the session on, as the inbox names it (issue #861). */
   host?: string;
-  /** When the plugin first took the request, for one it kept and sends to a later daemon (issue #971). */
+  /** When the request was made, for one that waited before it reached this daemon (issue #971). */
   asked?: string;
 }
 

@@ -26,7 +26,7 @@ const PROTOCOL = 1;
 /** How long a start with no outcome is asked again, which is as long as the inbox holds a queued one. */
 const ASK_AGAIN_MS = 24 * 60 * 60_000;
 /** The fields of a start request the plugin reads, and so the ones it keeps. */
-const START_FIELDS = ['type', 'id', 'key', 'card', 'harness', 'session', 'host', 'machine', 'by'];
+const START_FIELDS = ['type', 'id', 'key', 'card', 'harness', 'session', 'host', 'machine', 'by', 'at'];
 const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
 
 /**
@@ -201,6 +201,17 @@ export function resumeRequestOf(start) {
     ...(card ? { card } : {}),
     by: 'person',
   };
+}
+
+/**
+ * When the person asked: the time on the inbox's request, which may have
+ * waited there for this spawner, and never later than the plugin took it.
+ * @param {Frame} start
+ * @param {string} taken
+ */
+function askedAt(start, taken) {
+  const at = typeof start['at'] === 'number' ? start['at'] : Number.NaN;
+  return at < Date.parse(taken) ? new Date(at).toISOString() : taken;
 }
 
 /**
@@ -570,7 +581,7 @@ export class InboxSpawner {
     this.keep();
     if (!record.steps.length) step({ type: 'start-accepted' });
     const work = this.o
-      .resume({ ...request, ...(this.o.keepRequests ? { asked: record.at } : {}) }, (queued) => {
+      .resume({ ...request, ...(this.o.keepRequests ? { asked: askedAt(start, record.at) } : {}) }, (queued) => {
         if (queued.outcome === 'queued') step({ type: 'start-queued', position: queued.position, reason: queued.reason });
       })
       .then((answer) => {

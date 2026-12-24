@@ -315,7 +315,7 @@ A supervised plugin sends:
 | `status` | `ok`, `degraded`, or `waiting`, with a reason |
 | `heartbeat` | Still alive, with nothing to say |
 | `result` | The answer to a `call`, with `ok` and a text or an error |
-| `resume-request` | `key`, `to`, `text`, an optional `card`, an optional `asked` that says when the plugin took it, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent, when the preset sets `mayResume` |
+| `resume-request` | `key`, `to`, `text`, an optional `card`, an optional `asked` that says when somebody made the request, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent, when the preset sets `mayResume` |
 | `done` | The source ended, with a reason |
 
 A supervised plugin may have up to 32 events without an `ack` in flight, and waits once the window fills. It emits events in cursor order. It exits when its standard input closes, so a daemon that exits takes its plugins with it.
@@ -326,7 +326,7 @@ An attached plugin sends `plugin-hello` first, with `name`, `token`, `protocol`,
 | --- | --- |
 | `plugin-tools` | The full tool list again, after a change |
 | `message` | `id`, `to`, `text`, `at` and optional `meta` |
-| `resume-request` | `key`, `to`, `text`, an optional `card`, an optional `asked` that says when the plugin took it, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent |
+| `resume-request` | `key`, `to`, `text`, an optional `card`, an optional `asked` that says when somebody made the request, and an optional `by` whose one value is `person`: asks Bellwether to resume a retired agent |
 | `heartbeat` | Still alive |
 | `tool-result` | The answer to a `tool-call`, with `ok` and a text or an error |
 | `bye` | Closing on purpose |

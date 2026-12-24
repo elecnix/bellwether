@@ -132,16 +132,21 @@ test('a start resumes the session through the daemon once, and a second frame of
     { type: 'start-started', id: 's_example1', host: 'example-self', place: 'pane w1:p7' },
   ]);
   assert.equal(r.requests.length, 1);
-  assert.ok(Date.parse(String((r.requests[0] as { asked?: string }).asked)) <= Date.now(), 'the request says when the plugin took it');
+  assert.equal((r.requests[0] as { asked?: string }).asked, new Date(1764694922000).toISOString(), 'the request says when the person asked, however long it waited in the inbox');
   assert.deepEqual({ ...r.requests[0], text: undefined, asked: undefined }, { asked: undefined, key: 'inbox:c1:1', to: 'session:claude-code-example-8d93', card: 'c1', by: 'person', host: 'example-self', text: undefined });
   assert.equal(r.requests[0]?.text, '', 'the request carries no text of its own');
   r.inbox.start(start({ id: 's_example2' }));
   await r.inbox.until('the repeat', () => steps(r.inbox, 's_example2').length === 2);
   assert.deepEqual(steps(r.inbox, 's_example2').map((frame) => frame.type), ['start-accepted', 'start-started']);
   assert.equal(r.requests.length, 1, 'a key seen before starts nothing');
+  const before = Date.now();
+  r.inbox.start(start({ id: 's_example3', key: 'c3:1', at: before + 3_600_000 }));
+  await r.inbox.until('the request of a clock that runs ahead', () => r.requests.length === 2);
+  const ahead = Date.parse(String((r.requests[1] as { asked?: string }).asked));
+  assert.ok(ahead >= before && ahead <= Date.now(), 'which counts from when the plugin took it');
   r.inbox.closeSockets(1001, 'example restart');
   await r.inbox.until('start-state on the next hello', () => r.inbox.framesOf('start-state').length === 2);
-  assert.deepEqual(r.inbox.framesOf('start-state')[1]?.['requests'], [{ id: 's_example2', state: 'started' }]);
+  assert.deepEqual((r.inbox.framesOf('start-state')[1]?.['requests'] as { id: string }[]).find((one) => one.id === 's_example2'), { id: 's_example2', state: 'started' });
 });
 
 test('a start the daemon queues reports its place, then starts', async (t) => {

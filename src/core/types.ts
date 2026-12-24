@@ -435,7 +435,7 @@ export interface RestartFailure {
    */
   pane?: 'open' | 'closed';
   /** The pane where the harness of a root session's failed start may still run: the one the start kept, or the new one its undo left open (issue #1024). */
-  mayStillRun?: string;
+  readonly mayStillRun?: string;
   /** The workspace that pane was in. */
   workspaceId?: string;
   session: string;

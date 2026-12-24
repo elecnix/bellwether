@@ -153,7 +153,7 @@ const PR_RESUME = 545;
 const PR_RESUME_PERSON = 620;
 /** The pull request that marks each resume before it starts, so the next daemon runs one that waited (issue #971). */
 const PR_RESUME_MARKS = 1020;
-/** The process of the command that asks for a start. Issue #1024's number, until its pull request has one. */
+/** The process of the command that asks for a start. SET-BEFORE-PUSH: this is the issue's number, and `prs` needs the pull request's. */
 const PR_COMMAND_PID = 1024;
 
 const BASE: readonly Feature[] = [

@@ -1102,11 +1102,23 @@ The verdicts speak for the commit that adds the spec, on top of `4afd933f`. Each
 | Property | Calibration | The design | Verdict |
 | --- | --- | --- | --- |
 | `StrangerSpared` | Breaks with `ProofBySession` (273 states), `BindPending` (37), `BindTwice` (677), `ListenOn` (249), `ProveAnyone` (756), `ProveByArguments` (800), `PidOnly` (407), and with `ProofBySession` and `KeepOldAfterFork` where strangers open only sessions the child has left (`RunEndOldSession`, 2,279) | **Holds** | **A signal reaches only the process Bellwether started or a person confirmed, by pid and start time.** A session id says which conversation runs, not which process. |
+| `EmptyAtClose` | Breaks with `CloseTab` (232 states), `EmptyByPid` (875), `EmptyByChildren` (848), `EmptyWhileBusy` (800), `AcceptAnyJob` (5,855) | **Holds** | **A pane closes only as an empty shell at its prompt,** or, after a move, with the jobs the move listed. |
+| `TextToOwn` | Breaks with `StartAfterSignal` (1,136 states), `EmptyByPid` (2,033), `EmptyWhileBusy` (2,015), `RetryTyping` (2,060) | **Holds** | **The start line goes out once, after a look.** |
+| `OwnSession` | Breaks in 185 states with `SessionFromPane` | **Holds** | **What a pane shows never becomes the record's session.** |
+| `OneRun` | Breaks with `CopyUnproven` (11 states), `MoveBlind` (1,143), `MoveHarnessOnly` (1,143), `NoSecondLook` (2,057), `ResumeBlind` (866), `EndBlind` (357) | **Holds** | **No restart, move or resume starts a session that herdr shows in a pane, or that a wrapper is about to start again.** After its agent has ended, a pane counts as free only once its shell is alone. |
+| `NoVainEnd` | Breaks in 145 states with `NoFirstLook` | **Holds** | **An agent isn't ended for a start that another pane already rules out.** The look before the signal is what this row checks. |
+| `NoLateStart` | Breaks in 9,252 states with `LateStart` | **Holds** | **Once an act has said that it gave up, it doesn't start anything.** |
 | `ActEnds` | Breaks with `WaitForever` | **Holds** | **Every act ends, also behind a program that never leaves the foreground.** The trace of `WaitForever` waits for another pane that shows the session. This is the one liveness property, under fairness for the daemon's own steps alone. |
 | `EndedHasEnded` | Breaks with `StopUnlocked` (6,203 states), `ProveUnlocked` (5,815) | **Holds** | **A record that says its agent has ended is right about that, as long as every writer takes the child lock.** It guards the state "agent ended, pane still in use". |
 | `SameSession` | Breaks in 1,723 states with `KeepOldAfterFork` | **Holds** | **The record follows what the proven process reports.** Otherwise a restart goes on in the session from before a fork. A resume isn't judged here: a child without proof can come back in that earlier session. |
 | `ProofIsChild` | Breaks with `BindTwice` (157 states), `ListenOn` (43), `ProveAnyone` (185), `KeepProofOnFollow` (443) | **Holds** | **The listener takes one connection and closes with its launch, and a record that follows the child to another pane drops the old proof.** The trace of `KeepProofOnFollow` ends on a proof whose process has ended, so that switch does no further harm here. |
+| `KillAfterTerm` | Breaks with `KillByRecord` and `StopUnlocked` together (`RunEndKillFresh`, 6,458 states), and with `KillByRecord` and `ProveUnlocked` (`RunEndKillFreshProof`, 5,979) | **Holds** | **Two safeguards keep SIGKILL right, and either one is enough here:** a second look that compares with what the act captured, and the child lock while every writer takes it. `RunEndKillByRecord-AllHold` (907,343 states), `RunEndStopUnlocked-OthersHold` (2,232,769) and `RunEndProveUnlocked-OthersHold` (969,839) turn one off each. This invariant holds in all three. |
 | `CallerIsAgent` | Breaks in 140 states with `CallerBelow` | **Holds** | **Holds by definition.** The spec takes the walk from the caller to its agent as given, so this row isn't evidence for that walk. |
+| `OnlyLiveBlocks` | Breaks in 59 states with `TrustListing` | **Holds** | **A pane herdr still lists after its agent has ended stops no start,** once its shell is alone at its prompt. |
+
+Read four more rows as definitions. Without their switches, nothing in the spec can break `NoLateStart`, `OwnSession` or `KillAfterTerm`, and `NoVainEnd` repeats the guard of the signal. `TextToOwn`, `EmptyAtClose` and `OnlyLiveBlocks` show that a look asks the right question, not that the code takes the look. The evidence is in the other rows.
+
+Two switches describe the world and show open gaps, so their configurations break on purpose. In `RunEndHiddenBusy-*` a busy shell looks as if it is at its prompt, which breaks `EmptyAtClose` and `TextToOwn`. In `RunEndLeavesTerminal-OneRun` an agent goes on outside its pane's terminal, so the session runs twice.
 
 `RunEndOldSessionFollowed` holds, 597,606 states: with a session as proof, a record that follows a fork spares strangers who open only sessions the child has left.
 
@@ -1114,4 +1126,4 @@ The verdicts speak for the commit that adds the spec, on top of `4afd933f`. Each
 
 A spec that always refuses would keep every rule too. So the 19 configurations `RunEnd-Never*` must break. Each trace shows one thing that can happen: a restart after a fork or after a proof by hand, a stop that closes the pane, a move that closes over listed jobs, a wait that runs out, or a record that says "ended, pane still in use" and settles.
 
-`RunEnd.cfg` runs the invariants with `TypeOK`, and `RunEnd-<Property>.cfg` runs one alone. `RunEnd<Switch>-<Property>.cfg` turns a safeguard off, and `model/run-all.sh` runs them. `OldSession` turns off more than one.
+`RunEnd.cfg` runs the invariants with `TypeOK`, and `RunEnd-<Property>.cfg` runs one alone. `RunEnd<Switch>-<Property>.cfg` turns a safeguard off, and `model/run-all.sh` runs them. `OldSession`, `KillFresh` and `KillFreshProof` turn off more than one.

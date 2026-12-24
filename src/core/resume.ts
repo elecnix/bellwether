@@ -26,7 +26,7 @@ import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from '
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { learnTranscript } from './knowledge-lineage.ts';
 import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildTab, type WorkspacePlacement } from './workspace.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, startHarness, tabStart, type RegisterRemote } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, startHarness, subjectOf, tabStart, type LaunchSubject, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
@@ -223,7 +223,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const args = resumeArgs(kind, session);
   // The route is decided before anything is written, so a refusal leaves the record as it was.
   // The route resolves on the machine the child resumes on, whose file describes the launcher that runs there.
-  const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
+  // With no child record there is nothing to replay: a caller that knows the route or model passes it in the options.
+  const subject: LaunchSubject = existing ? subjectOf(existing) : { name: target.name ?? 'The session', kind, route: undefined, model: undefined, bareModel: undefined };
+  const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, subject, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
   const argsRefused = launch.route ? routedArgsRefusal(lead, launch.route.name, kind, allArgs) : undefined;
   if (argsRefused) throw new Error(argsRefused);
 
@@ -277,7 +279,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const next = nextBrief(child, options.prompt || undefined, now);
   const previousBriefs = child.briefs?.map((brief) => ({ ...brief }));
   const knownBriefs = briefsOf(child).map((brief) => ({ ...brief }));
-  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model, argPlan: existing.argPlan } : undefined;
+  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model, bareModel: existing.bareModel, argPlan: existing.argPlan } : undefined;
   // A resume that fails puts the run before it back, field for field, as an exited one.
   const previousRun = existing ? snapshotRun(existing, { exitedAt: existing.exitedAt ?? now }) : undefined;
   // The record says how this run starts, so a later resume or restart replays
@@ -330,6 +332,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       else delete entry.route;
       if (previous.model) entry.model = previous.model;
       else delete entry.model;
+      if (previous.bareModel) entry.bareModel = previous.bareModel;
+      else delete entry.bareModel;
       if (previous.argPlan) entry.argPlan = previous.argPlan;
       else delete entry.argPlan;
       briefsRestored(entry, previousBriefs);

@@ -85,7 +85,7 @@ import { restartUnconnected, RESTART_DEFER_MS, restartAnswered, restartArmed, re
 import { answerLost, closingPane, firstRun, doubtSettled, holdEvents, paneClosed, paneOpened, releaseEvents, reportPending, runFailedToRestart, runStarts, type Place } from './incarnation.ts';
 import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, startHarness, startWithRetry, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, routeSource, startHarness, startWithRetry, subjectOf, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
 import { foregroundArgvOf } from './start-check.ts';
 import { quitHarness, type QuitResult } from './pane-reuse.ts';
 import { CONSULT_DELIVER_ENV, consultEnvironment, knowledgeKey } from './knowledge.ts';
@@ -806,7 +806,7 @@ async function restartChildLocked(client: HerdrClient, parentId: string, childId
     });
   }
   if (far) return restartRemoteChild(parent, child, session, change, hooks, decided);
-  const launch = nextLaunch(child, change, 'restarted');
+  const launch = nextLaunch(subjectOf(child), change, 'restarted');
   // A bare launch would pass the model the record saved. When that model is a
   // route's tier, only the launcher resolves it, and Bellwether will not take a
   // route nobody asked for: a relaunch keeps the account the session started
@@ -1540,7 +1540,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
  * machine's own file decides the definition, so the record names the route the
  * request asked for, and the answer replaces it with the route that ran.
  */
-function requestedLaunch(child: ChildRecord, change: RouteChange, plan?: ChannelPlan): RestartInDoubt['launch'] {
+export function requestedLaunch(child: ChildRecord, change: RouteChange, plan?: ChannelPlan): RestartInDoubt['launch'] {
   const via = change.via?.trim();
   const route = via === BARE ? undefined : via ? { name: via, ...(change.model ? { tier: change.model } : {}) } : child.route;
   // The channels the request named, which the record takes once that machine says the child came back.
@@ -1548,7 +1548,9 @@ function requestedLaunch(child: ChildRecord, change: RouteChange, plan?: Channel
   if (route) return { route, ...(change.provider ? { provider: change.provider } : {}), ...channels };
   // A bare start: the pair the change names, the pair the child ran on, or the bare model its last launch named (issue #883).
   const provider = change.provider ?? child.model?.provider;
-  const harnessModel = change.model ?? child.model?.id ?? child.bareModel;
+  // As launchFor decides it: a model recorded beside a route is from before that route, and `via none` with none recorded takes the entry's own.
+  const recorded = child.route ? undefined : child.bareModel;
+  const harnessModel = change.model ?? child.model?.id ?? recorded ?? (via === BARE ? requireHarness(child.kind).bareModel : undefined);
   return { ...(provider ? { provider } : {}), ...(harnessModel ? { harnessModel } : {}), ...channels };
 }
 
@@ -1817,7 +1819,7 @@ export async function restartForRelay(parentId: string, childId: string, wanted:
   // nothing: no pane has closed yet.
   let launch: NextLaunch;
   try {
-    launch = nextLaunch({ ...held, route: wanted.route, ...(wanted.model ? { model: { ...wanted.model, source: 'caller' as const } } : {}) }, wanted.change ?? {}, 'restarted', options.machine);
+    launch = nextLaunch({ ...subjectOf(held), route: wanted.route, model: wanted.model }, wanted.change ?? {}, 'restarted', options.machine);
   } catch (error) {
     // The parent's refusal opens with the child and the machine, so this one answers with the clause that follows.
     const reason = (error as Error).message.replace(new RegExp(`^${wanted.name} was not restarted: `), '');
@@ -2021,9 +2023,9 @@ function parentLaunch(record: ParentRecord, change: RouteChange): NextLaunch {
     {
       name: `session ${record.id}`,
       kind,
-      ...(record.route ? { route: record.route } : {}),
-      ...(record.model ? { model: { provider: record.model.provider, id: record.model.id } } : {}),
-      ...(record.bareModel ? { bareModel: record.bareModel } : {}),
+      route: record.route,
+      model: record.model,
+      bareModel: record.bareModel,
     },
     change,
     'restarted',
@@ -3031,7 +3033,7 @@ async function deferChildRestart(client: HerdrClient, ownParentId: string, paren
   const resume = resumeArgs(child.kind, session);
   // A wrong route, reads for a harness that takes none, or a channel no
   // harness entry loads, is refused now, while the caller can still read why.
-  const launch = nextLaunch(child, change ?? {}, 'restarted');
+  const launch = nextLaunch(subjectOf(child), change ?? {}, 'restarted');
   const launched = restartChannels(child, change?.channels);
   if (change?.reads?.length && !requireHarness(child.kind).launchReads) throw new RestartRefused(readsRefusal(requireHarness(child.kind), child.name));
   const paneId = caller.paneId ?? child.paneId;

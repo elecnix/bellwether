@@ -443,6 +443,65 @@ test('a resume that names no route keeps the one the child ran on, with its key 
   assert.deepEqual(resumed.assignments?.filter((word) => !tabAssignments(resumed).includes(word)), [`EXAMPLE_ROUTER_KEY=$(cat ${r.keyFile})`]);
 });
 
+/** The model flags on the line of the newest start of `worker`, each with its value. */
+function modelFlags(rig: Rig): string[] {
+  const args = pane(rig, child(rig, 'worker').paneId).args ?? [];
+  return args.flatMap((arg, at) => (arg === '--model' ? [args[at + 1] ?? ''] : arg.startsWith('--model=') ? [arg.slice('--model='.length)] : []));
+}
+
+test('a resume that names no model starts on the model the last bare launch named, and the record keeps it', async (t) => {
+  const r = await rig(t, 'routes-resume-model');
+  liveBare(r, { bareModel: 'example-model-a' });
+  r.world.panes.delete('w1:p3');
+
+  await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.' });
+  assert.deepEqual(modelFlags(r), ['example-model-a'], 'the harness starts on the recorded model');
+  assert.equal(child(r, 'worker').bareModel, 'example-model-a', 'the record keeps the model for the next start');
+
+  // A second resume replays it again, so nothing erased it on the way.
+  r.world.panes.delete(child(r, 'worker').paneId);
+  await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on again.' });
+  assert.deepEqual(modelFlags(r), ['example-model-a']);
+});
+
+test('a resume that fails puts the recorded bare model back', async (t) => {
+  const r = await rig(t, 'routes-resume-model-fails');
+  liveBare(r, { bareModel: 'example-model-a' });
+  r.world.panes.delete('w1:p3');
+
+  const answer = r.world.respond.bind(r.world);
+  let recorded: string | undefined;
+  r.world.respond = (request) => {
+    if (request.method !== 'tab.create') return answer(request);
+    recorded = child(r, 'worker').bareModel;
+    return { error: { code: 'internal', message: 'example refusal of the tab' } };
+  };
+  // The resume names a model of its own, so its launch reaches the record before the tab fails.
+  await assert.rejects(r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', model: 'example-model-b' }), /example refusal of the tab/);
+  assert.equal(recorded, 'example-model-b', 'the record named the new launch when the tab was asked for');
+  assert.equal(child(r, 'worker').bareModel, 'example-model-a', 'the failed resume leaves the model the child had');
+});
+
+test('a resume that names a model or a route never replays the recorded bare model', async (t) => {
+  const r = await rig(t, 'routes-resume-model-wins');
+  liveBare(r, { bareModel: 'example-model-a' });
+  r.world.panes.delete('w1:p3');
+
+  await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', model: 'example-model-b' });
+  assert.deepEqual(modelFlags(r), ['example-model-b'], 'the model the caller names wins');
+  assert.equal(child(r, 'worker').bareModel, 'example-model-b', 'and the record takes it');
+
+  r.world.panes.delete(child(r, 'worker').paneId);
+  await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', via: 'example-router' });
+  assert.deepEqual(pane(r, child(r, 'worker').paneId).launcher, ['example-router', '--yes', '--model', 'example-deep'], 'the route picks the tier');
+  assert.deepEqual(modelFlags(r), [], 'and the harness gets no model of its own');
+  assert.equal(child(r, 'worker').bareModel, undefined, 'the route clears the bare model');
+
+  r.world.panes.delete(child(r, 'worker').paneId);
+  await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', via: 'none' });
+  assert.deepEqual(modelFlags(r), [BARE_MODEL], 'a child that leaves its route gets the entry default, not the model from before the route');
+});
+
 test('a routed child and a bare child run side by side, and both report', async (t) => {
   const r = await rig(t, 'routes-both');
   await r.tool('agent_spawn', { kind: 'claude', name: 'routed', cwd: '/work/a', via: 'example-router' });

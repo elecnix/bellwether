@@ -962,9 +962,17 @@ export interface NextLaunch {
 
 /**
  * What a launch is decided from: a child's record, or a parent session's, which
- * carries the same route and model under its own id.
+ * carries the same route and model under its own id. Every key is required, so
+ * the typecheck refuses a subject that forgets one: a caller with no record
+ * says `undefined`, and a forgotten `bareModel` started a child on another
+ * model twice (issue #883, and a resume).
  */
-export type LaunchSubject = { name: string; kind: string; route?: ChildRoute; model?: { provider?: string; id: string }; bareModel?: string };
+export type LaunchSubject = { name: string; kind: string; route: ChildRoute | undefined; model: { provider?: string; id: string } | undefined; bareModel: string | undefined };
+
+/** The launch subject a child's record gives. */
+export function subjectOf(child: ChildRecord): LaunchSubject {
+  return { name: child.name, kind: child.kind, route: child.route, model: child.model, bareModel: child.bareModel };
+}
 
 /**
  * Whether this request leaves the route the session ran on, and so needs a
@@ -995,8 +1003,9 @@ export function launchFor(child: LaunchSubject, change: RouteChange, verb: strin
   if (entry.chosenBy !== 'pair') {
     // The model the last start named outlives the restart that named it, so a
     // later restart or resume that names none keeps it. A session that leaves
-    // a route takes its harness's own bare model when the record holds none.
-    const harnessModel = placed.harnessModel ?? child.bareModel ?? (leavesRoute(child, placed, change) ? entry.bareModel : undefined);
+    // a route takes its harness's own bare model: a model recorded beside a route
+    // is from before that route, which a crossing can write on its own.
+    const harnessModel = placed.harnessModel ?? (child.route ? undefined : child.bareModel) ?? (leavesRoute(child, placed, change) ? entry.bareModel : undefined);
     return { ...(harnessModel ? { harnessModel } : {}), from };
   }
   // A pi session records its provider, so a pi child that leaves a route needs

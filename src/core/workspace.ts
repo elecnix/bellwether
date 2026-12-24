@@ -237,10 +237,11 @@ function paneGone(error: unknown): boolean {
   return error instanceof HerdrApiError && error.code === 'pane_not_found';
 }
 
-/** Undo a failed start, and add to its error the pane the undo left open. */
-export async function undoFailedStart(client: HerdrClient, opened: ChildTab | undefined, failure: unknown): Promise<void> {
+/** Undo a failed start, and add to its error the pane the undo left open. It returns what it added. */
+export async function undoFailedStart(client: HerdrClient, opened: ChildTab | undefined, failure: unknown): Promise<string | undefined> {
   const left = await undoChildTab(client, opened);
   if (left && failure instanceof Error) failure.message = `${failure.message.trim().replace(/\.$/, '')}. ${left}`;
+  return left;
 }
 
 /**

@@ -3088,7 +3088,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return;
         }
         try {
-          const text = await resumeSession(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request.target, { log, connections }, { ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
+          const text = await resumeSession(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request.target, { log, connections }, { commandPid: request.commandPid, ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
           log(`resume ${request.target}: ${text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text });
         } catch (error) {

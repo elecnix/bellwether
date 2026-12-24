@@ -983,6 +983,49 @@ test('a session whose restart failed on a startup question in its kept pane is n
   assert.equal(harnessStarts(rig.fake).length, 2, 'and the session starts again');
 });
 
+for (const [what, leave] of [
+  ['somebody moved to another tab', (rig: Rig, opened: string) => { const pane = rig.world.panes.get(opened); if (pane) pane.tab_id = 'w1:t90'; }],
+  ['herdr did not close', (rig: Rig) => void refusePaneClose(rig)],
+] as const) {
+  test(`a session whose start failed is not started again beside the new pane that ${what}`, async (t) => {
+    isolate(t, 'bellwether-restart-');
+    const rig = await herdr(t, { sessionReportsAfterMs: 'never' });
+    // Its old pane has closed, so only the failed start's own pane can hold it.
+    const id = parent('ops-left', { paneId: 'w1:p7' });
+    const transcript = claudeTranscriptPath('ops-left', workspaceFolder());
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, '{}\n');
+    const answer = rig.world.answer.bind(rig.world);
+    let opened = '';
+    rig.world.answer = (request) => {
+      const said = answer(request);
+      if (request.method === 'tab.create') opened = (said as { root_pane?: { pane_id: string } }).root_pane?.pane_id ?? '';
+      const pane = rig.world.panes.get(opened);
+      if (request.method === 'agent.start' && pane) Object.assign(pane, { screen: PERMISSION_DIMMED, agent_status: 'blocked' });
+      return said;
+    };
+    const hooks = { sessionReportMs: 200, startupTimeoutMs: 3_000, redrawMs: 10 };
+    const seen = rig.world.answer;
+    rig.world.answer = (request) => {
+      const said = seen(request);
+      if (request.method === 'agent.start') leave(rig, opened);
+      return said;
+    };
+    const failed = await resumeSession(rig.client, id, hooks).catch((error: Error) => error.message);
+    assert.match(failed, /something may still run in it/);
+    assert.equal(rig.world.panes.get(opened)?.agent, 'claude', 'the harness it started still waits there');
+    const again = await resumeSession(rig.client, id, hooks).catch((error: Error) => error.message);
+    assert.equal(harnessStarts(rig.fake).length, 1, `the resume started a second copy, and answered: ${again}`);
+    assert.ok(again.includes(opened), again);
+    assert.match(again, /named no session/);
+
+    rig.world.panes.delete(opened);
+    rig.world.answer = answer;
+    await resumeSession(rig.client, id, hooks);
+    assert.equal(harnessStarts(rig.fake).length, 2, 'and the session starts again once that pane has gone');
+  });
+}
+
 test('a session whose pane shows no session name restarts in it as before, asked by another session or by itself', async (t) => {
   for (const self of [false, true]) {
     await t.test(self ? 'by itself' : 'by another session', async (t) => {

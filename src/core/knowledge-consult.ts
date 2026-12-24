@@ -54,6 +54,8 @@ export interface ConsultRequest {
   childId?: string;
   /** The tab label, when the card's folder names none. */
   label?: string;
+  /** The process of the command that asks, which can run in the session's own old pane. */
+  commandPid?: number | undefined;
 }
 
 /** What one consultation did, and what it changed on the entry. */
@@ -181,7 +183,7 @@ export async function consultKnowledge(client: HerdrClient, request: ConsultRequ
       }),
     );
   const consulter = consultingSession(request);
-  const outcome = await restartParent(client, recordId, hooks, { paneGone: true, label: request.label ?? record.label ?? shortLabel(entry), consult: true });
+  const outcome = await restartParent(client, recordId, hooks, { paneGone: true, commandPid: request.commandPid, label: request.label ?? record.label ?? shortLabel(entry), consult: true });
   const at = new Date().toISOString();
   const consulted = learnConsulted(entry.card, consulter, at);
   const relation = consulted?.lineage[0];

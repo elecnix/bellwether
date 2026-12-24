@@ -92,6 +92,8 @@ export interface ResumeOptions {
    * does not have. The record keeps it, so a later restart starts there too.
    */
   cwd?: string;
+  /** The process of the command that asks, which can run in the session's own old pane. */
+  commandPid?: number | undefined;
 }
 
 /**
@@ -142,7 +144,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
 
   // Whether something still runs in the pane the record names is the start's to ask, under its lock (issue #1024).
   const lastPane = record.paneId ?? record.restartFailed?.oldPane;
-  const outcome = await restartParent(client, record.id, hooks, { paneGone: true, label: options.label ?? record.label ?? shortLabel(record) });
+  const outcome = await restartParent(client, record.id, hooks, { paneGone: true, commandPid: options.commandPid, label: options.label ?? record.label ?? shortLabel(record) });
   const workspace = outcome.workspaceId;
   const moved = workspace && record.workspaceId && workspace !== record.workspaceId ? `, a new workspace, because herdr removed workspace ${record.workspaceId}` : '';
   const before = lastPane ? ` Its last pane was ${lastPane}.` : '';

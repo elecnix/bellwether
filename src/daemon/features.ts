@@ -153,6 +153,8 @@ const PR_RESUME = 545;
 const PR_RESUME_PERSON = 620;
 /** The pull request that marks each resume before it starts, so the next daemon runs one that waited (issue #971). */
 const PR_RESUME_MARKS = 1020;
+/** The process of the command that asks for a start. Issue #1024's number, until its pull request has one. */
+const PR_COMMAND_PID = 1024;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
@@ -849,6 +851,12 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.49', {
     'relay-compact.unknown': "A compaction the daemon on a child's machine asked for and never saw finish reaches the parent as an unknown result, so nobody compacts that session a second time on a wrong \"did not run\".",
   }, [PR_FAR_COMPACT_UNKNOWN]),
+  // The two commands that start a root session name their own process (issue #1024). A daemon that predates the field
+  // ignores it, and one that serves it takes an older command's request without it.
+  ...brought('argument', 6, '0.1.49', {
+    'resume.commandPid': "`bellwether resume` typed in the session's own old pane starts the session, because the daemon knows the command from a program that may be the session.",
+    'knowledge-consult.commandPid': "`bellwether knowledge consult` typed in the session's own old pane starts the consultation, for the same reason.",
+  }, [PR_COMMAND_PID]),
 ];
 
 /**

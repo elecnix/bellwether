@@ -49,6 +49,10 @@ export interface FakePane {
    * start can use it.
    */
   foreground?: 'program' | 'shell';
+  /** The process group in the pane's foreground, when a case needs a certain one there. */
+  foregroundGroup?: number;
+  /** The foreground processes as herdr reports them, when a case reads their names. */
+  processes?: { pid: number; name?: string; argv?: string[] }[];
   /** The pid of the pane's shell, when a case runs a real process tree in the pane (issue #849). */
   shellPid?: number;
   /**
@@ -434,7 +438,7 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           // A pane started through a route reports the launcher in the argv of
           // its foreground group, as herdr does, so a restart can read the
           // route its record no longer names.
-          const foreground = pane.launcher
+          const foreground = pane.processes ?? (pane.launcher
             ? [{ argv: [...(pane.assignments ?? []), ...pane.launcher, pane.agent ?? 'claude', ...(pane.args ?? [])] }]
             : pane.processArgv
               ? [{ argv: pane.processArgv }]
@@ -442,8 +446,8 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
                 ? [{ argv: ['/bin/bash'] }]
                 : pane.agent
                   ? [{ argv: [pane.agent, ...(pane.args ?? [])] }]
-                  : [];
-          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: pane.shellPid ?? 900_000, foreground_process_group_id: shell ? (pane.shellPid ?? 900_000) : 900_001, foreground_processes: foreground } };
+                  : []);
+          return { type: 'pane_process_info', process_info: { pane_id: pane.pane_id, shell_pid: pane.shellPid ?? 900_000, foreground_process_group_id: shell ? (pane.shellPid ?? 900_000) : (pane.foregroundGroup ?? 900_001), foreground_processes: foreground } };
         }
         case 'agent.send_keys': {
           const pane = panes.get(String(params['target']));

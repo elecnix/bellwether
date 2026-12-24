@@ -1724,7 +1724,7 @@ export async function daemonResume(request: { target: string; herdrSocket?: stri
   const home = options.home ?? bellwetherHome();
   const socketPath = options.socketPath ?? process.env['BELLWETHER_DAEMON_SOCKET'] ?? defaultDaemonSocket(home);
   await ensureDaemon(home, socketPath, options.entry, options.log);
-  const line = formatRequest({ type: 'resume', id: 'resume1', target: request.target, ...(request.herdrSocket ? { herdrSocket: request.herdrSocket } : {}), ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
+  const line = formatRequest({ type: 'resume', id: 'resume1', target: request.target, ...(request.herdrSocket ? { herdrSocket: request.herdrSocket } : {}), ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}), commandPid: process.pid });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const reply = await askOnce(socketPath, line, options.timeoutMs ?? RESUME_TIMEOUT_MS);
     if (reply.type === 'result' && reply.retry) {
@@ -1764,6 +1764,7 @@ export async function daemonConsult(request: { target: string; from?: string; pa
     ...(request.childId ? { childId: request.childId } : {}),
     ...(request.herdrSocket ? { herdrSocket: request.herdrSocket } : {}),
     ...(request.label ? { label: request.label } : {}),
+    commandPid: process.pid,
   });
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const reply = await askOnce(socketPath, line, options.timeoutMs ?? RESUME_TIMEOUT_MS);

@@ -47,6 +47,16 @@ export function foregroundArgvOf(reply: unknown): string[][] {
   });
 }
 
+/** The program that leads the pane's foreground group, by the name herdr gives it. Its arguments can hold private text, so nothing reads them here. */
+export function foregroundProgramOf(reply: unknown): { pid: number; name?: string } | undefined {
+  const group = processInfoOf(reply)?.foregroundGroup;
+  if (group === undefined) return undefined;
+  const list = ((reply as Record<string, unknown>)['process_info'] as Record<string, unknown>)['foreground_processes'];
+  const leader = (Array.isArray(list) ? list : []).find((entry) => typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>)['pid'] === group) as Record<string, unknown> | undefined;
+  const name = typeof leader?.['name'] === 'string' ? leader['name'].replace(/\p{C}/gu, '').trim().slice(0, 64) : '';
+  return { pid: group, ...(name ? { name } : {}) };
+}
+
 export function processInfoOf(reply: unknown): ProcessInfo | undefined {
   const info = typeof reply === 'object' && reply !== null ? (reply as Record<string, unknown>)['process_info'] : undefined;
   if (typeof info !== 'object' || info === null) return undefined;

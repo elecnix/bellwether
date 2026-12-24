@@ -639,6 +639,10 @@ export interface RestartOptions {
   paneGone?: boolean;
   /** Set when the caller just closed the session's pane itself, so its harness may still be on its way out. */
   justClosed?: boolean;
+  /** The pane of the session that the caller closed itself, which herdr confirmed, so the start doesn't ask about it. */
+  closedPane?: string | undefined;
+  /** The process of the command that asks for the start, which can run in the session's own old pane. */
+  commandPid?: number | undefined;
   /**
    * For a consultation: the session comes back to answer questions, not as
    * the work it was retired from, so it reads no notice about a launch nobody
@@ -2404,7 +2408,8 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // A harness that waits at a startup question runs without a session name, so
   // the checks above miss it, and starting the session would open a second copy
   // (issue #1024). A live pane is this restart's to quit, so nothing asks about it.
-  const lastPane = live ? undefined : await lastPaneRefusal(client, lastPaneOf(record), plan.session);
+  const recorded = lastPaneOf(record);
+  const lastPane = live || (recorded && recorded === options.closedPane) ? undefined : await lastPaneRefusal(client, recorded, plan.session, { commandPid: options.commandPid });
   if (lastPane) throw new RestartRefused(lastPane);
   if (live) {
     // The pane on the record must still be this session, or closing it would
@@ -2608,9 +2613,10 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   } catch (error) {
     startup?.close();
     helloWatch.abort();
-    if (opened) await undoFailedStart(client, opened, error);
+    const left = opened ? await undoFailedStart(client, opened, error) : undefined;
+    const mayStillRun = inPlace || left ? newPane : undefined;
     const message = (error as Error).message;
-    const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: plan.session, error: message, reopen: bringBack };
+    const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(mayStillRun ? { mayStillRun } : {}), ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: plan.session, error: message, reopen: bringBack };
     mutateParent(record.id, (parentRecord) => {
       delete parentRecord.paneId;
       parentRecord.restartFailed = failure;

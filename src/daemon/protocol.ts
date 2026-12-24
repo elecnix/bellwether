@@ -432,6 +432,8 @@ export interface KnowledgeConsultRequest {
   herdrSocket?: string;
   /** The tab label, when the card's folder names none. */
   label?: string;
+  /** The process of the command that asks. A daemon that predates the field ignores it, and refuses the command in the session's own old pane. */
+  commandPid?: number;
 }
 
 /**
@@ -1359,6 +1361,8 @@ export interface ResumeRequest {
    * record keeps it.
    */
   cwd?: string;
+  /** The process of the command that asks. A daemon that predates the field ignores it, and refuses the command in the session's own old pane. */
+  commandPid?: number;
 }
 
 /**
@@ -2047,6 +2051,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** The pid a command gives of itself, left out unless it can be one. */
+function commandPidOf(value: Record<string, unknown>): { commandPid?: number } {
+  const pid = value['commandPid'];
+  return typeof pid === 'number' && Number.isInteger(pid) && pid > 1 ? { commandPid: pid } : {};
+}
+
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -2274,7 +2284,7 @@ export function parseRequest(line: string): DaemonRequest {
       const childId = text(value['childId']);
       const herdrSocket = text(value['herdrSocket']);
       const label = text(value['label']);
-      return { type: 'knowledge-consult', id, target, ...(from ? { from } : {}), ...(paneId ? { paneId } : {}), ...(childId ? { childId } : {}), ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}) };
+      return { type: 'knowledge-consult', id, target, ...(from ? { from } : {}), ...(paneId ? { paneId } : {}), ...(childId ? { childId } : {}), ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}), ...commandPidOf(value) };
     }
     case 'adopt': {
       const id = text(value['id']);
@@ -2588,7 +2598,7 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !target) throw new ProtocolError('invalid_resume', 'a resume request needs an id and a target');
       const herdrSocket = text(value['herdrSocket']);
       const label = text(value['label']);
-      return { type: 'resume', id, target, ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}) };
+      return { type: 'resume', id, target, ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}), ...commandPidOf(value) };
     }
     case 'crossing-copy': {
       const id = text(value['id']);

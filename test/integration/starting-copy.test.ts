@@ -5,6 +5,7 @@
 // session again from a card, with `bellwether resume`, as a consultation and with agent_restart.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
@@ -13,7 +14,7 @@ import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { newPluginToken, tokenHash } from '../../src/core/plugins.ts';
 import { lastPaneRefusal } from '../../src/core/pane-agent.ts';
 import { emptyParent, mutateParent, readParent, saveParent } from '../../src/core/registry.ts';
-import { runAgentRestart } from '../../src/core/restart.ts';
+import { restartParent, runAgentRestart } from '../../src/core/restart.ts';
 import { resumeSession } from '../../src/core/session-resume.ts';
 import { store } from '../../src/core/store/index.ts';
 import { daemonConsult, daemonPluginGrant, daemonResume } from '../../src/daemon/client.ts';
@@ -95,7 +96,7 @@ async function starting(t: test.TestContext) {
   delete naming.sessionReportsAfterMs;
   const pane = world.panes.get(readParent(record.id)?.paneId ?? '');
   assert.ok(pane && !pane.agent_session, 'the record names the pane it opened, and herdr named no session there');
-  return { place: { world, pane, moved, mute: (method, times = Number.POSITIVE_INFINITY) => void muted.set(method, times) } satisfies Place, record, direct, first, inbox, command, consult, restart, starts };
+  return { place: { world, pane, moved, mute: (method, times = Number.POSITIVE_INFINITY) => void muted.set(method, times) } satisfies Place, record, direct, socketPath, herdr: fake.socketPath, first, inbox, command, consult, restart, starts };
 }
 
 /** What the pane of the first start shows by the time somebody asks again. */
@@ -111,7 +112,7 @@ const STAYS: readonly { name: string; then: (place: Place) => void; says: RegExp
     says: /named no session/,
   },
   { name: 'its harness quit, and another agent runs in the pane that herdr has not named yet', then: ({ pane }) => Object.assign(pane, { agent: 'codex', args: [] }), says: /named no session/ },
-  { name: 'herdr has not recognized the program in it', then: ({ pane }) => { delete pane.agent; pane.agent_status = 'unknown'; pane.foreground = 'program'; }, says: /named no session/ },
+  { name: 'herdr has not recognized the program in it', then: ({ pane }) => { delete pane.agent; pane.agent_status = 'unknown'; pane.foreground = 'program'; }, says: /a program herdr didn't name \(process 900001\) runs in pane .*named no session/ },
   { name: 'herdr does not say what runs in its pane', then: ({ mute }) => mute('pane.process_info'), says: /herdr/ },
   { name: 'herdr does not say whether its pane is there', then: ({ mute }) => mute('pane.get'), says: /herdr/ },
 ];
@@ -223,4 +224,74 @@ test('a resume starts the session after one failed answer about its last pane', 
   it.place.mute('pane.process_info', 1);
   const answer = await it.command();
   assert.equal(it.starts(), 2, answer);
+});
+
+/** The session's harness has quit, and somebody typed a command at the shell of its pane, which has the foreground while it waits. */
+function typedThere(pane: FakePane, group: number): void {
+  delete pane.agent;
+  Object.assign(pane, { agent_status: 'unknown', foreground: 'program', foregroundGroup: group, processes: [{ pid: group, name: 'node' }] });
+}
+
+for (const how of ['bellwether resume', 'a consultation'] as const) {
+  test(`${how} typed in the session's own old pane starts the session`, { timeout: 30_000 }, async (t) => {
+    const it = await starting(t);
+    typedThere(it.place.pane, process.pid);
+    const answer = await ask(how, it, '');
+    assert.equal(it.starts(), 2, answer);
+    assert.match(answer, STARTED);
+  });
+
+  test(`${how} run by a harness from its shell tool in that pane is refused`, { timeout: 30_000 }, async (t) => {
+    const it = await starting(t);
+    // The harness leads the group, and the command is one of the processes in it.
+    Object.assign(it.place.pane, { processes: [{ pid: 900_001, name: 'pi' }, { pid: process.pid, name: 'node' }] });
+    const answer = await ask(how, it, '');
+    assert.equal(it.starts(), 1, answer);
+    assert.match(answer, /pi \(process 900001\) runs in pane/);
+  });
+}
+
+test('a command that does not name its process is refused in that pane, as an older one is', { timeout: 30_000 }, async (t) => {
+  const it = await starting(t);
+  typedThere(it.place.pane, process.pid);
+  const answer = await new Promise<string>((resolve, reject) => {
+    const socket = net.connect(it.socketPath, () => socket.write(`${JSON.stringify({ type: 'resume', id: 'r1', target: it.record.id, herdrSocket: it.herdr })}\n`));
+    let heard = '';
+    socket.on('data', (data) => {
+      heard += String(data);
+      if (heard.includes('\n')) { socket.end(); resolve(heard); }
+    });
+    socket.on('error', reject);
+  });
+  assert.equal(it.starts(), 1, answer);
+  assert.match(answer, /named no session/);
+});
+
+test('the refusal names an editor in the pane without its arguments, and the start goes through once the editor quit', { timeout: 60_000 }, async (t) => {
+  const it = await starting(t);
+  const { pane } = it.place;
+  delete pane.agent;
+  Object.assign(pane, { agent_status: 'unknown', foreground: 'program', processes: [{ pid: 900_001, name: 'vim', argv: ['vim', '-c', 'set backup', '/example/private-notes.txt', '--example-token=example-value'] }] });
+  const refused = await it.command();
+  assert.equal(it.starts(), 1, refused);
+  assert.match(refused, new RegExp(`vim \\(process 900001\\) runs in pane ${pane.pane_id}, where session \\S+ last ran`));
+  assert.doesNotMatch(refused, /private-notes|example-token|example-value|set backup/);
+  assert.match(refused, /goes through once that program has quit, the pane has closed or herdr names another session there/);
+  delete pane.processes;
+  pane.foreground = 'shell';
+  const answer = await it.command();
+  assert.equal(it.starts(), 2, answer);
+});
+
+test('a start skips the pane its caller closed, and no other', { timeout: 60_000 }, async (t) => {
+  for (const closed of ['its own', 'another']) {
+    await t.test(closed, async (t) => {
+      const it = await starting(t);
+      const paneId = it.place.pane.pane_id;
+      it.place.mute('pane.get');
+      const outcome = await restartParent(it.direct, it.record.id, HOOKS, { paneGone: true, closedPane: closed === 'its own' ? paneId : 'w9:p9' }).then(() => '', (error: Error) => error.message);
+      assert.equal(it.starts(), closed === 'its own' ? 2 : 1, outcome);
+      if (closed === 'another') assert.match(outcome, /herdr could not say what runs in pane/);
+    });
+  }
 });

@@ -368,7 +368,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // A pane the resume keeps belongs to the child already, so a failed resume
   // has no pane of its own to undo there (issue #420).
   let keptPane = false;
-  const undo = (failure: unknown): Promise<void> => (keptPane ? Promise.resolve() : undoFailedStart(client, opened, failure));
+  const undo = (failure: unknown): Promise<unknown> => (keptPane ? Promise.resolve() : undoFailedStart(client, opened, failure));
   try {
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.

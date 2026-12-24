@@ -318,6 +318,37 @@ test('a crossing that fails after the stop, and cannot start the session here ag
   assert.ok(world.panes.get(readParent(record.id)?.paneId ?? '')?.agent);
 });
 
+// The crossing closed the pane itself, so the undo has nothing to ask about it.
+test('a crossing that fails after the stop starts the session here again though herdr says nothing about the pane it closed', async (t) => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-silent-'));
+  writeSession();
+  const world = fakeWorld('w1');
+  const fake = await startFakeHerdr({ respond: (request) => (request.method === 'pane.get' && request.params['pane_id'] === 'w1:p1' ? { error: { code: 'internal', message: 'herdr is starting' } } : world.respond(request)) });
+  world.emit = (frame) => fake.send(frame);
+  t.after(() => fake.stop());
+  world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, cwd: CWD });
+  const record = parentRecord({ host: hostName(), workspaceId: 'w1' });
+  const base = deps(fakeFar(), fakeTarget());
+  let exports = 0;
+  const broken: ParentCrossDeps = {
+    ...base,
+    clientFor: async () => new HerdrClient({ socketPath: fake.socketPath }),
+    endpointFor: (host) => {
+      const end = base.endpointFor(host);
+      if (host !== LOCAL_HOST) return end;
+      return { ...end, exportSession: async (ask) => {
+        exports += 1;
+        if (exports > 1) throw new Error('the session could not be read again');
+        return end.exportSession(ask);
+      } };
+    },
+  };
+  await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), /could not be read again.*Nothing was released/);
+  assert.equal(world.panes.has('w1:p1'), false, 'the crossing closed the pane');
+  const after = readParent(record.id) as ParentRecord;
+  assert.ok(world.panes.get(after.paneId ?? '')?.agent, `the session runs here again: ${JSON.stringify(after.paneId)}`);
+});
+
 // model: HRelease ran, so the source cannot undo; the mark and the failure line are what stays.
 test('a destination that fails after the release leaves a readable tombstone that names it', async () => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-takefail-'));

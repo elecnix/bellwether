@@ -27,12 +27,14 @@
 \*                 the refusal replaces it, and no rival sees the start   OneCopy
 \*   LooksAtPane   a root's start asks herdr about the pane on its record,
 \*                 and refuses while an unnamed program runs in it        OneCopy
+\*   NamesLeft     a root's failed start names the pane where its harness
+\*                 may still run, for the next start to look at          OneCopy
 EXTENDS Integers, FiniteSets
 
-CONSTANTS PluginKeeps, Look, TellsPane, RivalLooks, PersonsTime, KeepsMark, LooksAtPane, MaxCrash, MaxPane
+CONSTANTS PluginKeeps, Look, TellsPane, RivalLooks, PersonsTime, KeepsMark, LooksAtPane, NamesLeft, MaxCrash, MaxPane
 
 VARIABLES up, crashes, phase, kept, mark, pane, opened, heard,
-  record,  \* The pane a child's record names as live, 0 for none, stale until a daemon notes the end. A root's record gets it once its start is over, and keeps it.
+  record,  \* The pane a child's record names as live, 0 for none, stale until a daemon notes the end. A root's record gets it once its start is over, and keeps it. A root's failed start leaves the pane its harness may still run in.
   rival,   \* 0 until the rival asks, then the pane it opened, or -1 when it was refused.
   again    \* The new request a person makes once the card said `cut off`: 0, its pane, or -1 refused with nothing running.
 
@@ -133,6 +135,15 @@ Fail ==
   /\ Settle("refused")
   /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, world>>
 
+\* A root's harness stops on a question, so its start fails. The undo closes the pane, or leaves it open when
+\* somebody moved it, herdr did not say where it is, or the close failed. A kept pane stays open too.
+FailAsking ==
+  /\ ~TellsPane /\ up /\ phase = "sent" /\ pane[opened] = "starting"
+  /\ Settle("refused")
+  /\ \/ pane' = [pane EXCEPT ![opened] = "gone"] /\ record' = 0
+     \/ pane' = pane /\ record' = IF NamesLeft THEN opened ELSE 0
+  /\ UNCHANGED <<up, crashes, kept, opened, heard, rival, again>>
+
 \* The plugin hears the outcome its key holds, and drops the request it kept.
 Hear ==
   /\ up /\ phase = "idle" /\ mark \in Final /\ heard = "nothing"
@@ -194,7 +205,7 @@ NoteExit ==
   /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, rival, again>>
 
 Next ==
-  \/ Begin \/ RefuseEarly \/ OpenTab \/ TellPane \/ SendStart \/ ShowSession \/ Finish \/ Fail \/ Hear
+  \/ Begin \/ RefuseEarly \/ OpenTab \/ TellPane \/ SendStart \/ ShowSession \/ Finish \/ Fail \/ FailAsking \/ Hear
   \/ ClosePane \/ Stop \/ Start \/ Rival \/ Again \/ NoteExit
 
 Spec == Init /\ [][Next]_vars

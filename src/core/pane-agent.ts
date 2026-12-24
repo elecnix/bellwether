@@ -173,7 +173,7 @@ function betweenRuns(child: ChildRecord, now = Date.now()): boolean {
   return now - Date.parse(child.resumedAt ?? child.startedAt) < START_GRACE_MS;
 }
 
-/** Whether a child's record says it runs though nothing does: its pane has closed, or shows its shell. Only a clear answer from the herdr that has the pane counts. */
+/** Whether a child's record says it runs though nothing does: its pane has closed, or shows its shell. Only a clear answer counts. */
 async function endedUnrecorded(client: HerdrClient, parent: ParentRecord, child: ChildRecord, session: string, signal?: AbortSignal): Promise<boolean> {
   if (betweenRuns(child)) return false;
   const herdr = linkOf(child, parent);

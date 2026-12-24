@@ -444,7 +444,7 @@ export interface RestartFailure {
   reopen: string;
   /** Set once the parent has received the event about it. */
   told?: boolean;
-  /** Set when `agent_spawn` with `resume` or a consultation failed, so no reader calls it a restart. */
+  /** Set when `agent_spawn` with `resume` failed, or a consultation that goes through it, so no reader calls it a restart. */
   start?: true;
 }
 

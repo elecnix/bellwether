@@ -3787,7 +3787,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           Object.assign(parentRecord, ownPaneFields(hello));
           delete parentRecord.paneEnd;
           delete parentRecord.disconnectedAt;
-          failureSettles(parentRecord, 'hello');
+          // A shell's `bellwether` command says hello as the session too, and offers no tools.
+          if (hello.accepts?.includes('tools')) failureSettles(parentRecord, 'hello');
           // A record an older daemon wrote for a refused session may claim the child and its pane.
           if (refusal) {
             delete parentRecord.childId;

@@ -4,9 +4,11 @@
 // start, the harnesses are real processes, and herdr refuses each new tab, so
 // a start that goes ahead shows as a tab it asked for.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { daemonLogPath } from '../../src/core/daemon-record.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { newKnowledgeEntry } from '../../src/core/knowledge.ts';
@@ -42,6 +44,7 @@ const RUNNING: Readonly<Record<string, (space: Room, at: Places) => Promise<unkn
 };
 
 const STILL_RUNS = /still runs/;
+const CLI = path.resolve(import.meta.dirname, '../../src/cli.ts');
 
 for (const [how, start] of Object.entries(STARTS)) {
   for (const [evidence, runs] of Object.entries(RUNNING)) {
@@ -482,8 +485,12 @@ test("only a session's own hello clears the pane its failed start left open", as
   mutateParent(record.id, (parentRecord) => void (parentRecord.restartFailed = { at: new Date().toISOString(), oldPane: '', session: OUTSIDE, error: 'an example failure', reopen: 'an example command', mayStillRun: 'w1:p20', start: true }));
   await space.say(CLEARED, at.harness, { paneId: CHILD.pane });
   assert.equal(readParent(record.id)?.restartFailed?.mayStillRun, 'w1:p20', "another session's hello leaves it");
+  // The command says hello under the session's identity.
+  const listed = await promisify(execFile)(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, 'list', '--parent', record.id], { env: process.env });
+  assert.match(listed.stdout, /\S/, 'the command got its answer from the daemon');
+  assert.equal(readParent(record.id)?.restartFailed?.mayStillRun, 'w1:p20', "a shell command's hello leaves it");
   await space.say(OUTSIDE, at.outside);
-  assert.equal(readParent(record.id)?.restartFailed, undefined);
+  assert.equal(readParent(record.id)?.restartFailed, undefined, "the session's own adapter clears it");
 });
 
 test('a consultation a parent on another machine asks for starts nothing while herdr names no session', async (t) => {

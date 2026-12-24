@@ -12,6 +12,7 @@
 // parent last held every report that waited there. `bellwether doctor` and
 // the daemon log both show it, and a parent's reads of a remote child's
 // transcript go over the same connection.
+import { cutStart } from '../core/cut-text.ts';
 import { parseHandles, type HandleAsk } from '../core/handle-ask.ts';
 import { parseGatewayReport, type GatewayReport } from '../core/gateway.ts';
 import { RELAY_DEPTH_FORWARD, RELAY_SELF_COMPACT, RELAY_SELF_RESTART, RELAY_VERDICT, RELAY_VERDICT_ENDS } from '../core/tool-names.ts';
@@ -1103,7 +1104,7 @@ export class RelayLinks {
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', (chunk: string) => this.read(link, child, chunk));
         child.stderr.on('data', (chunk: Buffer) => {
-          link.stderr = `${link.stderr}${chunk.toString('utf8')}`.slice(-2_000);
+          link.stderr = cutStart(`${link.stderr}${chunk.toString('utf8')}`, 2_000);
         });
         child.on('error', (error) => this.lost(link, child, { kind: 'error', reason: `ssh could not start: ${error.message}` }));
         child.on('close', (code, signal) => this.lost(link, child, this.why(link, profile.target, code, signal)));

@@ -49,6 +49,7 @@
 // under `teleports`, keep the facts its start saw. The message that carried
 // it stays on the record, and a read that lands after the start counts: the
 // brief's state reads both, in `briefState`.
+import { cutText } from './cut-text.ts';
 import { updateChild } from './registry.ts';
 import type { MessageOutcome } from './send.ts';
 import type { BriefDelivery, ChildBrief, ChildMessage, ChildRecord } from './types.ts';
@@ -196,7 +197,7 @@ const PREVIEW = 80;
 
 export function preview(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim();
-  return line.length > PREVIEW ? `${line.slice(0, PREVIEW - 1)}…` : line;
+  return line.length > PREVIEW ? `${cutText(line, PREVIEW - 1)}…` : line;
 }
 
 function keep(child: ChildRecord, message: ChildMessage): void {

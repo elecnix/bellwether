@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cutText } from './cut-text.ts';
 import type { ActivityEvent } from './turn-clock.ts';
 import type { ChildSession } from './types.ts';
 
@@ -659,7 +660,7 @@ function detailOf(input: Record<string, unknown> | undefined): string | undefine
     const value = input[field];
     if (typeof value !== 'string' || !value.trim()) continue;
     const line = value.replace(/\s+/gu, ' ').trim();
-    return line.length > DETAIL_LIMIT ? `${line.slice(0, DETAIL_LIMIT - 1)}…` : line;
+    return line.length > DETAIL_LIMIT ? `${cutText(line, DETAIL_LIMIT - 1)}…` : line;
   }
   return undefined;
 }

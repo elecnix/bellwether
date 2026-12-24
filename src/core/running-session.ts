@@ -22,10 +22,13 @@ import type { HerdrClient } from './herdr-client.ts';
 import { HerdrApiError } from './herdr-client.ts';
 import { placeInPane } from './child-identity.ts';
 import { harnessFor } from './harnesses/index.ts';
+import { hostOf, LOCAL_HOST } from './machine.ts';
 import { sameSession } from './pane-fate.ts';
 import { QUIT_TIMEOUT_MS } from './pane-reuse.ts';
 import { processParents, stillRuns } from './process-start.ts';
+import { listParents } from './registry.ts';
 import { processInfoOf } from './start-check.ts';
+import type { ChildRecord, ParentRecord } from './types.ts';
 
 /** A connection of a session to this daemon whose hello named the process of its harness. */
 export interface SessionConnection {
@@ -160,4 +163,19 @@ export async function runningRefusal(client: HerdrClient, ask: RunningAsk): Prom
 
 function describe(found: readonly Found[]): string {
   return found.map(({ pid, cwd, seen }) => `process ${pid}${cwd ? ` in folder ${cwd}` : ''} (${seen.join(', and ')})`).join(', and ');
+}
+
+/** The running child on this machine whose record names a session, in any registry but `own`. */
+export function runningChildNaming(session: string, own?: string): { parent: ParentRecord; child: ChildRecord } | undefined {
+  for (const parent of listParents()) {
+    if (parent.id === own) continue;
+    const child = parent.children.find((entry) => !entry.exitedAt && hostOf(entry) === LOCAL_HOST && sameSession(entry.session?.value, session));
+    if (child) return { parent, child };
+  }
+  return undefined;
+}
+
+/** What a start says when a running child's record names the session, which says nothing of whether the session runs (issue #1028). */
+export function childNamingText({ parent, child }: { parent: ParentRecord; child: ChildRecord }, session: string): string {
+  return `the record of ${child.name} (child ${child.id}) still names session ${session}, so Bellwether did not start it without that child id. That record has the child running in pane ${child.paneId || '(none)'}, which says nothing of whether that session runs. Its parent, session ${parent.id}, acts on the child.`;
 }

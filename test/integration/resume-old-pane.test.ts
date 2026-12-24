@@ -12,12 +12,12 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
 import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
-import { restartFailureLines } from '../../src/core/restart.ts';
+import { restartFailureLines, restartParent } from '../../src/core/restart.ts';
 import { resumeSession } from '../../src/core/session-resume.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { Watcher } from '../../src/core/watcher.ts';
-import type { ChildRecord } from '../../src/core/types.ts';
+import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { harnessStarts, startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakePane } from '../fixtures/fake-world.ts';
@@ -36,6 +36,16 @@ async function rig(t: test.TestContext) {
   const spawn = (args: Record<string, unknown>): Promise<string> => runBellwetherTool(context, 'agent_spawn', args).catch((error: Error) => error.message);
   const child = (): ChildRecord | undefined => readParent(parentId)?.children[0];
   return { root, world, fake, client, parentId, spawn, child, starts: () => harnessStarts(fake).length };
+}
+
+type Rig = Awaited<ReturnType<typeof rig>>;
+
+/** A root session with a record of its own that names no pane, and its transcript. */
+function root(it: Rig): ParentRecord {
+  const transcript = claudeTranscriptPath('sess-root', it.root);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, '{}\n');
+  return saveParent(emptyParent('claude-code', 'sess-root', it.root, { workspaceId: 'w1', host: hostName(), machineId: localMachineId() }));
 }
 
 function worker(cwd: string, extra: Partial<ChildRecord> = {}): ChildRecord {
@@ -191,4 +201,72 @@ test('a resume by name starts nothing while herdr does not say what runs in the 
       assert.equal(Boolean(it.child()?.exitedAt), exited);
     });
   }
+});
+
+test('a session agent_spawn is still starting is not started a second time by bellwether resume', async (t) => {
+  const it = await rig(t);
+  const own = root(it);
+  let answer = '';
+  let asked: Promise<void> | undefined;
+  it.world.onStart = (pane) => {
+    if (asked) return;
+    // The harness is up, and herdr names no session for it yet.
+    const session = pane.agent_session;
+    setImmediate(() => {
+      const { screen, agent_status: status } = pane;
+      delete pane.agent_session;
+      Object.assign(pane, { screen: '', agent_status: 'unknown' });
+      asked = resumeSession(it.client, own.id, { sessionReportMs: 200 })
+        .catch((error: Error) => error.message)
+        .then((said) => {
+          answer = said;
+          Object.assign(pane, { screen, agent_status: status, ...(session ? { agent_session: session } : {}) });
+          it.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: pane.pane_id, agent_status: status, agent: 'claude' } });
+        });
+    });
+    asked = Promise.resolve();
+  };
+  const spawned = await it.spawn({ resume: 'sess-root', kind: 'claude', name: 'back', cwd: it.root });
+  await asked;
+  t.diagnostic(spawned);
+  assert.ok(answer, 'the resume was asked while the spawn was under way');
+  assert.equal(it.starts(), 1, `the resume started a second copy, and answered: ${answer}`);
+});
+
+test("agent_spawn with resume starts nothing beside another parent's running child that has the session", async (t) => {
+  const it = await rig(t);
+  root(it);
+  const other = saveParent(emptyParent('claude-code', 'example-other', it.root, { workspaceId: 'w1' }));
+  it.world.add({ ...PANE, agent: 'claude', agent_status: 'blocked' });
+  upsertChild(other.id, worker(it.root, { session: { kind: 'id', value: 'sess-root' } }));
+  const answer = await it.spawn({ resume: 'sess-root', kind: 'claude', name: 'mine', cwd: it.root });
+  assert.equal(it.starts(), 0, `it started a second copy, and answered: ${answer}`);
+  assert.match(answer, /the record of worker \(child child-worker\) still names session sess-root/);
+  assert.equal(it.child(), undefined, 'the refusal leaves no child record');
+});
+
+test('a spawn that fails leaves no record with the session it was to start', async (t) => {
+  const it = await rig(t);
+  const own = root(it);
+  it.world.onStart = (pane) => {
+    setImmediate(() => {
+      delete pane.agent_session;
+      Object.assign(pane, { screen: PERMISSION_DIMMED, agent_status: 'blocked' });
+    });
+  };
+  const failed = await it.spawn({ resume: 'sess-root', kind: 'claude', name: 'back', cwd: it.root });
+  assert.match(failed, /stopped on a question/);
+  assert.equal(it.child(), undefined);
+  delete it.world.onStart;
+  const then = await resumeSession(it.client, own.id, { sessionReportMs: 200 }).catch((error: Error) => error.message);
+  assert.equal(it.starts(), 2, `nothing stops the next start: ${then}`);
+});
+
+test("a crossing's undo brings its session back while a running child's record names it", async (t) => {
+  const it = await rig(t);
+  const own = root(it);
+  const other = saveParent(emptyParent('claude-code', 'example-other', it.root, { workspaceId: 'w1' }));
+  upsertChild(other.id, worker(it.root, { session: { kind: 'id', value: 'sess-root' } }));
+  await restartParent(it.client, own.id, { sessionReportMs: 200 }, { paneGone: true, justClosed: true, tellsSession: true });
+  assert.equal(it.starts(), 1, 'the undo closed that session itself, so it has to come back');
 });

@@ -2,7 +2,7 @@
 // a resume target (see spawn-resume.ts) opens a new tab on the host the child ran on, starts the harness with its
 // session's resume flag, and puts the new pane under the same child id. The
 // child's outbox entries and receipts are keyed by that id, so they continue.
-import { runningRefusal, type SessionConnections } from './running-session.ts';
+import { childNamingText, runningChildNaming, runningRefusal, type SessionConnections } from './running-session.ts';
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
@@ -246,7 +246,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   if (!existing && target.ownsWorktree) await refuseMainClaim({ name: target.name ?? 'The session', verb: 'resumed', host: target.host ?? LOCAL_HOST, dir: target.cwd }, options.remoteMainWorktree);
 
   // Refuse a second copy of a session that still runs, here or in any pane.
-  const panes = await client.agentList(signal);
+  let panes = await client.agentList(signal);
   if (existing && !existing.exitedAt) {
     const pane = panes.find((entry) => entry.paneId === existing.paneId);
     if (pane?.agent) throw new Error(`${existing.name} is still alive in pane ${existing.paneId}, so Bellwether refused to start a second copy. Talk to it with agent_send.`);
@@ -259,16 +259,25 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     const when = existing.retireOutcome ? `retirement removed it at ${existing.retiredAt}` : 'its retirement removed it, and the daemon stopped before it wrote the outcome';
     throw new Error(`${existing.name}'s working directory ${removedDir} no longer exists: ${when}, so Bellwether refused to resume the child there. Create it again, such as a worktree of the same branch, then resume.`);
   }
-  const holder = panes.find((pane) => holdsSession(pane, session));
-  if (holder) throw new Error(`Session ${session.value} is still alive in pane ${holder.paneId}${holder.name ? ` (${holder.name})` : ''}, so Bellwether refused to start a second copy.`);
+  const refuseHeld = (): void => {
+    const holder = panes.find((pane) => holdsSession(pane, session));
+    if (holder) throw new Error(`Session ${session.value} is still alive in pane ${holder.paneId}${holder.name ? ` (${holder.name})` : ''}, so Bellwether refused to start a second copy.`);
+  };
+  refuseHeld();
   // herdr shows only the sessions in its own panes. A child on another machine starts through that machine's herdr alone, which is not asked.
   if ((existing ? hostOf(existing) : (target.host ?? LOCAL_HOST)) === LOCAL_HOST) {
     const running = await runningRefusal(client, { kind, session: session.value, connections: options.connections, endedAt: existing?.exitedAt });
     if (running) throw new Error(`${lead} ${running}`);
+    // That check can wait for an old harness to leave, and somebody may have opened the session meanwhile.
+    panes = await client.agentList(signal);
+    refuseHeld();
   }
   // A session this parent never ran may have a record of its own, whose pane can hold it before herdr names it (issue #1024).
   let looked: readonly LookedRecord[] = [];
   if (!existing && (target.host ?? LOCAL_HOST) === LOCAL_HOST) {
+    // Another parent's child can have the session while herdr names none in its pane.
+    const naming = runningChildNaming(session.value);
+    if (naming) throw new Error(`${lead} ${childNamingText(naming, session.value)}`);
     const own = await lookAtOwnRecords(client, requireHarness(kind).harness, session.value, signal);
     if (own.refused) throw new Error(own.refused);
     looked = own.looked;
@@ -446,6 +455,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
         keepCrossing(child, marked);
       }
       runOpens(child, { paneId: tab.paneId, tabId: tab.tabId });
+      // A new child's record has the session before its harness starts, so another start of the session finds it (issue #1024).
+      if (!existing) sessionSeen(child, { kind: session.kind, value: session.value });
       tabLanded(child, tab);
       if (next) {
         next.brief.paneId = tab.paneId;

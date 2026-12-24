@@ -53,7 +53,7 @@
 // The mid-turn rule: never restart a pane that is mid-turn unless the target
 // is the caller. For another target the actor waits for herdr to report idle
 // or done, with a bounded timeout, and refuses when the wait runs out.
-import { runningRefusal, type SessionConnections } from './running-session.ts';
+import { childNamingText, runningChildNaming, runningRefusal, type SessionConnections } from './running-session.ts';
 import { holderOf, NotASession, requireSession, sessionOf as holderSessionOf, type SessionHolder } from './holder.ts';
 import { reachedModel } from './delivery.ts';
 import { AuthorityConflict, acquired, heldByAdoption, refusal, requireAuthority } from './authority.ts';
@@ -2395,10 +2395,25 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   const live = record.paneId && !options.paneGone ? agents.find((pane) => pane.paneId === record.paneId) : undefined;
   // The session running in a pane its record does not name is not this
   // daemon's to close, and starting it again would make a second copy.
-  const elsewhere = agents.find((pane) => pane.paneId !== live?.paneId && (sameSessionValue(pane.agentSessionId, plan.session) || sameSessionValue(pane.agentSessionId, plan.sessionValue)));
-  if (elsewhere) throw new RestartRefused(`session ${record.id} already runs in pane ${elsewhere.paneId} (workspace ${elsewhere.workspaceId}), not in pane ${record.paneId ?? '(none)'} that its record names, so agent_restart closed nothing and started nothing. The daemon follows it to pane ${elsewhere.paneId} on its next pass.`);
+  const refuseElsewhere = (): void => {
+    const elsewhere = agents.find((pane) => pane.paneId !== live?.paneId && (sameSessionValue(pane.agentSessionId, plan.session) || sameSessionValue(pane.agentSessionId, plan.sessionValue)));
+    if (elsewhere) throw new RestartRefused(`session ${record.id} already runs in pane ${elsewhere.paneId} (workspace ${elsewhere.workspaceId}), not in pane ${record.paneId ?? '(none)'} that its record names, so agent_restart closed nothing and started nothing. The daemon follows it to pane ${elsewhere.paneId} on its next pass.`);
+  };
+  refuseElsewhere();
   const running = await runningRefusal(client, { kind: plan.kind, session: plan.session, connections: hooks.connections, pane: live?.paneId, endedAt: options.justClosed ? new Date().toISOString() : record.restartFailed?.at });
   if (running) throw new RestartRefused(running);
+  // That check can wait for an old harness to leave, and somebody may have opened the session meanwhile.
+  if (!live) {
+    try {
+      agents = await client.agentList();
+    } catch (error) {
+      throw new RestartRefused(`herdr could not list its agents, so Bellwether cannot tell whether session ${record.id} runs by now and started nothing: ${(error as Error).message}`);
+    }
+    refuseElsewhere();
+  }
+  // `bellwether resume` asks this itself, and agent_restart acts on the child. A crossing's undo has to bring its own session back.
+  const naming = options.consult ? runningChildNaming(plan.session, record.id) : undefined;
+  if (naming) throw new RestartRefused(childNamingText(naming, plan.session));
   // A pane this daemon's herdr does not list, on a record that reports no end
   // for it, may run under another herdr session (a separate herdr server),
   // where this daemon can neither see nor quit it. Starting it here would make

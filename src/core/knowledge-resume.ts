@@ -29,7 +29,9 @@ import type { MovableHarness } from './move-plan.ts';
 import type { HarnessSession } from './resume.ts';
 import { sameMachine } from './machine-identity.ts';
 import { localEndpoint } from './move-endpoint.ts';
+import { lookAtOwnRecords } from './pane-agent.ts';
 import { RELAY_SCHEMA, removeRelayRecord, saveRelayRecord } from './relay-records.ts';
+import { childNamingText, runningChildNaming } from './running-session.ts';
 import { restartForRelay, type RelayRestartAnswer, type RelayRestartRecord, type RestartHooks } from './restart.ts';
 import type { ParentRecord } from './types.ts';
 import { resumeChild } from './resume.ts';
@@ -560,6 +562,11 @@ export async function knowledgeResumeForRelay(deps: RelayConsultDeps, ask: Relay
   const probe = await probeConsultation(client, entry, { ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.acceptUndescribed ? { acceptUndescribed: true } : {}), here }, canStart);
   const refusal = refusalOf(knowledgeResumePlan(probe.facts), name, entry.key);
   if (refusal) return { resumed: false, reason: refusal };
+  // herdr can name no session in the pane yet, so the records on this machine say where the session may run (issue #1024).
+  const naming = runningChildNaming(entry.card.session);
+  const own = naming ? undefined : await lookAtOwnRecords(client, harnessNamed(entry.card.kind)?.harness ?? entry.card.kind, entry.card.session);
+  const held = naming ? childNamingText(naming, entry.card.session) : own?.refused;
+  if (held) return { resumed: false, reason: `${name} (${entry.key}) was not resumed: ${held}` };
 
   const at = new Date().toISOString();
   const cardDir = entry.card.cwd;

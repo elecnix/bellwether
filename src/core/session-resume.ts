@@ -14,7 +14,7 @@
 // already runs in a pane, which agent_restart restarts in place instead. The
 // start itself is a parent restart with no pane to close, so it holds the same
 // lock and leaves the same `restartFailed` line when the harness does not come up.
-import { runningRefusal } from './running-session.ts';
+import { childNamingText, runningChildNaming, runningRefusal } from './running-session.ts';
 import { requireSession, sessionOf } from './holder.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,9 +26,8 @@ import { listParents, mutateParent } from './registry.ts';
 import { restartParent, type RestartHooks } from './restart.ts';
 import { hostName, herdrLink } from './spawn.ts';
 import { kindOfHarness, requireHarness } from './harnesses/index.ts';
-import { LOCAL_HOST, hostOf } from './machine.ts';
 import { localMachineId, sameMachine } from './machine-identity.ts';
-import type { ChildRecord, ParentRecord } from './types.ts';
+import type { ParentRecord } from './types.ts';
 
 /** A resume refused before anything opened, with what to do instead. */
 export class ResumeRefused extends Error {
@@ -72,16 +71,6 @@ function shortLabel(record: ParentRecord): string {
   const holder = requireSession(record, 'Labelling a resumed tab');
   const id = path.basename(holder.session, '.jsonl');
   return `${path.basename(record.cwd) || holder.harness}-${id.slice(-6)}`;
-}
-
-/** The running child on this machine whose record names a session that has a record of its own. */
-function runningChildNaming(session: string, own: string): { parent: ParentRecord; child: ChildRecord } | undefined {
-  for (const parent of listParents()) {
-    if (parent.id === own) continue;
-    const child = parent.children.find((entry) => !entry.exitedAt && hostOf(entry) === LOCAL_HOST && sameSession(entry.session?.value, session));
-    if (child) return { parent, child };
-  }
-  return undefined;
 }
 
 export interface ResumeOptions {
@@ -136,10 +125,9 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   const pointer = naming ? ` The record of ${naming.child.name} (child ${naming.child.id}) names this session.${parentOf}` : '';
   if (holder) throw new ResumeRefused(`session ${record.id} already runs in pane ${holder.paneId} (workspace ${holder.workspaceId}), so Bellwether opened nothing: a second copy would share its session. Restart it there with agent_restart.${pointer}\nherdr link: ${herdrLink('pane', holder.paneId)}`);
   if (naming) {
-    const { child } = naming;
     const refusal = await runningRefusal(client, { kind: kindOfHarness(harness), session, connections: hooks.connections });
     if (refusal) throw new ResumeRefused(`session ${record.id} was not resumed: ${refusal}${pointer}`);
-    throw new ResumeRefused(`the record of ${child.name} (child ${child.id}) still names session ${session}, so Bellwether did not resume it by its own record, without the child id. That record has the child running in pane ${child.paneId || '(none)'}, which says nothing of whether that session runs.${parentOf}`);
+    throw new ResumeRefused(childNamingText(naming, session));
   }
 
   // Whether something still runs in the pane the record names is the start's to ask, under its lock (issue #1024).

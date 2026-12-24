@@ -254,10 +254,9 @@ A resume of a child by its name looks at the pane on the child's record too. It 
 A harness can run without a name in herdr, a process file or a connection to the daemon. A start can then open a second copy in these cases:
 
 - A failed `agent_spawn` with `resume` left its pane open, and the session has no record on this machine. Read the error for that pane.
-- `agent_spawn` with `resume` is still starting the session as a new child.
-- A parent on another machine asks for a consultation, which starts without a look at the pane.
-- A running child's record names the session, and the start is neither `bellwether resume` nor one from the inbox.
-- Somebody opened the session in another pane while the start waited, for up to 20 s, for the old harness to leave.
+- `agent_spawn` with `resume` starts the session as a new child, and another start of it begins before that child has its tab.
+- A parent on another machine started a consultation of the session here, and its harness waits at a question ([#1036](https://github.com/elecnix/bellwether/issues/1036)).
+- A move or a teleport that failed brings its session back, and the record of another running child names that session.
 
 Starting is a parent restart with no pane to close. It takes the same lock and writes the same `restartFailed` line when the harness doesn't come up.
 

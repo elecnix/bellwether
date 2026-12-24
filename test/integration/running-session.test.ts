@@ -17,7 +17,7 @@ import { hostName } from '../../src/core/spawn.ts';
 import { store } from '../../src/core/store/index.ts';
 import type { ParentRecord } from '../../src/core/types.ts';
 import { scheduleDeps } from '../../src/daemon/schedule-act.ts';
-import { readParent, updateChild } from '../../src/core/registry.ts';
+import { emptyParent, mutateParent, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
 import { processStartTime } from '../../src/core/process-start.ts';
 import { CHILD, CHILD_ID, CLEARED, OUTSIDE, PARENT, childEnds, childNow, ends, idOf, places, processFile, resumedByHand, room, type ProcessInfoAnswer, type Places, type Room } from '../fixtures/session-room.ts';
 import { until } from '../fixtures/until.ts';
@@ -328,6 +328,35 @@ test('a child that ended a moment ago comes back once its harness has left, 7 s 
   assert.throws(() => process.kill(at.harness, 0), 'its old harness had left before Bellwether asked for a tab');
 });
 
+test('a start that waited for the old harness to leave sees a copy herdr came to name meanwhile', async (t) => {
+  const meanwhile = (space: Room, at: Places, session: string, pid: number): void => {
+    setTimeout(() => space.stranger('w1:p9', session, at.shell), 1_000);
+    setTimeout(() => process.kill(pid, 'SIGKILL'), 2_000);
+  };
+  await t.test('a child by its id', async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    await space.sayChild(at.harness);
+    space.transcript(CHILD.session);
+    childEnds(space, new Date());
+    meanwhile(space, at, CHILD.session, at.harness);
+    const answer = await space.tool('agent_spawn', { resume: CHILD_ID });
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, /w1:p9/);
+  });
+  await t.test('a root session after a failed start', async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    await space.say(OUTSIDE, at.outside);
+    space.transcript(OUTSIDE);
+    mutateParent(idOf(OUTSIDE), (record) => void (record.restartFailed = { at: new Date().toISOString(), oldPane: '', session: OUTSIDE, error: 'an example failure', reopen: 'an example command' }));
+    meanwhile(space, at, OUTSIDE, at.outside);
+    const answer = await space.resume(OUTSIDE);
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, /w1:p9/);
+  });
+});
+
 test('a restart replaces the harness in its own pane as before', async (t) => {
   const quit = 'agent.send_keys';
   await t.test('when that harness is the only copy', async (t) => {
@@ -404,6 +433,42 @@ const OTHER_WAYS: Readonly<Record<string, (t: test.TestContext, space: Room, at:
     return deps.spawn({ job, owner, tick: Date.now(), name: 'again', resume: { harness: 'claude-code', kind: 'claude', session: OUTSIDE, cwd: space.root } }).then((done) => JSON.stringify(done), (error: Error) => error.message);
   },
 };
+
+test('bellwether knowledge consult starts nothing beside a running child whose record has the session, while herdr names none', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  space.transcript(OUTSIDE);
+  updateChild(idOf(PARENT.session), CHILD_ID, (entry) => void Object.assign(entry, { session: { kind: 'id', value: OUTSIDE } }));
+  space.shows(undefined);
+  const answer = await space.consult(consultable(t, space, path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'projects', space.root.replace(/[^A-Za-z0-9]/g, '-'), `${OUTSIDE}.jsonl`)));
+  assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+  assert.match(answer, /orchestrator \(child c49dc49dc49dc49d\) still names session/);
+});
+
+test('a consultation a parent on another machine asks for starts nothing while herdr names no session', async (t) => {
+  const far = OTHER_WAYS['a consultation for a session on another machine'] as (t: test.TestContext, space: Room, at: Places) => Promise<string>;
+  await t.test("and a program runs in the pane of the session's own record", async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    space.transcript(OUTSIDE);
+    saveParent(emptyParent('claude-code', OUTSIDE, space.root, { paneId: CHILD.pane, workspaceId: 'w1', host: hostName(), machineId: localMachineId() }));
+    space.shows(undefined);
+    space.foreground(900_123);
+    const answer = await far(t, space, at);
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, /\(process 900123\) runs in pane w1:p1/);
+  });
+  await t.test('and the record of a running child has the session', async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    space.transcript(OUTSIDE);
+    updateChild(idOf(PARENT.session), CHILD_ID, (entry) => void Object.assign(entry, { session: { kind: 'id', value: OUTSIDE } }));
+    space.shows(undefined);
+    const answer = await far(t, space, at);
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, /orchestrator \(child c49dc49dc49dc49d\) still names session/);
+  });
+});
 
 for (const [how, start] of Object.entries(OTHER_WAYS)) {
   test(`${how} refuses a session that runs outside herdr`, async (t) => {

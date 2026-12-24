@@ -50,7 +50,11 @@ function herdrState(initial = WORKSPACES): { options: FakeHerdrOptions; tabs: Ma
       tabs.set(id, list);
       return { result: { type: 'tab_created', tab: { tab_id: tab, workspace_id: id }, root_pane: { pane_id: `${tab.replace(':t', ':p')}` } } };
     }
-    if (request.method === 'pane.get') return paneWhereOpened(request);
+    if (request.method === 'pane.get') {
+      // A pane whose tab isn't here has closed, as an ended child's has.
+      const tab = String(request.params['pane_id']).replace(':p', ':t');
+      return tabs.get(tab.split(':')[0] as string)?.includes(tab) ? paneWhereOpened(request) : { error: { code: 'pane_not_found', message: 'no such pane' } };
+    }
     if (request.method === 'pane.close') {
       // Each tab here holds one pane. herdr 0.9.5 drops a tab with its last
       // pane, and a workspace with its last tab.

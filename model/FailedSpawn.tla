@@ -8,9 +8,11 @@
 \* Constants, and what each one off shows:
 \*   NamesPane     the failure writes the open pane onto the session's record   OneCopy
 \*   ChecksRecord  it writes only on a record nothing changed since the look   KeepsHello
+\*   NamesEarly    the child record names the session before the harness
+\*                 starts, so another start finds it from then on             OneCopy
 EXTENDS Integers, FiniteSets
 
-CONSTANTS NamesPane, ChecksRecord, MaxPane
+CONSTANTS NamesPane, ChecksRecord, NamesEarly, MaxPane
 
 VARIABLES pane, opened,
   record,  \* The pane the session's own record names, 0 for none.
@@ -37,7 +39,7 @@ Shown == \E p \in Panes : pane[p] = "session"
 Copies == Cardinality({p \in Panes : pane[p] \in {"starting", "session"}})
 Unnamed == record # 0 /\ pane[record] = "starting"
 \* While the child record stands, a start of the session refuses by it.
-HeldByChild == spawn \in {"sent", "left", "held"}
+HeldByChild == spawn = "held" \/ (NamesEarly /\ spawn \in {"sent", "left"})
 
 Spawn ==
   /\ spawn = "none" /\ ~Shown /\ ~Unnamed /\ opened < MaxPane

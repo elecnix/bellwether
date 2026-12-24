@@ -67,6 +67,7 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 | `DepthRelay.tla` | A depth grant to a child on another machine (issue #610): the parent's saved grant, the send, the far write that keeps the larger ceiling once per request id, the answer that records the grant, the hello that keeps the larger ceiling, a lost message and a parent daemon that stops, then the freeing and the freed session's raise of its own ceiling (issue #796), and a far child's forward of its own child's request, with the parent's grant or saved refusal and the settle on the child's machine (issue #843) |
 | `Workflow.tla` | One workflow ([docs/design/workflows.md](../docs/design/workflows.md), issue #715): the runner's calls, the journal's mark, spawn and record, the settle before the reply, the reattach and the next attempt, an inbox read, the budget and the owner's standing at each dispatch, the end and its event, and a runner or a daemon that stops between any two steps |
 | `WorkflowDeparture.tla` | An owner's departure and a workflow that starts during it ([docs/design/workflows.md](../docs/design/workflows.md), issue #717): the check that lists the owner's workflows, the hold the daemon takes with it, the sweep, the retirement's write, a refusal, and a `workflow_start` that arrives between any two of them |
+| `RunEnd.tla` | Who may end an agent, close a pane or type into one, written before the code ([the design](../docs/design/ending-agents.md)): one child with its launch handshake, restart, stop, move and resume, beside strangers, background jobs, a wrapper that loops, a resume by hand, and sessions herdr still lists after their agent has ended |
 | `<Spec>.cfg` | The full configuration for one spec, used while writing it |
 | `<Spec>-<Invariant>.cfg` | One invariant and nothing else, so a run reports that invariant's verdict instead of stopping at the first breach |
 | `<Spec><Assumption>-<Invariant>.cfg` | The same invariant with some of the spec's conditions turned off, such as `ClaimsSettled`, to show which conditions a breach depends on |
@@ -1089,3 +1090,21 @@ A far daemon that types `/compact` and doesn't see a boundary within its bound s
 | `NotRunOnProof`, with `Older` on | Breaks on `Ask, Deliver, TurnEnds, Take, Type, FarExpire`, with `Unconfirmed` off | **Holds** at 9195687e, 176 distinct states | **An answer without an outcome proves nothing.** The parent tells it as unknown, so a refusal by an older machine reads as unknown too. |
 
 `Compact.cfg` runs the five invariants together, and each `Compact-<Invariant>.cfg` runs one alone. `CompactOlder-NotRunOnProof.cfg` is the run with an older far machine. The calibrations are the eight `CompactNo<Name>-<Invariant>.cfg` and `CompactOlderNotRun-NotRunOnProof.cfg` files, run through `model/run-all.sh`.
+
+### Ending an agent, closing its pane and typing into it, before the code
+
+[The design](../docs/design/ending-agents.md) says what Bellwether must know before it signals an agent, closes a pane or types a start line. `RunEnd.tla` models one child, the pane it runs in, a neighbour in the same tab, a pane a person opens later and a tab a resume opens. No code follows these rules yet. The slices in the design's section 9 bring it.
+
+**"Holds" does not mean that no gap exists.** In this spec a look and the act it allows are one step. In the code they are two, and herdr takes no condition with a close or a text, so something can arrive between them. Section 8 of the design lists that gap and the others.
+
+The verdicts speak for the commit that adds the spec, on top of `4afd933f`. Each invariant holds in 907,343 distinct states, 4,691,430 generated, at depth 25.
+
+| Property | Calibration | The design | Verdict |
+| --- | --- | --- | --- |
+| `ActEnds` | Breaks with `WaitForever` | **Holds** | **Every act ends, also behind a program that never leaves the foreground.** The trace of `WaitForever` waits for another pane that shows the session. This is the one liveness property, under fairness for the daemon's own steps alone. |
+
+**The model leaves out** several of the design's rules. Section 7 of the design lists them, and reviews and each slice's tests have to cover them.
+
+A spec that always refuses would keep every rule too. So the 19 configurations `RunEnd-Never*` must break. Each trace shows one thing that can happen: a restart after a fork or after a proof by hand, a stop that closes the pane, a move that closes over listed jobs, a wait that runs out, or a record that says "ended, pane still in use" and settles.
+
+`RunEnd.cfg` runs the invariants with `TypeOK`, and `RunEnd-<Property>.cfg` runs one alone. `RunEnd<Switch>-<Property>.cfg` turns a safeguard off, and `model/run-all.sh` runs them.

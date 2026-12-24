@@ -30,6 +30,8 @@ export interface MoveResult {
   link: string;
   /** What stayed on the source because the caller accepted the loss, one line each. */
   leftBehind: string[];
+  /** The line that says the child's worktree claim did not cross, and why (issue #939). */
+  claimDropped?: string;
 }
 
 /** A move that never started, with every reason. Nothing was touched. */
@@ -69,5 +71,5 @@ const MOVE: CarryPolicy = {
 
 export async function moveChild(deps: MoveDeps, parentId: string, request: MoveRequest): Promise<MoveResult> {
   const result = await carryChild(deps, parentId, request, MOVE);
-  return { child: result.child, from: result.from.host, to: result.to.host, sessionFile: result.sessionFile, bytes: result.bytes, link: result.link, leftBehind: result.leftBehind };
+  return { child: result.child, from: result.from.host, to: result.to.host, sessionFile: result.sessionFile, bytes: result.bytes, link: result.link, leftBehind: result.leftBehind, ...(result.claimDropped ? { claimDropped: result.claimDropped } : {}) };
 }

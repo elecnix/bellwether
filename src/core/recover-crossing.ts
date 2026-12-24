@@ -36,6 +36,7 @@ import { removeChildFiles } from './mcp-config.ts';
 import { bellwetherHome } from './paths.ts';
 import { readParent, updateChild } from './registry.ts';
 import { holdsSession, resumeChild, type HarnessSession } from './resume.ts';
+import { claimDroppedLine, claimPlace, markedClaim } from './retire.ts';
 import type { ChildRecord, Crossing, ParentRecord } from './types.ts';
 import { crossingEnded, withoutCrossing } from './requests.ts';
 import { crossingFailed, relocated, releaseEvents, runContinues, runEnds, runStarts, viewOf } from './incarnation.ts';
@@ -123,6 +124,8 @@ async function recoverOne(deps: CarryDeps, parentId: string, childId: string, in
   const crossing = child?.moving;
   if (!child || !crossing || !interrupted(child, instance)) return undefined;
   const verb = crossing.verb ?? 'move';
+  // What the daemon that stopped decided about the child's worktree claim, before it changed anything (issue #939).
+  const claim = markedClaim(child);
   const at = new Date().toISOString();
   const base = { at, parent: parentId, child: child.id, name: child.name, harness: child.harness, state: crossing.state, from: crossing.from, to: crossing.to, stage: crossing.stage, recovered: true };
 
@@ -135,17 +138,19 @@ async function recoverOne(deps: CarryDeps, parentId: string, childId: string, in
     else await deps.cleanupRemote?.(viewOf(child, { host: crossing.from })).catch(() => {});
     updateChild(parentId, childId, (entry) => {
       relocated(entry, { host: crossing.to, ...(crossing.target ? { cwd: crossing.target.cwd } : {}), ...(crossing.target?.session ? { session: crossing.target.session } : {}) });
+      claimPlace(entry, claim.kept);
       // The session runs at the destination: a new run, and nothing of the source's stays.
       runStarts(entry, { paneId: there.paneId, tabId: there.tabId || undefined, status: there.agentStatus, launchedAt: new Date().toISOString() });
       workspaceSeen(entry, there.workspaceId);
       transcriptLeft(entry);
-      recordDeparture(entry, { host: crossing.from, at, ...(crossing.source?.cwd ? { cwd: crossing.source.cwd } : {}), verb, ...(crossing.reason ? { reason: crossing.reason } : {}) });
+      recordDeparture(entry, { host: crossing.from, at, ...(crossing.source?.cwd ? { cwd: crossing.source.cwd } : {}), verb, ...(crossing.reason ? { reason: crossing.reason } : {}) }, claim.left);
       crossingEnded(entry, { ran: true });
     });
     // The daemon may have stopped before the child's own list followed it (issue #817).
     if (deps.tree) await handTree(deps.tree, { childId, ...(crossing.target?.session ? { session: crossing.target.session.value } : {}), source: crossing.from, target: crossing.to }).catch((error: unknown) => deps.log?.(`crossing of ${child.name}: ${(error as Error).message}`));
-    appendLog(crossing, { ...base, outcome: verb === 'teleport' ? 'teleported-untold' : 'moved', pane: there.paneId, ...(verb === 'teleport' ? { undelivered: 'the daemon that ran the teleport stopped before it saw the notice taken' } : {}) });
-    return { childId, name: child.name, outcome: 'finished', detail: `the session runs in pane ${there.paneId} on ${where(crossing.to)}, so the ${verb} stands` };
+    appendLog(crossing, { ...base, outcome: verb === 'teleport' ? 'teleported-untold' : 'moved', pane: there.paneId, ...(claim.dropped ? { claimDropped: claim.dropped } : {}), ...(verb === 'teleport' ? { undelivered: 'the daemon that ran the teleport stopped before it saw the notice taken' } : {}) });
+    const dropped = claimDroppedLine(child.name, claim, crossing.target?.cwd ?? 'the destination', crossing.source?.cwd);
+    return { childId, name: child.name, outcome: 'finished', detail: `the session runs in pane ${there.paneId} on ${where(crossing.to)}, so the ${verb} stands${dropped ? `. ${dropped}` : ''}` };
   }
 
   // 2. It does not run there: undo. A tab the crossing opened there goes
@@ -165,6 +170,7 @@ async function recoverOne(deps: CarryDeps, parentId: string, childId: string, in
   updateChild(parentId, childId, (entry) => {
     const tab = here ? here.tabId : source?.tabId;
     relocated(entry, { host: crossing.from, ...(source?.cwd ? { cwd: source.cwd } : {}), ...(source?.session ? { session: source.session } : {}), paneId: here ? here.paneId : (source?.paneId ?? entry.paneId), tabId: tab || undefined });
+    claimPlace(entry, claim.left);
     if (source?.transcript) transcriptFound(entry, { path: source.transcript });
     workspaceSeen(entry, here ? here.workspaceId : source?.workspaceId);
     releaseEvents(entry);

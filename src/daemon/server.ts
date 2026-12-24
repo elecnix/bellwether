@@ -76,7 +76,7 @@ import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.t
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { serveTreeOp } from '../core/child-tree.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
-import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
+import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, sameWorktree, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
 import { disposeNow, type DispositionAsk } from '../core/disposition.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
@@ -2198,7 +2198,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const release = workflowTools.depart(ownerIdsOfSession(record.session, [childId]));
     try {
       const reason = typeof args['reason'] === 'string' && (args['reason'] as string).trim() ? (args['reason'] as string).trim() : undefined;
-      const worktree = typeof args['worktree'] === 'string' && (args['worktree'] as string).trim() ? (args['worktree'] as string).trim() : undefined;
+      const asked = typeof args['worktree'] === 'string' && (args['worktree'] as string).trim() ? (args['worktree'] as string).trim() : undefined;
+      // Only this machine can tell that a path is another name for the worktree the child runs in, so it crosses as the directory the record holds (issue #939).
+      const worktree = asked && record.cwd && path.isAbsolute(asked) && sameWorktree(asked, record.cwd) ? record.cwd : asked;
       // The child's own children live on this machine, in its own registry: a
       // retirement names what becomes of them here, before the request crosses
       // to the daemon that holds the child's record (the orphan rule). That

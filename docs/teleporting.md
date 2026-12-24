@@ -63,6 +63,8 @@ Bellwether performs three steps and no others.
 
 Whoever asks for the teleport prepares the destination before the child arrives, including any folder, worktree or assets the child needs. Bellwether never copies a worktree or creates a directory, and it moves only the conversation. Shell jobs and files outside the session stay on the source machine, and so does the worktree.
 
+A worktree claim from `owns_worktree` follows [the rule for a move](moving.md). When the destination is a main worktree, or nobody could check it, the teleport goes on without the claim. Retirement then leaves that directory in place. The reply says why. So does the notice in the child's session. For a teleport that waited for the child's turn, the parent reads it in the message that says how the teleport ended.
+
 ## A working child
 
 A crossing cuts a turn short, so a child that works cannot move straight away. Its teleport waits for the turn to end instead, and the tool answers before anything moves, whichever side asks.

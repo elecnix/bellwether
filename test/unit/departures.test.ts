@@ -21,7 +21,7 @@ function child(extra: Partial<ChildRecord> = {}): ChildRecord {
 function move(record: ChildRecord, to: { host: string; cwd: string }, at: string, verb: 'move' | 'teleport' = 'move'): void {
   const from = { host: record.host ?? 'local', cwd: record.cwd };
   relocated(record, to);
-  recordDeparture(record, { host: from.host, at, ...(from.cwd ? { cwd: from.cwd } : {}), verb, reason: `to ${to.host}` });
+  recordDeparture(record, { host: from.host, at, ...(from.cwd ? { cwd: from.cwd } : {}), verb, reason: `to ${to.host}` }, record.ownsWorktree === true);
 }
 
 test('a record from an older daemon, with one movedFrom object and no list, reads as one departure', () => {

@@ -53,7 +53,8 @@ describe('a pull request with no Cite review does not pass the cite check', () =
       assert.ok(first.includes(`\n          ${line}\n`), `the gate does not bind ${line}`);
     }
     assert.doesNotMatch(workflow, /tool_failure_blocks|dry_run/, 'a failed or dry review would pass');
-    const on = workflow.slice(workflow.indexOf('\non:\n'), workflow.indexOf('\npermissions:'));
+    const on = workflow.match(/^on:\n(?: .*\n|\n)*/m)?.[0];
+    assert.ok(on, 'review.yml has no on: block that this case can read');
     assert.doesNotMatch(on, /paths|branches|types/, 'a filtered pull request would get no review run');
 
     const { status, out } = gate(false, 'example/repo');

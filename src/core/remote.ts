@@ -21,6 +21,7 @@ import type { PaneClaim, StartedAsk, StartedHold } from './pane-claims.ts';
 import type { SessionReach } from './adopted-session.ts';
 import { adoptionClaim } from './adopt.ts';
 import { hostOf } from './machine.ts';
+import type { FarMainWorktree, MainWorktree } from './retire.ts';
 import type { RelayRestartAnswer, RelayRestartAsk } from './restart.ts';
 import type { RelayCompactAnswer, RelayCompactAsk } from './compact.ts';
 import type { RelayConsultAnswer, RelayConsultAsk } from './knowledge-resume.ts';
@@ -88,6 +89,8 @@ export interface RemoteOps {
    * launcher its operator did not install there.
    */
   route(host: string, request: RouteRequest): Promise<PlacedRoute>;
+  /** Ask a machine whether a directory there sits in its repository's main worktree, which that machine's own git answers (issue #902). */
+  mainWorktree?: FarMainWorktree;
   /** Remove the brief and MCP config the registration wrote on the child's machine. */
   cleanup(child: ChildRecord): Promise<void>;
   /** The child's last assistant message, read on its own machine, or undefined when it has none. */
@@ -280,12 +283,32 @@ export function routeFromAnswer(target: string, machine: string, answer: RouteAn
   return { route: answer.route, config: answer.config, machine, file: answer.file ?? '', names: Array.isArray(answer.names) ? answer.names.filter((name): name is string => typeof name === 'string') : [] };
 }
 
+/** What `bellwether relay-worktree` printed: the main worktree the directory sits in, or none. Anything else is no answer. */
+export function readMainWorktreeAnswer(target: string, stdout: string): MainWorktree | undefined {
+  const line = stdout.trim().split('\n').filter(Boolean).pop() ?? '';
+  let answer: { ok?: unknown; main?: Partial<MainWorktree> } | undefined;
+  try {
+    answer = JSON.parse(line) as typeof answer;
+  } catch {
+    answer = undefined;
+  }
+  const main = answer?.main;
+  if (answer?.ok !== true || (main !== undefined && (typeof main?.worktree !== 'string' || typeof main.why !== 'string'))) throw new Error(`bellwether relay-worktree on ${target} printed no answer. Check \`bellwether version\` there.`);
+  return main as MainWorktree | undefined;
+}
+
 export function remoteOps(resolve: MachineResolver = resolveMachine, options: SshOptions = {}, reader?: RemoteReader): RemoteOps {
   return {
     async route(host, request) {
       const profile = await resolve(host);
       const result = await runRemoteBellwether(profile.target, routeFlags(host, request), options);
       return routeFromAnswer(profile.target, host, readRouteAnswer(result.stdout), result.code, describeFailure(profile.target, result));
+    },
+    async mainWorktree(host, dir) {
+      const profile = await resolve(host);
+      const result = await runRemoteBellwether(profile.target, ['relay-worktree', '--cwd', dir], options);
+      if (result.code !== 0) throw new Error(describeFailure(profile.target, result));
+      return readMainWorktreeAnswer(profile.target, result.stdout);
     },
     async worktree(host, ask) {
       const profile = await resolve(host);

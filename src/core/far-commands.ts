@@ -32,6 +32,8 @@ export const FAR_COMMANDS: readonly FarCommand[] = [
   { command: 'relay-bridge', version: '0.1.5' },
   // A parent asks the machine that will run a child what its routes file says (issue #344).
   { command: 'relay-route', version: '0.1.13' },
+  // A parent that claims a directory for a child asks that machine whether it is a main worktree there (issue #902).
+  { command: 'relay-worktree', version: '0.1.48' },
   ...['move-probe', 'move-export', 'move-import', 'move-discard', 'move-commit'].map((command) => ({ command, version: '0.1.5' })),
   // A parent session crosses to another machine: the destination writes and verifies the list, takes the tree, tells each child machine, and undoes a crossing it will not finish (issues #235, #383).
   ...['crossing-copy', 'crossing-take', 'crossing-tell', 'crossing-reach', 'crossing-state', 'crossing-abandon'].map((command) => ({ command, version: '0.1.15' })),

@@ -39,7 +39,7 @@ import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
 import { RESTART_DEFER_MS, RESTART_TOOL, checkNudge, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
 import { COMPACT_TOOL, checkCompactNudge, checkInstructions, compactNamed, runAgentCompact, type CompactHooks } from '../core/compact.ts';
-import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type RetireOps } from '../core/retire.ts';
+import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type FarMainWorktree, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { moveChild } from '../core/move.ts';
@@ -765,6 +765,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       focus: args['focus'] === true,
       registerRemote: registrar(ctx, record),
       resolveRemoteRoute: routeThere(ctx),
+      remoteMainWorktree: mainWorktreeThere(ctx),
       cleanupRemote: remoteCleanup(ctx),
       inbox: ctx.inbox,
       from: senderName(record),
@@ -829,6 +830,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       forget: (childId) => ctx.watcher.forget(childId),
       registerRemote: registrar(ctx, record),
       resolveRemoteRoute: routeThere(ctx),
+      remoteMainWorktree: mainWorktreeThere(ctx),
       cleanupRemote: remoteCleanup(ctx),
       localWorkspaces: async () => parseWorkspaces(await ctx.client.workspaceList()),
       inbox: ctx.inbox,
@@ -1731,6 +1733,12 @@ function remoteCleanup(ctx: ToolContext): ((child: ChildRecord) => Promise<void>
 function routeThere(ctx: ToolContext): FarRoute | undefined {
   const remote = ctx.remote;
   return remote ? (host, request) => remote.route(host, request) : undefined;
+}
+
+/** Ask the machine a child will run on whether the worktree its parent claims for it is a main one there (issue #902). */
+function mainWorktreeThere(ctx: ToolContext): FarMainWorktree | undefined {
+  const ask = ctx.remote?.mainWorktree;
+  return ask ? (host, dir) => ask(host, dir) : undefined;
 }
 
 /**

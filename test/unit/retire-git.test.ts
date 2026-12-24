@@ -236,6 +236,32 @@ test('work of its own on a remote or merged in still proves retirement, in the b
   assert.equal(fs.existsSync(feat), false);
 });
 
+// Why a spawn refuses the claim rather than leaving it to retirement (issue
+// #902): retirement judges the directory as it stands then. A shared checkout
+// that only its default branch marks as main stops reading as main once the
+// child switches it to a branch of its own, and nothing else says it is shared.
+test('a shared checkout that only its branch marks as main is removed once the child switched that branch', async (t) => {
+  const { root, bare } = bareLayout(t);
+  const ops = realRetireOps({ run: withPrs([]) });
+  const shared = path.join(root, 'x', 'shared');
+  git(root, `--git-dir=${bare}`, 'worktree', 'add', '-q', shared, 'main');
+  const before = await ops.inspect(shared);
+  assert.ok(!('error' in before));
+  assert.equal(before.main, 'it has the default branch main checked out');
+  const kept = await retireForRelay(relayAsk(shared), retireDeps());
+  assert.equal(kept.outcome, 'refused', 'on its default branch it stays');
+
+  git(shared, 'switch', '-q', '-c', 'task');
+  fs.writeFileSync(path.join(shared, 'task.txt'), 'task\n');
+  git(shared, 'add', 'task.txt');
+  git(shared, 'commit', '-q', '-m', 'task');
+  git(shared, 'push', '-q', 'origin', 'task');
+  git(shared, 'fetch', '-q', 'origin');
+  const answer = await retireForRelay(relayAsk(shared), retireDeps());
+  assert.equal(answer.outcome, 'removed', JSON.stringify(answer));
+  assert.equal(fs.existsSync(shared), false);
+});
+
 test('uncommitted changes refuse retirement whatever the branch shows (issue #599)', async (t) => {
   const { origin, bare, feat } = bareLayout(t);
   const ops = realRetireOps({ run: withPrs([]) });

@@ -277,8 +277,8 @@ export function releaseAdvice(target: string, result: SshResult): string | undef
     const entry = args.includes(unknown) ? farCommand(command, unknown) : undefined;
     return entry ? olderThan(target, `${command} ${unknown}`, entry) : undefined;
   }
-  // A release without the command prints its usage, or, like 0.1.4, takes the word for a session command and fails the session's hello.
-  if (/^Usage: bellwether /m.test(output) || /invalid_hello: the parent needs/.test(output) || new RegExp(`unknown command:? ${command}\\b`).test(output)) {
+  // A release without the command prints its usage, says there is no such command, or, like 0.1.4, takes the word for a session command and fails the session's hello.
+  if (/^Usage: bellwether /m.test(output) || /invalid_hello: the parent needs/.test(output) || new RegExp(`unknown command:? ${command}\\b|\\b${command}: no such command\\b`).test(output)) {
     const entry = farCommand(command);
     return entry ? olderThan(target, command, entry) : undefined;
   }

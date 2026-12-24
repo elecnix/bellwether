@@ -81,8 +81,8 @@ export interface Safety {
  * the real one; tests pass a fake that can be made dirty, merged, unmerged or busy.
  */
 export interface RetireOps {
-  /** The worktree a path sits in, or a sentence saying why it is not one. */
-  inspect(dir: string): Promise<WorktreeFacts | { error: string }>;
+  /** The worktree a path sits in, or a sentence saying why it is not one. `noWorktree` marks a path that is gone or in no work tree, as against a git that failed. */
+  inspect(dir: string): Promise<WorktreeFacts | { error: string; noWorktree?: true }>;
   /** `git status --porcelain` lines: empty for a clean worktree. */
   dirty(worktree: string): Promise<string[]>;
   /**
@@ -184,6 +184,55 @@ export function ownsWorktree(child: Pick<ChildRecord, 'ownsWorktree'>): boolean 
  */
 export function declaredWorktree(owns: boolean): Pick<ChildRecord, 'ownsWorktree'> {
   return owns ? { ownsWorktree: true } : {};
+}
+
+/** A repository's main worktree, and the sign that says it is one. */
+export interface MainWorktree {
+  worktree: string;
+  why: string;
+}
+
+/** Ask the machine that holds a directory whether it sits in a main worktree: that machine's own git answers. */
+export type FarMainWorktree = (host: string, dir: string) => Promise<MainWorktree | undefined>;
+
+/**
+ * The main worktree a directory sits in, by the judgment retirement itself
+ * makes, or undefined for a linked worktree and for a directory in no
+ * worktree at all. Throws when git gave no answer, because "could not tell"
+ * is not "no".
+ */
+export async function mainWorktreeAt(dir: string, ops: Pick<RetireOps, 'inspect'> = realRetireOps()): Promise<MainWorktree | undefined> {
+  const facts = await ops.inspect(dir);
+  if (!('error' in facts)) return facts.main ? { worktree: facts.worktree, why: facts.main } : undefined;
+  if (facts.noWorktree) return undefined;
+  throw new Error(`git could not say whether ${dir} is a main worktree: ${facts.error.split('\n')[0]}`);
+}
+
+/**
+ * Refuse `owns_worktree` on a main worktree, before anything is written
+ * (issue #902). Retirement refuses one too, but it judges the directory as it
+ * stands then: a shared checkout that only its default branch marks as main
+ * stops reading as main once the child switches branches there. The machine
+ * that runs the child judges its own directory, and a machine that cannot
+ * answer refuses the claim, because nobody checked it.
+ */
+export async function refuseMainClaim(claim: { name: string; verb: 'started' | 'resumed'; host: string; dir?: string }, far?: FarMainWorktree): Promise<void> {
+  const lead = `${claim.name} was not ${claim.verb}:`;
+  const { dir } = claim;
+  if (!dir) throw new Error(`${lead} owns_worktree claims the directory in cwd, and this call names none. Pass the worktree you made for the child as cwd, or omit owns_worktree.`);
+  // herdr resolves a relative path against its own directory and expands no `~`, so the check here would read another place.
+  if (!path.isAbsolute(dir)) throw new Error(`${lead} owns_worktree claims ${dir}, which is not an absolute path, so Bellwether could not check the directory the child would start in. Pass cwd as an absolute path, or omit owns_worktree.`);
+  const here = claim.host === LOCAL_HOST;
+  let main: MainWorktree | undefined;
+  try {
+    if (!here && !far) throw new Error('this session holds no connection to that machine');
+    main = here ? await mainWorktreeAt(dir) : await far?.(claim.host, dir);
+  } catch (error) {
+    throw new Error(`${lead} owns_worktree claims ${dir}${here ? '' : ` on machine ${claim.host}`}, and Bellwether could not check that it is not a repository's main worktree: ${(error as Error).message.replace(/[.\s]*$/, '.')} To start the child without the claim, omit owns_worktree.`);
+  }
+  if (!main) return;
+  const where = here ? main.worktree : `${main.worktree} on machine ${claim.host}`;
+  throw new Error(`${lead} owns_worktree claims a directory for the child alone, and ${where} is the repository's main worktree (${main.why}), which other sessions share. Make a worktree for the child on a branch of its own, such as \`git -C ${main.worktree} worktree add -b <branch> <dir>\`, and pass that directory as cwd, or omit owns_worktree to start the child in ${dir} without the claim.`);
 }
 
 /**
@@ -1511,9 +1560,16 @@ export function realRetireOps(options: RealOpsOptions = {}): RetireOps {
 
   return {
     async inspect(dir) {
-      if (!fs.existsSync(dir)) return { error: `${dir} does not exist` };
+      try {
+        fs.statSync(dir);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // A directory behind one this user cannot search may well be there.
+        return code === 'ENOENT' || code === 'ENOTDIR' ? { error: `${dir} does not exist`, noWorktree: true } : { error: `${dir} could not be read: ${(error as Error).message}` };
+      }
       const top = await gitIn(dir, ['rev-parse', '--show-toplevel']);
-      if (top.code !== 0) return { error: top.stderr.trim() || 'git rev-parse failed' };
+      // runCommand sets LC_ALL=C, so git's words are the ones matched here.
+      if (top.code !== 0) return { error: top.stderr.trim() || 'git rev-parse failed', ...(/not a git repository|must be run in a work tree/.test(top.stderr) ? { noWorktree: true as const } : {}) };
       const worktree = realpath(top.stdout.trim());
       const dirs = await gitIn(worktree, ['rev-parse', '--absolute-git-dir', '--git-common-dir', 'HEAD']);
       if (dirs.code !== 0) return { error: dirs.stderr.trim() || 'git rev-parse failed' };

@@ -135,8 +135,14 @@ const claudeChannels: ChannelForm = {
 
 /** Claude Code's own arguments, for a restart that adds or removes some (issue #884). */
 const claudeArguments: HarnessArguments = {
-  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--betas', '--file', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '-r', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  // Every flag `claude --help` 2.1.357 prints with a required value, and a few
+  // it leaves out. A flag with an optional value, such as --debug [filter],
+  // stays out, because the word after it may be a prompt instead.
+  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--betas', '--file', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '-r', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns', '--agent', '--autocompact', '--debug-file', '--effort', '--environment', '--fallback-model', '--json-schema', '--max-budget-usd', '-n', '--permission-prompts', '--plugin-url', '--remote-control-session-name-prefix', '--setting-sources', '--system-prompt', '--system-prompt-snapshot'],
   lists: ['--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--betas', '--file', '--mcp-config', '--channels', '--dangerously-load-development-channels'],
+  // Bellwether merges every --settings document into the child's own file.
+  repeats: ['--plugin-dir', '--plugin-url', '--settings'],
+  removalNotes: { '--permission-mode': 'Claude Code can restore accept-edits mode from its own session record, so to set the mode, restart with add_args ["--permission-mode=default"].' },
   resume: { '--mcp-config': 'servers' },
   spawnRefused: {
     '--resume': "to reopen a session, pass its id as agent_spawn's resume parameter",

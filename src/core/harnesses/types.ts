@@ -423,13 +423,25 @@ export interface ChannelForm {
  * that adds some or removes some (issue #884).
  */
 export interface HarnessArguments {
-  /** Flags that take the next argument as their value, in the `--flag value` form. */
+  /**
+   * Flags that take the next argument as their value, in the `--flag value`
+   * form. This is a convenience, so a removal can name such a flag alone. A
+   * flag it lacks comes off when the caller names it with its value.
+   */
   values: readonly string[];
   /**
    * The flags among `values` that take every word up to the next flag, in the
    * `--flag one two` form. The `--flag=value` form holds one value.
    */
   lists?: readonly string[];
+  /**
+   * The flags among `values`, beyond `lists`, that a line can carry more than
+   * once with each value in effect. A resume that names any other flag again
+   * replaces the earlier value.
+   */
+  repeats?: readonly string[];
+  /** What the harness itself does once a removal took this flag off, as a sentence for the reply. */
+  removalNotes?: Readonly<Record<string, string>>;
   /**
    * Flags Bellwether puts on the line itself or reads by another parameter, in
    * every spelling the harness takes, each with the sentence a refusal ends

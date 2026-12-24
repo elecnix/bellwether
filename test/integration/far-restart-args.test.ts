@@ -156,6 +156,22 @@ test('the arguments an agent_spawn gave survive a restart, and a restart adds an
   assert.match(list, /worker: launch args: added --permission-mode default; removed --add-dir\./);
 });
 
+test('a restart takes off exactly the words the caller names, and no word of them reaches the line', async (t) => {
+  isolate(t, 'bellwether-restart-words-');
+  const rig = await herdr(t);
+  const id = parent('restart-words');
+  upsertChild(id, worker({ argPlan: { spawn: ['--example-flag', 'high', '--permission-mode', 'acceptEdits', '--verbose'] } }));
+  live(rig.world);
+  const { tool } = context(id, rig);
+  await assert.rejects(tool('agent_restart', { target: 'worker', remove_args: ['--example-flag'] }), /worker's launch line has --example-flag high.*remove_args \["--example-flag high"\]/);
+  assert.equal(harnessStarts(rig.fake).length, 0, 'the refusal restarted nothing');
+  const reply = await tool('agent_restart', { target: 'worker', remove_args: ['--example-flag high', '--permission-mode'] });
+  const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  assert.ok(line.includes('--verbose'), line.join(' '));
+  for (const word of ['--example-flag', 'high', '--permission-mode', 'acceptEdits']) assert.ok(!line.includes(word), `${word} is off the line: ${line.join(' ')}`);
+  assert.match(reply, /removed --example-flag high, --permission-mode\. Claude Code can restore accept-edits mode/, reply);
+});
+
 /** The one settings document a Claude Code line names, read back, and how many --settings the line carries. */
 function lineSettings(line: readonly string[]): { count: number; document: Record<string, unknown> } {
   const named = line.filter((arg) => arg === '--settings' || arg.startsWith('--settings='));

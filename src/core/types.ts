@@ -135,7 +135,8 @@ export interface ChannelPlan {
  * What a restart asked to add to a session's launch line and what it asked to
  * take off. `add` holds arguments as the harness reads them: a flag that takes
  * a value comes as two entries, the flag and its value, or as one entry in the
- * `--flag=value` form. `remove` holds flags alone.
+ * `--flag=value` form. `remove` holds flags alone, or a flag and its value in
+ * one entry, such as `--effort high`.
  */
 export interface ArgChange {
   add?: string[];
@@ -159,11 +160,11 @@ export interface ArgChangeRecord {
  * by `src/core/launch-args.ts`.
  */
 export interface ArgPlan {
-  /** The arguments the spawn or the resume was given, less each one another field of the record carries. */
+  /** The arguments the spawn or the resume was given, less each one another field of the record carries and the words a restart took off by name. */
   spawn?: string[];
   /** What restarts added. A flag appears once. */
   added?: string[];
-  /** The flags restarts removed. */
+  /** What restarts removed. A flag alone also hides that flag in `spawn`, and a flag with its value is already off `spawn` and `added`. */
   removed?: string[];
   /** Each change a restart made, oldest first. */
   changes?: ArgChangeRecord[];

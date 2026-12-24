@@ -420,10 +420,18 @@ test('a resume applies a flag that an earlier restart removed or replaced', asyn
   assert.match(line, /--allowedTools Grep --allowedTools Read/);
 });
 
+test('a resume runs a flag that a restart added once, with the later value', async (t) => {
+  const rig = await resumeWith(t, ['--max-turns', '6', '--add-dir', '/work/b'], { argPlan: { added: ['--max-turns', '5', '--add-dir', '/work/a'] } });
+  await rig.run();
+  const line = rig.line();
+  assert.deepEqual(line.filter((_, index) => line[index] === '--max-turns' || line[index - 1] === '--max-turns'), ['--max-turns', '6'], line.join(' '));
+  assert.deepEqual(line.filter((_, index) => line[index] === '--add-dir' || line[index - 1] === '--add-dir'), ['--add-dir', '/work/a', '--add-dir', '/work/b'], line.join(' '));
+});
+
 test('a resume refuses a flag whose values it cannot count, and starts nothing', async (t) => {
-  const rig = await resumeWith(t, ['--example-flag', 'word'], { argPlan: { spawn: ['--verbose'], added: ['--example-flag'] } });
+  const rig = await resumeWith(t, ['--example-flag=other'], { argPlan: { spawn: ['--verbose'], added: ['--example-flag', 'word'] } });
   const before = JSON.stringify(children(rig.id));
-  await assert.rejects(rig.run(), /worker was not resumed: --example-flag is followed by "word" in args/);
+  await assert.rejects(rig.run(), /worker was not resumed: the record holds --example-flag word, .*Drop --example-flag from args/);
   assert.equal(JSON.stringify(children(rig.id)), before);
   assert.equal(harnessStarts(rig.local.fake).length, 0);
 });

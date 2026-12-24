@@ -59,6 +59,8 @@ export type InboxAnswer = (
       paneRefused?: true;
       /** herdr there failed after the gate, so the text may have reached the pane. */
       typedInDoubt?: true;
+      /** The relay to that machine was down, so the message never left this one. Set by this daemon, never by an answer from there. */
+      unreachable?: true;
     }
 ) & {
   /** What the daemon repaired on the way, for the caller's reply, such as a claim restored on the child's machine (issue #219). */
@@ -631,6 +633,11 @@ async function harnessListed(herdr: HerdrClient, child: Pick<ChildRecord, 'paneI
 
 /** Socket errors raised before a connection opens, so herdr never received the request. */
 const NOT_REACHED = new Set(['ENOENT', 'ECONNREFUSED', 'EACCES']);
+
+/** Whether a failed agent.prompt proves herdr typed nothing: it never got the request, or it lists no agent in the pane. Any other failure may have come after the keys. */
+export function promptNeverTyped(error: unknown): boolean {
+  return (error instanceof HerdrApiError && error.code === 'agent_not_found') || NOT_REACHED.has(String((error as NodeJS.ErrnoException).code));
+}
 
 /**
  * A failed agent.prompt, put on the record before the caller hears of it

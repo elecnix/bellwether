@@ -518,10 +518,10 @@ export class RelayLinks {
   async message(host: string, parentId: string, childId: string, message: InboxMessage, options: { awaitSession?: boolean; again?: boolean; peer?: { from: string; token: string }; hold?: boolean; expectIdle?: boolean; paneId?: string; herdrSession?: string } = {}): Promise<RelayMessageAnswer> {
     if (host === LOCAL_HOST) throw new Error('a message to a child on this machine goes to its session here');
     const type = options.again ? 'relay-message-again' : 'relay-message';
-    const awaitSession = options.awaitSession === true && !options.again;
+    const awaitSession = options.awaitSession === true;
     // A held message waits on the record there, so that machine must not
     // answer before the wait for its session runs out (issue #459).
-    const hold = awaitSession && options.hold === true;
+    const hold = awaitSession && options.hold === true && !options.again;
     // A brief waits on that machine for the child's session to connect, so the answer may take that long too.
     const text = await this.ask(host, type, (id) => ({
       type,
@@ -651,10 +651,16 @@ export class RelayLinks {
     // The act there types or asks the extension, and waits for the proof in the transcript.
     const timeoutMs = COMPACT_ACT_BOUND_MS + this.readTimeoutMs;
     const text = await this.ask(host, 'relay-compact', (id) => ({ type: 'relay-compact', id, parentId: ask.parentId, childId: ask.childId, name: ask.name, kind: ask.kind, paneId: ask.paneId, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.session ? { session: ask.session } : {}), ...(ask.instructions ? { instructions: ask.instructions } : {}) }), timeoutMs);
-    const answer = JSON.parse(text) as Partial<RelayCompactAnswer>;
+    let answer: Partial<RelayCompactAnswer> = {};
+    try {
+      answer = (JSON.parse(text) ?? {}) as Partial<RelayCompactAnswer>;
+    } catch {
+      // An answer nobody can read says as little as none, so it takes the throw below.
+    }
     if (answer.compacted === true && typeof answer.at === 'string' && answer.at) return { compacted: true, at: answer.at };
     if (answer.compacted === false && typeof answer.reason === 'string' && answer.reason) return { compacted: false, reason: answer.reason };
-    throw new Error(`machine ${host} answered the compaction without a boundary or a reason`);
+    // The act there ran to some end that this answer does not name.
+    throw new RelayAnswerLost(`machine ${host} answered the compaction without a boundary or a reason`);
   }
 
   /**
@@ -1709,7 +1715,7 @@ export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt' | '
     // could enter the child twice. The parent's daemon asks again once the
     // relay is back, with relay-message-again.
     if (error instanceof RelayAnswerLost) return { delivered: true, via: '', inDoubt: true, unanswered: `the relay to machine ${host} lost its answer: ${error.message.trim()}` };
-    return { delivered: false, reason: (error as Error).message };
+    return { delivered: false, reason: (error as Error).message, ...(links.state(host)?.status === 'connected' ? {} : { unreachable: true as const }) };
   }
 }
 

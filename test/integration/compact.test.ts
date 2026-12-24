@@ -4,12 +4,13 @@
 // once a new compact_boundary appears in the transcript. A draft in the input
 // box refuses with a sentence and types nothing. A compaction with no boundary
 // within its bound stalls and tells the session why. Each case runs in its own
-// root.
+// root. A far compaction whose relay answer was lost is told as unknown, never
+// as one that did not run.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { HerdrApiError, HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
@@ -17,7 +18,9 @@ import { hostName } from '../../src/core/spawn.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
-import { COMPACT_NUDGE, acceptCompactFromAfar, armPendingCompacts, type CompactHooks } from '../../src/core/compact.ts';
+import { COMPACT_NUDGE, acceptCompactFromAfar, armCompactFromAfar, armPendingCompacts, compactLines, type CompactHooks } from '../../src/core/compact.ts';
+import { pruneState } from '../../src/core/hygiene.ts';
+import { RelayAnswerLost } from '../../src/core/relay-answer.ts';
 import { compactAnswered, compactRequested, compactTaken } from '../../src/core/requests.ts';
 import type { RestartHooks } from '../../src/core/restart.ts';
 import type { Inbox } from '../../src/core/send.ts';
@@ -57,7 +60,7 @@ interface Ctx {
   hooks: CompactHooks;
 }
 
-function context(id: string, rig: Rig, options: { proofTimeoutMs?: number; deferTimeoutMs?: number } = {}): Ctx {
+function context(id: string, rig: Rig, options: { proofTimeoutMs?: number; deferTimeoutMs?: number; relayCompact?: CompactHooks['relayCompact'] } = {}): Ctx {
   const watcher = new Watcher({ client: rig.client, parentId: id, onEntries: () => {} });
   const jobs = new Map<string, Promise<void>>();
   const service = new AbortController();
@@ -84,8 +87,9 @@ function context(id: string, rig: Rig, options: { proofTimeoutMs?: number; defer
   const compact: CompactHooks = {
     ...restart,
     ...(options.proofTimeoutMs === undefined ? {} : { proofTimeoutMs: options.proofTimeoutMs }),
+    ...(options.relayCompact ? { relayCompact: options.relayCompact } : {}),
     herdrFor: async (host) => {
-      if (host === LOCAL_HOST) return rig.client;
+      if (host === LOCAL_HOST || (options.relayCompact && host === 'child-box')) return rig.client;
       throw new Error(`herdr has no saved machine ${host}`);
     },
     hold: (value) => {
@@ -224,9 +228,9 @@ test('a compaction with no new boundary within its bound stalls, and the session
   assert.equal(record?.compactedAt, undefined, 'no success without a boundary');
   assert.match(record?.compactStalled?.reason ?? '', /no new compact_boundary appeared in the transcript/, record?.compactStalled?.reason);
   assert.match(record?.compactStalled?.reason ?? '', /within 0\.4 s/);
-  assert.match(ctx.told.at(-1) ?? '', /The compaction you asked for at .* did not run: no new compact_boundary/, ctx.told.at(-1));
+  assert.match(ctx.told.at(-1) ?? '', /The compaction you asked for at .* has an unknown result: no new compact_boundary/, ctx.told.at(-1));
   assert.equal(ctx.held(), false);
-  assert.equal(compactLog().at(-1)?.['outcome'], 'stalled');
+  assert.equal(compactLog().at(-1)?.['outcome'], 'unknown');
 });
 
 test('a parent compacts its child, hears how it ended as one tell, and the child reads the nudge', async (t) => {
@@ -428,4 +432,149 @@ test('a request an older daemon recorded over the limit is refused at the act, a
   assert.match(readParent(id)?.children[0]?.compactStalled?.reason ?? '', /at most 791/);
   assert.equal(calls(rig.fake, 'agent.prompt').length, 0);
   assert.equal(compactLog().at(-1)?.['outcome'], 'refused');
+});
+
+/** What the relay throws when the request went out and no answer came back, and when the far daemon refused it. */
+const LOST = 'the connection to machine child-box ended: ssh exited';
+const lost = async (): Promise<never> => {
+  throw new RelayAnswerLost(LOST);
+};
+
+/** A parent with an idle child, on another machine unless the case says otherwise, whose herdr the rig stands in for. */
+function farRig(rig: Rig, cwd: string, host = 'child-box'): string {
+  rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-kid' }, screen: CLAUDE_EMPTY, cwd });
+  const id = saveParent(emptyParent('claude-code', 'sess-boss', cwd, { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
+  upsertChild(id, { ...kid(cwd, 'sess-kid', 'idle'), host });
+  return id;
+}
+
+test('a far compaction whose answer the relay lost is told to the parent as unknown, never as one that did not run', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const id = farRig(rig, folder('work'));
+  const ctx = context(id, rig, { relayCompact: lost });
+  await ctx.tool('agent_compact', { child: 'worker' });
+  await ctx.jobs.get('compact:child:child-worker');
+
+  const record = readParent(id)?.children[0];
+  const told = record?.compactTell?.text ?? '';
+  assert.doesNotMatch(told, /did not run/, told);
+  assert.match(told, /^The compaction of worker \(child child-worker\) you asked for at .* has an unknown result: .*the connection to machine child-box ended/, told);
+  assert.match(told, /check its context or transcript first, and ask for another compaction only if it did not compact/, told);
+  assert.equal(record?.compactStalled?.outcome, 'unknown');
+  assert.equal(record?.compactedAt, undefined, 'and nothing claims it ran');
+  assert.equal(compactLog().at(-1)?.['outcome'], 'unknown');
+
+  const [line] = compactLines([readParent(id) as ParentRecord]);
+  assert.doesNotMatch(line ?? '', /did not run/, line);
+  assert.match(line ?? '', /^warn  compact: the compaction of worker requested at .* has an unknown result: .*only if it did not compact\.$/, line);
+
+  // The child may have compacted and sit idle, so it is nudged, in words that claim no compaction.
+  assert.equal(ctx.pushed.length, 1);
+  const nudge = ctx.pushed[0]?.text ?? '';
+  assert.match(nudge, /your parent asked for at .* has an unknown result/, nudge);
+  assert.match(nudge, /Please continue\.$/, nudge);
+  assert.doesNotMatch(nudge, /was compacted|did not run/, nudge);
+});
+
+test('a far child whose own compaction lost its answer reads that the result is unknown, and a second delivery says the same', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const id = farRig(rig, folder('work'));
+  const ctx = context(id, rig, { relayCompact: lost });
+  // The wait reads the pane at its deadline, where herdr reports it idle.
+  const hooks: CompactHooks = { ...ctx.hooks, deferTimeoutMs: 300 };
+  acceptCompactFromAfar(id, 'child-worker', { nudge: 'Carry on with the parser.' }, 'r-1', hooks);
+  assert.ok(armCompactFromAfar(id, 'child-worker', hooks));
+  await ctx.jobs.get('compact:child:child-worker');
+
+  assert.equal(ctx.pushed.length, 1, 'one message carries the result and the nudge');
+  const text = ctx.pushed[0]?.text ?? '';
+  assert.doesNotMatch(text, /did not run/, text);
+  assert.match(text, /^The compaction you asked for at .* has an unknown result: .*the connection to machine child-box ended/, text);
+  assert.match(text, /check whether a summary replaced your context, and call agent_compact again only if none did/, text);
+  assert.match(text, /The request left this note for after a compaction: "Carry on with the parser\."$/, text);
+  assert.equal(readParent(id)?.children[0]?.compactTell, undefined, 'the parent did not ask');
+
+  const again = acceptCompactFromAfar(id, 'child-worker', {}, 'r-1');
+  assert.doesNotMatch(again, /did not run/, again);
+  assert.match(again, /has an unknown result/, again);
+});
+
+test('nudge false keeps an unknown result from the child its parent compacted', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const id = farRig(rig, folder('work'));
+  const ctx = context(id, rig, { relayCompact: lost });
+  await ctx.tool('agent_compact', { child: 'worker', nudge: false });
+  await ctx.jobs.get('compact:child:child-worker');
+  assert.match(readParent(id)?.children[0]?.compactTell?.text ?? '', /has an unknown result/);
+  assert.deepEqual(ctx.pushed, []);
+});
+
+test('a far compaction that was never sent, or that the far machine refused, still did not run', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const id = farRig(rig, folder('work'));
+  const acts: NonNullable<CompactHooks['relayCompact']>[] = [
+    async () => {
+      throw new Error('machine child-box runs a daemon that predates relay-compact');
+    },
+    async () => ({ compacted: false, reason: 'its input box holds a draft' }),
+  ];
+  for (const relayCompact of acts) {
+    const ctx = context(id, rig, { relayCompact });
+    await ctx.tool('agent_compact', { child: 'worker' });
+    await ctx.jobs.get('compact:child:child-worker');
+    const record = readParent(id)?.children[0];
+    assert.match(record?.compactTell?.text ?? '', /did not run: .*(predates relay-compact|holds a draft)/, record?.compactTell?.text);
+    assert.equal(record?.compactStalled?.outcome, 'not-run');
+    assert.match(compactLines([readParent(id) as ParentRecord])[0] ?? '', /did not run/);
+    assert.deepEqual(ctx.pushed, [], 'a child nothing touched is left alone');
+  }
+});
+
+test('a /compact that herdr provably never typed did not run, and one it may have typed is unknown', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const cwd = folder('work');
+  transcript('sess-kid', cwd);
+  const id = farRig(rig, cwd, LOCAL_HOST);
+  const cases: [Error, 'not-run' | 'unknown'][] = [
+    [new HerdrApiError('agent_not_found', 'no agent in the pane'), 'not-run'],
+    [Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), 'not-run'],
+    [new Error('agent.prompt timed out'), 'unknown'],
+  ];
+  for (const [error, outcome] of cases) {
+    rig.client.agentPrompt = () => Promise.reject(error);
+    const ctx = context(id, rig);
+    await ctx.tool('agent_compact', { child: 'worker' });
+    await ctx.jobs.get('compact:child:child-worker');
+    assert.equal(readParent(id)?.children[0]?.compactStalled?.outcome, outcome, error.message);
+    assert.equal(ctx.pushed.length, outcome === 'unknown' ? 1 : 0, error.message);
+  }
+});
+
+test('a compaction whose daemon stopped mid-act is unknown, whether the next service or the prune ends it', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const id = farRig(rig, folder('work'));
+  const take = (at: number): void => {
+    updateChild(id, 'child-worker', (entry) => {
+      assert.ok(compactRequested(entry, { at: new Date(at).toISOString(), by: 'parent' }, { paneId: 'w1:p3', until: new Date(at + 1_000).toISOString() }));
+      assert.ok(compactTaken(entry, 'w1:p3', at));
+    });
+  };
+  const unknown = (): void => {
+    const record = readParent(id)?.children[0];
+    assert.equal(record?.compactRequest, undefined, 'the request ended');
+    assert.match(record?.compactTell?.text ?? '', /has an unknown result/, record?.compactTell?.text);
+    assert.doesNotMatch(record?.compactTell?.text ?? '', /did not run/, record?.compactTell?.text);
+  };
+  take(Date.now());
+  armPendingCompacts(rig.client, readParent(id) as ParentRecord, context(id, rig).hooks);
+  unknown();
+  take(Date.now() - 3_600_000);
+  await pruneState({ connected: new Set(), now: Date.now() });
+  unknown();
 });

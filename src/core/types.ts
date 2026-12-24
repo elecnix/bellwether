@@ -362,6 +362,20 @@ export interface CompactRequestRecord {
   readonly takenAt?: string;
 }
 
+/**
+ * What Bellwether knows of a compaction that gave up. `not-run`: nothing asked
+ * the session to compact, or its harness said it could not. `unknown`: the
+ * session was asked, or the request to its machine went out, and no proof came
+ * back either way, so the session may have compacted.
+ */
+export type CompactOutcome = 'not-run' | 'unknown';
+
+/** Why a compaction gave up, as the record keeps it. Written only by `src/core/requests.ts`. */
+export interface CompactStall extends RestartStall {
+  /** Absent on a record an older daemon wrote, which told every one as not run. Read it through `compactEnding` in requests.ts. */
+  outcome?: CompactOutcome;
+}
+
 /** How a compaction its parent asked for on a child ended, until the watcher told the parent. Written only by `src/core/requests.ts`. */
 export interface CompactTell extends TeleportTell {}
 
@@ -955,8 +969,8 @@ export interface ChildRecord {
   readonly teleportTell?: TeleportTell;
   /** A compaction that waits for this child's turn to end: its own, or its parent's. Written only by `src/core/requests.ts`. */
   readonly compactRequest?: CompactRequestRecord;
-  /** Why the last compaction this child asked for, or its parent asked for it, did not run, until the next request. Written only by `src/core/requests.ts`. */
-  readonly compactStalled?: RestartStall;
+  /** Why the last compaction this child asked for, or its parent asked for it, did not run or has an unknown result, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: CompactStall;
   /** When the daemon last proved this child's session compacted. Written only by `src/core/requests.ts`. */
   readonly compactedAt?: string;
   /** The receipt of the last compaction this child asked for from another machine, kept after it ends so a second delivery is taken once. Written only by `src/core/requests.ts`. */
@@ -1523,8 +1537,8 @@ export interface ParentRecord {
   readonly restartReceipt?: string;
   /** A compaction this session asked for itself, which waits for its turn to end. Written only by `src/core/requests.ts`. */
   readonly compactRequest?: CompactRequestRecord;
-  /** Why the last compaction this session asked for did not run, until the next request. Written only by `src/core/requests.ts`. */
-  readonly compactStalled?: RestartStall;
+  /** Why the last compaction this session asked for did not run or has an unknown result, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: CompactStall;
   /** When the daemon last proved this session compacted. Written only by `src/core/requests.ts`. */
   readonly compactedAt?: string;
   /**

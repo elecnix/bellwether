@@ -19,7 +19,7 @@ import { bellwetherHome, claudeSettingsDir, hygienePath, mcpDir, promptPath, pro
 import { listParents, saveParent } from './registry.ts';
 import { hasRelayRecord } from './relay-records.ts';
 import { store } from './store/index.ts';
-import { compactOrphaned, compactStalled, restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled } from './requests.ts';
+import { compactOrphaned, compactPhase, compactStalled, restartOrphaned, restartPhase, restartStalled, teleportOrphaned, teleportPhase, teleportStalled, type CompactGaveUp } from './requests.ts';
 import { retirementGivenUp, retirementPending } from './retire.ts';
 import { holderOf, sessionOf } from './holder.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
@@ -433,6 +433,12 @@ function orphanReason(what: 'restart' | 'teleport' | 'compact', until: string): 
   return `no session that could run it was connected once it outlived its bound ${until}, so nothing would ever ${act}.`;
 }
 
+/** Why the pass gives a compaction up. One the act already took may have compacted the session, so its result is unknown. */
+function orphanedCompact(holder: Parameters<typeof compactPhase>[0], until: string): CompactGaveUp {
+  if (compactPhase(holder) !== 'acted') return { outcome: 'not-run', reason: orphanReason('compact', until) };
+  return { outcome: 'unknown', reason: `the act that asked the session to compact outlived its bound ${until}, and no session was connected to hear how it ended.` };
+}
+
 /**
  * End every request on a record whose parent has no session connected and whose
  * bound passed (issue #338). The parent's service is what arms, acts on and ends
@@ -453,9 +459,9 @@ function giveUpOrphaned(record: ParentRecord, now: number, dryRun: boolean): str
   }
   const ownCompact = compactOrphaned(record, now);
   if (ownCompact) {
-    const reason = orphanReason('compact', ownCompact);
-    compactStalled(record, reason, undefined, at);
-    lines.push(`prune: compaction of session ${record.id}: gave it up, because ${reason}`);
+    const gaveUp = orphanedCompact(record, ownCompact);
+    compactStalled(record, gaveUp, undefined, at);
+    lines.push(`prune: compaction of session ${record.id}: gave it up, because ${gaveUp.reason}`);
   }
   for (const child of record.children) {
     const who = `${child.name} (child ${child.id} of ${record.id})`;
@@ -467,9 +473,9 @@ function giveUpOrphaned(record: ParentRecord, now: number, dryRun: boolean): str
     }
     const compact = compactOrphaned(child, now);
     if (compact) {
-      const reason = orphanReason('compact', compact);
-      compactStalled(child, reason, undefined, at);
-      lines.push(`prune: compaction of ${who}: gave it up, because ${reason}`);
+      const gaveUp = orphanedCompact(child, compact);
+      compactStalled(child, gaveUp, undefined, at);
+      lines.push(`prune: compaction of ${who}: gave it up, because ${gaveUp.reason}`);
     }
     const teleport = teleportOrphaned(child, now);
     if (teleport) {

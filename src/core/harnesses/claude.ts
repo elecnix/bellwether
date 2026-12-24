@@ -2,6 +2,7 @@
 // server through --mcp-config, its own settings file through --settings, and
 // loads the server as a development channel, whose confirmation the spawn
 // answers along with the folder-trust question.
+import { stillRuns } from '../process-start.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { compareVersions } from '../far-commands.ts';
@@ -232,9 +233,33 @@ function claudeSessionProcess(session: string): number | undefined {
   return undefined;
 }
 
+/** Each Claude Code process that runs a session now, by the pid and the start time its file under `sessions/` gives. */
+function claudeProcessesOf(session: string): { pid: number; file: string; cwd?: string }[] {
+  const dir = path.join(claudeConfigDir(), 'sessions');
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => {
+    const pid = Number(name.replace(/\.json$/, ''));
+    if (!Number.isInteger(pid) || pid <= 1) return [];
+    const file = path.join(dir, name);
+    try {
+      const facts = JSON.parse(fs.readFileSync(file, 'utf8')) as { sessionId?: unknown; procStart?: unknown; startedAt?: unknown; cwd?: unknown };
+      if (facts.sessionId !== path.basename(session, '.jsonl')) return [];
+      const mark = { ...(typeof facts.procStart === 'string' ? { start: facts.procStart } : {}), ...(typeof facts.startedAt === 'number' ? { ranAt: facts.startedAt } : {}) };
+      return stillRuns(pid, mark) ? [{ pid, file, ...(typeof facts.cwd === 'string' ? { cwd: facts.cwd } : {}) }] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 export const claude: HarnessEntry = {
   ...CLAUDE,
-  processes: { sessionOf: claudeProcessSession, pidOf: claudeSessionProcess },
+  processes: { sessionOf: claudeProcessSession, pidOf: claudeSessionProcess, running: claudeProcessesOf },
   // The brief arrives through the child's own channel as a message, after the
   // startup dialogs, so the pane shows the task rather than a path to it.
   brief: { where: 'prompts' },

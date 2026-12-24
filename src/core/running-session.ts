@@ -1,0 +1,132 @@
+// Whether a session still runs, asked before every start (issue #1023).
+//
+// herdr's panes answer for a session in herdr, and each start reads them
+// itself. A session in a desktop app or a plain terminal has no pane there, so
+// this module reads two more sources: the connections this daemon holds, and
+// the harness's own process files, where its registry entry has them.
+//
+// Both name a process, and only a process that runs counts: the pid and the
+// start time have to match, so a file or a connection that a harness left
+// behind never blocks a start. A connection that names no process doesn't
+// count. So right after a daemon restart, a session of a harness without
+// process files, such as pi, goes unseen until its adapter has reconnected.
+//
+// Both sources are this machine's own. A start on another machine through its
+// herdr alone, such as a resume of a child there, doesn't ask that machine.
+//
+// A restart replaces the harness in a pane, so a session that runs in that
+// pane doesn't stop it. A restart takes the processes in the pane from herdr.
+// Two copies that already run, one of them in the pane, are issue #857's.
+import type { HerdrClient } from './herdr-client.ts';
+import { HerdrApiError } from './herdr-client.ts';
+import { placeInPane } from './child-identity.ts';
+import { harnessFor } from './harnesses/index.ts';
+import { sameSession } from './pane-fate.ts';
+import { QUIT_TIMEOUT_MS } from './pane-reuse.ts';
+import { processParents, stillRuns } from './process-start.ts';
+import { processInfoOf } from './start-check.ts';
+
+/** A connection of a session to this daemon whose hello named the process of its harness. */
+export interface SessionConnection {
+  harness: string;
+  session: string;
+  pid: number;
+  /** The start time that process had at the hello. */
+  start: string;
+  /** When it said hello, in epoch milliseconds. */
+  seenAt: number;
+  cwd: string;
+}
+
+/** The connections a daemon holds now. The daemon hands it to each start. */
+export type SessionConnections = () => readonly SessionConnection[];
+
+/** How long a start waits for a harness whose run just ended, which is what a restart gives a harness to quit. The wait ends once the process has gone. */
+const ENDING_WAIT_MS = QUIT_TIMEOUT_MS;
+const ENDING_POLL_MS = 200;
+
+export interface RunningAsk {
+  /** The harness kind and the session a start is about to open. */
+  kind: string;
+  session: string;
+  connections?: SessionConnections | undefined;
+  /** The pane whose harness this start replaces. */
+  pane?: string | undefined;
+  /** When Bellwether ended the session's last run, or read its end. */
+  endedAt?: string | undefined;
+}
+
+interface Found {
+  pid: number;
+  cwd?: string | undefined;
+  seen: string[];
+}
+
+/** The processes that run a session on this machine, by its harness's files and this daemon's connections. */
+function processesOf(ask: RunningAsk): Found[] {
+  const entry = harnessFor(ask.kind);
+  const found = new Map<number, Found>();
+  const add = (pid: number, cwd: string | undefined, seen: string): void => {
+    const known = found.get(pid) ?? { pid, seen: [] };
+    known.cwd ??= cwd;
+    known.seen.push(seen);
+    found.set(pid, known);
+  };
+  for (const { pid, file, cwd } of entry?.processes?.running(ask.session) ?? []) add(pid, cwd, `${file} names it`);
+  for (const connection of ask.connections?.() ?? []) {
+    if (connection.harness !== entry?.harness || !sameSession(connection.session, ask.session)) continue;
+    if (stillRuns(connection.pid, { start: connection.start, ranAt: connection.seenAt })) add(connection.pid, connection.cwd, 'it is connected to this daemon');
+  }
+  return [...found.values()];
+}
+
+/** What a restart knows of the processes in the pane it replaces: whether the session runs there, or why herdr can't say. */
+async function runsInPane(client: HerdrClient, ask: RunningAsk, paneId: string, found: readonly Found[]): Promise<boolean | { unknown: string }> {
+  let info: ReturnType<typeof processInfoOf>;
+  let parents: Map<number, number>;
+  try {
+    info = processInfoOf(await client.request('pane.process_info', { pane_id: paneId }));
+    parents = processParents();
+  } catch (error) {
+    if (error instanceof HerdrApiError && error.code === 'pane_not_found') return false;
+    return { unknown: (error as Error).message };
+  }
+  if (!info) return { unknown: 'its answer named no shell' };
+  const shell = info.shellPid;
+  if (found.some(({ pid }) => placeInPane(pid, shell, parents) === 'inside')) return true;
+  // Under tmux a child's processes aren't under the pane's shell, so herdr's
+  // name for the pane decides, unless a harness there runs another session.
+  const entry = harnessFor(ask.kind);
+  const here = [...parents.keys()].filter((pid) => placeInPane(pid, shell, parents) === 'inside');
+  const connected = (ask.connections?.() ?? []).filter(({ harness, pid, start, seenAt }) => harness === entry?.harness && here.includes(pid) && stillRuns(pid, { start, ranAt: seenAt }));
+  if (connected.length || here.some((pid) => entry?.processes?.sessionOf(pid))) return false;
+  try {
+    const now = (await client.paneGet(paneId)).paneId;
+    return (await client.agentList()).some((pane) => pane.paneId === now && sameSession(pane.agentSessionId, ask.session));
+  } catch (error) {
+    return { unknown: (error as Error).message };
+  }
+}
+
+/** Why a start of a session has to wait or stop, because that session still runs, or undefined when nothing says it does. */
+export async function runningRefusal(client: HerdrClient, ask: RunningAsk): Promise<string | undefined> {
+  let found = processesOf(ask);
+  if (!found.length) return undefined;
+  if (ask.pane) {
+    const there = await runsInPane(client, ask, ask.pane, found);
+    if (there === true) return undefined;
+    if (there !== false) return `session ${ask.session} still runs, in ${describe(found)}, and herdr did not say which processes run in pane ${ask.pane} (${there.unknown}), so Bellwether can't tell whether that is the harness it would replace. It started nothing and closed nothing. Ask again once herdr answers.`;
+  }
+  // The harness Bellwether just ended may take a moment to leave.
+  const ended = ask.endedAt === undefined ? Number.NaN : Date.parse(ask.endedAt);
+  while (found.length && Date.now() < ended + ENDING_WAIT_MS) {
+    await new Promise((resolve) => setTimeout(resolve, ENDING_POLL_MS));
+    found = processesOf(ask);
+  }
+  if (!found.length) return undefined;
+  return `session ${ask.session} still runs${ask.pane ? ` outside pane ${ask.pane}` : ''}: ${describe(found)}. Bellwether started nothing and closed nothing, because two copies would work on one conversation and the same files. Go on in the copy that runs. A new start is possible once it has ended.`;
+}
+
+function describe(found: readonly Found[]): string {
+  return found.map(({ pid, cwd, seen }) => `process ${pid}${cwd ? ` in folder ${cwd}` : ''} (${seen.join(', and ')})`).join(', and ');
+}

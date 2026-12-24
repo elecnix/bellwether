@@ -7,6 +7,9 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { processStartTime } from '../core/process-start.ts';
+
+export { processStartTime };
 
 /** End a whole process group, ignoring one that is already gone. */
 export function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
@@ -31,24 +34,6 @@ interface PidFile {
   pid: number;
   startTime: string;
   command: string[];
-}
-
-/** When a process started, as the OS reports it, so a reused pid never reads as the process it was. */
-export function processStartTime(pid: number): string | undefined {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    // The command may hold spaces and parentheses, so the fields count from the last ')'.
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return fields[19];
-  } catch {
-    // Not Linux, or not there.
-  }
-  try {
-    const out = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    return out || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** The command line of a running process, as the OS reports it. */

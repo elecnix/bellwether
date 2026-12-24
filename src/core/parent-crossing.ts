@@ -21,6 +21,7 @@
 // Abandon) and leave a readable mark once it does not: the destination holds
 // the verified list, and the source's tombstone names the machine that took it
 // and what to run there.
+import type { SessionConnections } from './running-session.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,6 +56,8 @@ export interface ParentCrossDeps {
   /** The far side, over SSH, or a test's stand-in. */
   far: CrossingFar;
   log?: (line: string) => void;
+  /** The sessions connected to this daemon, for the check before a start (issue #1023). */
+  connections?: SessionConnections | undefined;
 }
 
 export interface ParentCrossRequest {
@@ -407,8 +410,10 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
     }
   } catch (error) {
     // Nothing is released yet, so this session comes back where it was.
+    let stays = '';
     if (stopped) {
-      await restartParent(client, parentId, {}, { paneGone: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) }).catch((fault: unknown) => {
+      await restartParent(client, parentId, { connections: deps.connections }, { paneGone: true, justClosed: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) }).catch((fault: unknown) => {
+        stays = ` The session is stopped, and starting it again here failed: ${(fault as Error).message} To start it here, run \`bellwether resume ${record.id}\`.`;
         log(`parent crossing: ${record.id} stopped, and starting it again here failed: ${(fault as Error).message}`);
       });
     }
@@ -417,7 +422,7 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
     });
     await targetEnd.discard(settle()).catch(() => undefined);
     await deps.far.abandon(targetHost, parentId).catch(() => undefined);
-    throw new ParentCrossRefused(`${(error as Error).message}. Nothing was released: this session keeps its record here.`);
+    throw new ParentCrossRefused(`${(error as Error).message}. Nothing was released: this session keeps its record here.${stays}`);
   }
 
   // 7. Release this machine's record (the model's HRelease). From here the
@@ -525,7 +530,7 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
   const client = await deps.clientFor(LOCAL_HOST);
   let paneId: string;
   try {
-    const outcome = await restartParent(client, parentId, {}, { paneGone: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) });
+    const outcome = await restartParent(client, parentId, { connections: deps.connections }, { paneGone: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) });
     paneId = outcome.newPane;
     // The pane and workspace stay for the session's own hello to write, which is the one writer of both.
     mutateParent(parentId, (current) => {

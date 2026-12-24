@@ -3,6 +3,7 @@
 // machine a child runs on, the spawn path, the message path and the owner's
 // spool. src/core/schedule-tick.ts decides; this file gives it what the daemon
 // holds, so a test can hand the decision its own.
+import type { SessionConnections } from '../core/running-session.ts';
 import { resolveRouteOn } from '../core/routes.ts';
 import { stopRefusal, type StopVerdict } from '../core/schedule-end.ts';
 import { realRetireOps, type RetireOps } from '../core/retire.ts';
@@ -42,6 +43,8 @@ export interface ScheduleActOptions {
   herdrAt?: (socket: string) => HerdrClient;
   /** The daemon's way into a child's session. */
   inbox?: Inbox;
+  /** The sessions connected to this daemon, for the check before a resume (issue #1023). */
+  connections?: SessionConnections;
   /** The relay connections, for a child a job starts on another machine. */
   remote?: RemoteOps;
   /** The sessions connected to this daemon, and the parents whose watcher runs, as `ancestry` reads them. */
@@ -214,6 +217,7 @@ async function resumeScheduled(options: ScheduleActOptions, record: ParentRecord
       ...(job.spawn.model ? { model: job.spawn.model } : {}),
       ...(job.spawn.keyFile ? { keyFile: job.spawn.keyFile } : {}),
       ...(options.inbox ? { inbox: options.inbox } : {}),
+      connections: options.connections,
       from: `Bellwether, at the scheduled job ${job.name}`,
     },
   );

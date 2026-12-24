@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { processStartTime } from '../../src/core/process-start.ts';
 import { withChildLock } from '../../src/core/child-lock.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
@@ -36,6 +37,7 @@ import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { claudeTree } from '../fixtures/claude-process-tree.ts';
 import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
+import { places, processFile } from '../fixtures/session-room.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -284,6 +286,29 @@ test('a Claude Code child moves to the other machine under the same id, resumes 
   assert.equal(line?.['from'], LOCAL_HOST);
   assert.equal(line?.['to'], 'box');
   assert.equal(line?.['reason'], 'closer to the data');
+});
+
+test('a rollback waits for a harness that is slow to leave its closed pane, 7 s here, and brings the child back', async (t) => {
+  const { harness: pid } = await places(t);
+  const w = await world(t, {
+    box: (_world, request) => {
+      if (harnessStart(request) === undefined) return undefined;
+      setTimeout(() => process.kill(pid, 'SIGKILL'), 7_000);
+      return { error: { code: 'agent_start_failed', message: 'claude would not start' } };
+    },
+  });
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.332' });
+  claudeHere(w, dir(w.here.user, 'src', 'repo'));
+  processFile(pid, 'sess-1', { procStart: processStartTime(pid) as string, startedAt: Date.now() });
+
+  const failure = await moveChild(w.deps, w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'Source', 'repo') }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  assert.match(String(failure), /rolled it back: worker runs again on this machine in pane w1:p\d+/);
+  assert.throws(() => process.kill(pid, 0), 'the child came back only once its old harness had left');
+  assert.equal(record(w)?.exitedAt, undefined);
 });
 
 test('a resume that fails on the target rolls back: the child runs again where it started, from its own session', async (t) => {

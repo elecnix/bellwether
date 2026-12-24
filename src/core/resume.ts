@@ -2,6 +2,7 @@
 // a resume target (see spawn-resume.ts) opens a new tab on the host the child ran on, starts the harness with its
 // session's resume flag, and puts the new pane under the same child id. The
 // child's outbox entries and receipts are keyed by that id, so they continue.
+import { runningRefusal, type SessionConnections } from './running-session.ts';
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
@@ -140,6 +141,8 @@ export interface ResumeOptions {
    * leaves the resume standing, with the reason on the result.
    */
   notice?: string;
+  /** The sessions connected to this daemon, for the check before a start (issue #1023). */
+  connections?: SessionConnections | undefined;
 }
 
 /** How a teleport's notice reached the resumed session. */
@@ -250,6 +253,11 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   }
   const holder = panes.find((pane) => holdsSession(pane, session));
   if (holder) throw new Error(`Session ${session.value} is still alive in pane ${holder.paneId}${holder.name ? ` (${holder.name})` : ''}, so Bellwether refused to start a second copy.`);
+  // herdr shows only the sessions in its own panes. A child on another machine starts through that machine's herdr alone, which is not asked.
+  if ((existing ? hostOf(existing) : (target.host ?? LOCAL_HOST)) === LOCAL_HOST) {
+    const running = await runningRefusal(client, { kind, session: session.value, connections: options.connections, endedAt: existing?.exitedAt });
+    if (running) throw new Error(`${lead} ${running}`);
+  }
 
   const child: ChildRecord = existing
     ? { ...existing }

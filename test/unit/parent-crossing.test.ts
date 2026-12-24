@@ -24,6 +24,8 @@ import { hostName } from '../../src/core/spawn.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld } from '../fixtures/fake-world.ts';
+import { places, processFile } from '../fixtures/session-room.ts';
+import { processStartTime } from '../../src/core/process-start.ts';
 
 process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-'));
 const home = process.env['BELLWETHER_HOME'] as string;
@@ -254,6 +256,60 @@ test('a crossing that fails after the stop starts the session here again, and it
   assert.notEqual(after.paneId, 'w1:p1', 'the session runs in a new pane here');
   assert.ok(world.panes.get(after.paneId ?? '')?.agent);
   assert.match(after.restartNotice?.text ?? '', /^This session started on model example-model-a\. That model came from its Bellwether record/);
+});
+
+test('a crossing that fails after the stop waits for a harness that is slow to leave, 7 s here, before it starts the session again', async (t) => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-slow-'));
+  writeSession();
+  const { harness: pid } = await places(t);
+  processFile(pid, SESSION, { procStart: processStartTime(pid) as string, startedAt: Date.now() });
+  const world = fakeWorld('w1');
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
+  world.emit = (frame) => fake.send(frame);
+  t.after(() => fake.stop());
+  world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, cwd: CWD });
+  const record = parentRecord({ host: hostName(), workspaceId: 'w1' });
+  const base = deps(fakeFar(), fakeTarget());
+  let exports = 0;
+  const broken: ParentCrossDeps = {
+    ...base,
+    clientFor: async () => new HerdrClient({ socketPath: fake.socketPath }),
+    endpointFor: (host) => {
+      const end = base.endpointFor(host);
+      if (host !== LOCAL_HOST) return end;
+      return { ...end, exportSession: async (ask) => {
+        exports += 1;
+        if (exports === 1) return end.exportSession(ask);
+        setTimeout(() => process.kill(pid, 'SIGKILL'), 7_000);
+        throw new Error('the session could not be read again');
+      } };
+    },
+  };
+  await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), /Nothing was released: this session keeps its record here\.$/);
+  assert.throws(() => process.kill(pid, 0), 'the session came back only once its old harness had left');
+  assert.ok(world.panes.get(readParent(record.id)?.paneId ?? '')?.agent);
+});
+
+test('a crossing that fails after the stop, and cannot start the session here again, says it is stopped and how to start it', async (t) => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-stopped-'));
+  writeSession();
+  const world = fakeWorld('w1');
+  const fake = await startFakeHerdr({ respond: (request) => (request.method === 'tab.create' ? { error: { code: 'internal', message: 'this herdr opens no tab' } } : world.respond(request)) });
+  world.emit = (frame) => fake.send(frame);
+  t.after(() => fake.stop());
+  world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, cwd: CWD });
+  const record = parentRecord({ host: hostName(), workspaceId: 'w1' });
+  const base = deps(fakeFar(), fakeTarget());
+  let exports = 0;
+  const broken: ParentCrossDeps = {
+    ...base,
+    clientFor: async () => new HerdrClient({ socketPath: fake.socketPath }),
+    endpointFor: (host) => {
+      const end = base.endpointFor(host);
+      return host === LOCAL_HOST ? { ...end, exportSession: async (ask) => ((exports += 1) > 1 ? Promise.reject(new Error('the session could not be read again')) : end.exportSession(ask)) } : end;
+    },
+  };
+  await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), new RegExp(`The session is stopped, and starting it again here failed: .*opens no tab.*bellwether resume ${record.id}`));
 });
 
 // model: HRelease ran, so the source cannot undo; the mark and the failure line are what stays.

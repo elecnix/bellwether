@@ -107,7 +107,7 @@ Bellwether checks the pane's session against herdr's answer before it sends a ke
 
 Where a child record already holds the session, the restart points that record at the pane rather than adding a second one, so the session appears once in the topology and in `agent_list`. A parent session's own record follows its session to the pane on the daemon's next pass. `restart.log` writes the act with `target: agent`, the pane, the tab, and whether the pane was idle, ended its turn, or lost one.
 
-The daemon never starts a second copy of a running session. It closes only a pane it can identify from a registry, and it refuses to restart an unregistered pane when a record names that session in another pane herdr still lists. It also refuses a session that runs in a pane its record doesn't name, as after a resume by hand. The daemon follows the session to that pane at its next pass. The refusal says so.
+The daemon refuses to start a second copy of a session it can see running, in herdr or [outside it](#a-session-that-still-runs-outside-herdr). It closes only a pane it can identify from a registry, and it refuses to restart an unregistered pane when a record names that session in another pane herdr still lists. It also refuses a session that runs in a pane its record doesn't name, as after a resume by hand. The daemon follows the session to that pane at its next pass. The refusal says so.
 
 Sessions that restart themselves hear back first. That call records `restartRequestedAt` and registers the work with the daemon. It answers with what will happen.
 
@@ -241,9 +241,29 @@ Name the session by registry id, session id or pi session file, or by the last p
 - the folder on the record no longer exists, and the refusal names it. `--cwd DIR` writes the session's real folder onto the record
 - the session file no longer exists, and the refusal states the file it looked for
 - the session is a child of a parent on this machine, which brings it back under its child id with `agent_spawn` and `resume`, so its reports still reach that parent
+- the record of a running child on this machine still holds the session, even when the session has a record of its own, as after a `/clear` in the child's pane. The refusal gives the child and its parent
 - herdr shows a pane that already runs the session, which `agent_restart` restarts in place instead
+- the session [still runs outside herdr](#a-session-that-still-runs-outside-herdr)
 
 Starting is a parent restart with no pane to close. It takes the same lock and writes the same `restartFailed` line when the harness doesn't come up.
+
+### A session that still runs outside herdr
+
+A session in a desktop app or a plain terminal has no pane in herdr. So before each start on this machine, Bellwether also reads two other sources: the sessions connected to its daemon, and the file that Claude Code keeps for each of its processes. The check covers `bellwether resume`, a start from the inbox, `agent_restart`, `agent_spawn` with `resume`, a consultation and a scheduled job. When a parent on another machine restarts a child here, the daemon here makes the same check.
+
+A refusal gives the process id, the folder and the source that showed it. Bellwether has closed nothing and started nothing at that point. Go on in the copy that runs. A new start is possible once it has ended.
+
+Only a running process counts, and both its id and its start time have to match. A file or a connection that an ended session left behind doesn't block a start.
+
+A restart replaces the harness in a pane, so a session that runs in that pane doesn't stop its own restart. Bellwether reads the pane's processes from herdr, and the restart refuses when herdr doesn't say what runs there while the session runs somewhere.
+
+The check misses a running session in these cases:
+
+- Right after a daemon starts, a pi session outside herdr stays unseen until it has connected again, because pi doesn't write a file for its processes. Claude Code's files answer at once.
+- For a harness other than Claude Code, Bellwether has only the connection to go by, and only when the adapter sent the process id of its harness.
+- A Claude Code session under another `CLAUDE_CONFIG_DIR` keeps its file there. Bellwether sees such a session only through its connection to the daemon.
+- When this machine starts a session on another one, by `agent_spawn` with `resume`, `agent_move` or `agent_teleport`, Bellwether reads only herdr's panes there.
+- When a session already runs twice, once in the pane and once outside it, a restart replaces the copy in the pane and leaves the other one running ([#857](https://github.com/elecnix/bellwether/issues/857)).
 
 ### Finding a session with no pane
 

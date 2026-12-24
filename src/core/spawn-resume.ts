@@ -5,6 +5,7 @@
 // flag, under the same child id. herdr decides which, not the registry, because
 // the registry can be stale. One lock per child covers the decision and the
 // resume, so two callers bring a child back once.
+import { runningRefusal } from './running-session.ts';
 import { requireAuthority } from './authority.ts';
 import path from 'node:path';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
@@ -154,7 +155,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
         })
       : undefined;
     const panes = await client.agentList(signal);
-    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, remoteMainWorktree: request.remoteMainWorktree, cleanupRemote: request.cleanupRemote, inbox: request.inbox, from: request.from ?? parentId, ...(request.onTab ? { onTab: request.onTab } : {}), ...(placement ? { placement } : {}) };
+    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, remoteMainWorktree: request.remoteMainWorktree, cleanupRemote: request.cleanupRemote, inbox: request.inbox, connections: request.connections, from: request.from ?? parentId, ...(request.onTab ? { onTab: request.onTab } : {}), ...(placement ? { placement } : {}) };
 
     if (!known) {
       const wanted = sessionTarget(request.target);
@@ -221,6 +222,9 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
     resumeArgs(child.kind, session);
     let corrected: string | undefined;
     if (!child.exitedAt) {
+      // Asked before the record says the run ended, because a refusal must leave a running child as it was (issue #1023).
+      const running = host === LOCAL_HOST ? await runningRefusal(client, { kind: child.kind, session: session.value, connections: request.connections }) : undefined;
+      if (running) throw new Error(`${child.name} was not resumed: ${running}`);
       corrected = `The registry still listed ${child.name} as running in pane ${child.paneId}, but herdr shows no pane holding its session ${session.value}, so Bellwether treated it as retired and resumed it.`;
       const at = new Date().toISOString();
       updateChild(parentId, child.id, (entry) => {

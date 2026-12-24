@@ -2,6 +2,7 @@
 // herdr-backed service wraps the same tool list, watcher and outbox the
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
+import type { SessionConnections } from '../core/running-session.ts';
 import type { PeerAnswerOut } from '../core/peer-link.ts';
 import type { DepthUpstream } from '../core/depth.ts';
 import type { GatewayReport } from '../core/gateway.ts';
@@ -161,6 +162,8 @@ export interface ServiceDeps {
   sessionHello?: (parentId: string, signal: AbortSignal) => Promise<boolean>;
   /** The deferred acts the daemon runs, shared by every service. */
   liveActs?: Set<string>;
+  /** The sessions connected to this daemon, for the check before a start (issue #1023). */
+  connections?: SessionConnections;
   /** The same for a child's adapter, which a child's restart waits for. */
   childHello?: (childId: string, signal: AbortSignal) => Promise<boolean>;
 }
@@ -240,6 +243,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     ...(deps.sessionHello ? { sessionHello: deps.sessionHello } : {}),
     ...(deps.childHello ? { childHello: deps.childHello } : {}),
     ...(deps.liveActs ? { liveActs: deps.liveActs } : {}),
+    connections: deps.connections,
     reset: (childId) => watcher.reset(childId),
     hold: (held) => {
       if (holding === held) return;
@@ -291,14 +295,14 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // And a compaction: one waiting on a turn is armed again, and one the act took gives up as lost.
   armPendingCompacts(client, record, compact);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).
-  const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), remoteMainWorktree: remote.mainWorktree, cleanupRemote: (child: ChildRecord) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
+  const teleportDeps = { connections: deps.connections, clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), remoteMainWorktree: remote.mainWorktree, cleanupRemote: (child: ChildRecord) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
   // Every teleport this parent asked for on a child that works waits here, wherever the child runs (issue #398).
   // And one a child on another machine asked for itself over the relay: its own session is on that machine's daemon (issue #226).
   for (const child of readParent(record.id)?.children ?? []) {
     if (!child.teleportRequest) continue;
     if (child.teleportRequest.by === 'parent' || hostOf(child) !== LOCAL_HOST) armTeleportFor(teleportDeps, record.id, child.id, restart);
   }
-  armPendingTeleports({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief, settings, channels) => remote.register({ id: parentId }, child, brief, settings, channels), remoteMainWorktree: remote.mainWorktree, cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
+  armPendingTeleports({ connections: deps.connections, clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief, settings, channels) => remote.register({ id: parentId }, child, brief, settings, channels), remoteMainWorktree: remote.mainWorktree, cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
   // The notice a session reads when it comes back on another machine (issue #383).
   const notice = movedNotice(record);
   if (notice && deps.notifySelf?.(record.id, notice)) {
@@ -307,7 +311,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     });
   }
   // A parent teleport this session asked for itself, which a stopped daemon never ran (issue #383).
-  const crossingDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log: deps.log };
+  const crossingDeps = { connections: deps.connections, clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log: deps.log };
   armParentTeleport({ ...crossingDeps, restart }, readParent(record.id) ?? record);
   // A crossing this record still marks: the destination finishes the tells and
   // the commit, and a source that still serves the tree undoes its own.
@@ -320,7 +324,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
     }
   }
   // Finish or undo a move or a teleport a stopped daemon left half done (issue #226).
-  void recoverCrossings({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings, channels) => remote.register({ id: record.id }, child, brief, settings, channels), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log }, record.id).then((done) => {
+  void recoverCrossings({ connections: deps.connections, clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings, channels) => remote.register({ id: record.id }, child, brief, settings, channels), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log }, record.id).then((done) => {
     for (const recovery of done) if (recovery.outcome !== 'unknown') watcher.reset(recovery.childId);
   });
   // A session whose restart failed is connected again, so it came back by hand.

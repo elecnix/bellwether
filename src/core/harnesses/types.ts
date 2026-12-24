@@ -634,6 +634,8 @@ export interface HarnessEntry extends HarnessDescriptor {
     sessionOf(pid: number): string | undefined;
     /** The process that runs the session now, or undefined when none does. */
     pidOf(session: string): number | undefined;
+    /** Every process that runs the session now, each proved by its start time, with the file that names it (issue #1023). */
+    running(session: string): { pid: number; file: string; cwd?: string }[];
   };
   /** How the harness reopens a session. Absent for a harness Bellwether cannot resume. */
   resume?: {

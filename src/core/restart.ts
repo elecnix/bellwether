@@ -53,6 +53,7 @@
 // The mid-turn rule: never restart a pane that is mid-turn unless the target
 // is the caller. For another target the actor waits for herdr to report idle
 // or done, with a bounded timeout, and refuses when the wait runs out.
+import { runningRefusal, type SessionConnections } from './running-session.ts';
 import { holderOf, NotASession, requireSession, sessionOf as holderSessionOf, type SessionHolder } from './holder.ts';
 import { reachedModel } from './delivery.ts';
 import { AuthorityConflict, acquired, heldByAdoption, refusal, requireAuthority } from './authority.ts';
@@ -247,6 +248,8 @@ export interface RestartHooks {
   mcpLogRoot?: string;
   /** Push a notice into the session of this parent record while it stays connected. The daemon supplies it. */
   notifySelf?: (parentId: string, text: string) => boolean;
+  /** The sessions connected to this daemon, which a start asks whether the session still runs (issue #1023). */
+  connections?: SessionConnections | undefined;
 }
 
 /** What a restart produced, for the reply and the log line. */
@@ -633,6 +636,8 @@ export interface RestartOptions {
    * start neither closes it nor reads it as the session.
    */
   paneGone?: boolean;
+  /** Set when the caller just closed the session's pane itself, so its harness may still be on its way out. */
+  justClosed?: boolean;
   /**
    * For a consultation: the session comes back to answer questions, not as
    * the work it was retired from, so it reads no notice about a launch nobody
@@ -893,6 +898,8 @@ interface RestartStore {
 async function restartInPlace(client: HerdrClient, store: RestartStore, child: ChildRecord, session: HarnessSession, launch: NextLaunch, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
   const parentId = store.parent.id;
   const resume = resumeArgs(child.kind, session);
+  const running = await runningRefusal(client, { kind: child.kind, session: session.value, connections: hooks.connections, pane: child.paneId || undefined, endedAt: child.exitedAt });
+  if (running) throw new RestartRefused(`${child.name} was not restarted: ${running}`);
   // What the launch names for channels, which the caller decided before the
   // old pane closed. A restart on a child's machine for a parent elsewhere
   // without a list of its own reads that machine's user list (issue #561).
@@ -2384,6 +2391,8 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // daemon's to close, and starting it again would make a second copy.
   const elsewhere = agents.find((pane) => pane.paneId !== live?.paneId && (sameSessionValue(pane.agentSessionId, plan.session) || sameSessionValue(pane.agentSessionId, plan.sessionValue)));
   if (elsewhere) throw new RestartRefused(`session ${record.id} already runs in pane ${elsewhere.paneId} (workspace ${elsewhere.workspaceId}), not in pane ${record.paneId ?? '(none)'} that its record names, so agent_restart closed nothing and started nothing. The daemon follows it to pane ${elsewhere.paneId} on its next pass.`);
+  const running = await runningRefusal(client, { kind: plan.kind, session: plan.session, connections: hooks.connections, pane: live?.paneId, endedAt: options.justClosed ? new Date().toISOString() : record.restartFailed?.at });
+  if (running) throw new RestartRefused(running);
   // A pane this daemon's herdr does not list, on a record that reports no end
   // for it, may run under another herdr session (a separate herdr server),
   // where this daemon can neither see nor quit it. Starting it here would make
@@ -2846,6 +2855,8 @@ async function restartUnmanagedPane(client: HerdrClient, pane: HerdrPane, hooks:
     if (!listed) throw new RestartRefused(`Bellwether cannot read herdr's pane list, so it cannot tell whether ${held.label} still runs session ${session.value} in pane ${held.paneId}. Nothing was sent to pane ${paneId}.`);
     if (listed.some((other) => other.paneId === held.paneId)) throw new RestartRefused(`${held.label} already names session ${session.value} in pane ${held.paneId}, which herdr still lists, so restarting pane ${paneId} would leave two copies of one session. Nothing was sent to the pane.`);
   }
+  const running = await runningRefusal(client, { kind, session: session.value, connections: hooks.connections, pane: paneId });
+  if (running) throw new RestartRefused(running);
   // A turn that is still running when the wait ends is the one the restart
   // cuts, and the reply says so. An idle pane loses nothing.
   let before: UnmanagedRestart['before'] = 'idle';

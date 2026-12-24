@@ -19,6 +19,7 @@
 //      session still there, and leave a stopped one stopped as it was.
 //   6. Commit the copy, point the record, and so the relay, at the new host,
 //      and append the outcome to the policy's log.
+import type { SessionConnections } from './running-session.ts';
 import { handTree, treeRefusals, type TreeDeps } from './child-tree.ts';
 import { noticeTaken, withMessagesOf } from './delivery.ts';
 import { authorityFor, heldByAdoption } from './authority.ts';
@@ -130,6 +131,8 @@ export interface CarryDeps {
   by?: string;
   /** Who sends the notice, as the child's session shows the sender. */
   from?: string;
+  /** The sessions connected to this daemon, for the check before a start (issue #1023). */
+  connections?: SessionConnections | undefined;
 }
 
 /** What a policy needs to word its notice. */
@@ -657,7 +660,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
         stage = 'launching';
         mark({ stage, target: { cwd: targetCwd, session: targetSession, paneId: tab.paneId, ...(tab.tabId ? { tabId: tab.tabId } : {}) } });
       };
-      const resumed = await resumeChild(targetClient, parent, { child: moved, session: { kind: byPath ? 'path' : 'id', value: moved.session?.value ?? '' } }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs, onTab, ...(chosen.kind === 'map' ? { provider: chosen.to.provider, model: chosen.to.model } : {}), ...(noticeText === undefined ? {} : { inbox: deps.inbox, from: deps.from ?? by, notice: noticeText }) });
+      const resumed = await resumeChild(targetClient, parent, { child: moved, session: { kind: byPath ? 'path' : 'id', value: moved.session?.value ?? '' } }, { connections: deps.connections, registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs, onTab, ...(chosen.kind === 'map' ? { provider: chosen.to.provider, model: chosen.to.model } : {}), ...(noticeText === undefined ? {} : { inbox: deps.inbox, from: deps.from ?? by, notice: noticeText }) });
       started = resumed.child;
       notice = resumed.notice;
       recordedModel = resumed.recordedModel;
@@ -698,7 +701,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
         const parent = readParent(parentId);
         try {
           if (!restored || !parent) throw new Error('the child record disappeared');
-          const back = await resumeChild(sourceClient, parent, { child: restored, session: resumable }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs });
+          const back = await resumeChild(sourceClient, parent, { child: restored, session: resumable }, { connections: deps.connections, registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs });
           restoredPane = back.child.paneId;
           if (back.recordedModel) notes.push(back.recordedModel.replace(/\.$/, ''));
           // A resume clears a retirement request, and a child that never left keeps its own.

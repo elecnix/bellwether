@@ -3,6 +3,8 @@
 // the events it missed, runs the Bellwether tools through the daemon, and marks
 // receipts read. The daemon starts on demand, drains for an upgrade, and exits
 // when no session needs it.
+import { processParents as readProcessParents, processStartTime } from '../core/process-start.ts';
+import type { SessionConnections } from '../core/running-session.ts';
 import { execFileSync } from 'node:child_process';
 import { handlesHere } from '../core/session-handles.ts';
 import type { GatewayReport } from '../core/gateway.ts';
@@ -261,6 +263,8 @@ interface Attached {
   build?: string;
   protocol: number;
   connectedAt: string;
+  /** The start time the process of its harness had at the hello, so a later process under that pid is never taken for it. */
+  harnessStart?: string;
   /** The tool list this session was last served, as JSON, so a push goes only when it changes. */
   tools?: string;
 }
@@ -506,7 +510,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         .map(([socket, entry]) => watchConnection(socket, entry)),
   });
   bus = new PluginBus({ supervisor, watches: watchService, log, now, toolsChanged: () => pushTools() });
-  resumeService = new ResumeService({ watches: watchService, clientFor: (host) => machineClients(herdrOfThisMachine())(host), log, now });
+  resumeService = new ResumeService({ watches: watchService, clientFor: (host) => machineClients(herdrOfThisMachine())(host), connections: () => connections(), log, now });
   /** The attached plugin each plugin connection speaks for. */
   const pluginSockets = new Map<net.Socket, { name: string; connection: PluginConnection }>();
   /** The parents each relay connection subscribed for, so a freed record knows whether its pair still holds this machine (issue #428). */
@@ -880,18 +884,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   /** Each process's parent, from the process table, or an empty map when ps can't be read. */
   const processParents = (): Map<number, number> => {
-    const parents = new Map<number, number>();
     try {
-      const table = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', timeout: 5_000, maxBuffer: 8 * 1024 * 1024 });
-      for (const line of table.split('\n')) {
-        const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
-        if (match) parents.set(Number(match[1]), Number(match[2]));
-      }
+      return readProcessParents();
     } catch (error) {
       log(`could not read the process table, to judge a hello that claims a child: ${(error as Error).message}`);
+      return new Map();
     }
-    return parents;
   };
+
+  /** The sessions connected here whose hello named their harness's process, which every start asks (issue #1023). */
+  const connections: SessionConnections = () =>
+    [...attached.values()].flatMap(({ parent, harnessStart, connectedAt }) => (parent.harnessPid !== undefined && harnessStart ? [{ harness: parent.harness, session: parent.session, pid: parent.harnessPid, start: harnessStart, seenAt: Date.parse(connectedAt), cwd: parent.cwd }] : []));
 
   /** A harness process at a pid: one whose harness files name its session, or the harness of a connection here. */
   const harnessAt = (pid: number): HarnessAncestor | undefined => {
@@ -1156,6 +1159,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       log,
       now,
       clientFor: scheduleClients,
+      connections,
       inbox,
       remote,
       liveness: () => ({
@@ -1948,6 +1952,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       sessionHello,
       childHello,
       liveActs,
+      connections,
       // A target here answers a link request from another machine through this machine's relay outbox, which the asker's daemon collects (issue #836).
       peerAnswer: (answer) => outbox.peer({ childId: answer.from.address }, answer.registryId, { to: answer.peer.to, token: answer.peer.token, id: `m-${crypto.randomBytes(4).toString('hex')}`, name: answer.from.name, kind: answer.from.kind, answer: answer.peer.answer, at: answer.peer.at, askedAt: answer.peer.askedAt }, answer.text, answer.toName),
       sessionGateway: paneGateway,
@@ -3083,7 +3088,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return;
         }
         try {
-          const text = await resumeSession(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request.target, { log }, { ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
+          const text = await resumeSession(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request.target, { log, connections }, { ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
           log(`resume ${request.target}: ${text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text });
         } catch (error) {
@@ -3110,7 +3115,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return;
         }
         try {
-          const answer = await takeParentCross({ clientFor: machineClients(machineHerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
+          const answer = await takeParentCross({ connections, clientFor: machineClients(machineHerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
           log(`crossing-take: ${request.parentId} taken, pane ${answer.paneId}, told ${answer.told.length}, untold ${answer.untold.length}`);
           reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         } catch (error) {
@@ -3189,7 +3194,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           return;
         }
         try {
-          const answer = await consultKnowledge(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request, { log });
+          const answer = await consultKnowledge(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request, { log, connections });
           log(`knowledge-consult ${request.target}: ${answer.text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text: answer.text });
         } catch (error) {
@@ -3427,6 +3432,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               // replays, so a notice is never typed into a pane and never lost.
               return relayMessage({ ...ask, ...(inboxSocket(message.childId) ? { awaitSession: true } : { hold: true }) });
             },
+            hooks: { connections },
             ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}),
           },
           {
@@ -3468,7 +3474,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         } else {
           const acting = (async (): Promise<RelayRestartAnswer> => {
             try {
-              return await restartForRelay(request.parentId, request.childId, request.child, { ...(request.machine ? { machine: request.machine } : {}), ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log } });
+              return await restartForRelay(request.parentId, request.childId, request.child, { ...(request.machine ? { machine: request.machine } : {}), ...(request.herdrSession ? { herdrSession: request.herdrSession } : {}), ...(request.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: request.waitTimeoutMs }), hooks: { log, connections } });
             } catch (error) {
               return { restarted: false, reason: `the restart there failed before it closed anything: ${(error as Error).message}` };
             }
@@ -3828,7 +3834,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // Only a harness's adapter offers the session tools; a shell's `bellwether` command says hello too, and offers none.
         if (request.parent.accepts?.includes('tools')) for (const said of [...(helloWaits.get(session.parentId) ?? [])]) said();
         const tools = sessionTools(request.parent);
-        attached.set(socket, { parentId: session.parentId, parent: request.parent, client: request.client, ...(request.build ? { build: request.build } : {}), protocol: request.protocol, connectedAt: new Date(now()).toISOString(), tools: JSON.stringify(tools) });
+        const harnessStart = request.parent.harnessPid === undefined ? undefined : processStartTime(request.parent.harnessPid);
+        attached.set(socket, { ...(harnessStart ? { harnessStart } : {}), parentId: session.parentId, parent: request.parent, client: request.client, ...(request.build ? { build: request.build } : {}), protocol: request.protocol, connectedAt: new Date(now()).toISOString(), tools: JSON.stringify(tools) });
         // The session that just said hello is part of the topology an observer sees (issue #332).
         topologyChanged();
         // An adapter from an adopted pane is there now, so the record no longer says the child has none (issue #149).

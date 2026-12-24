@@ -271,7 +271,7 @@ A resume runs on the machine with the agent's record and its worktree, the daemo
 
 - **Load.** A resume is a spawn. It runs under the machine band policy in [load](../load.md), and a machine in `high` refuses with the band and the reading.
 - **Cap.** At most two resumes run at once on one machine (`RESUME_CAP`). A request over the cap queues, and it says where it stands.
-- **One live copy.** A resume never starts a second copy of a session that herdr shows in a pane. The daemon checks the registry and herdr's panes before it starts anything.
+- **One live copy.** A resume doesn't start a second copy of a session that Bellwether can see running. Before it starts anything, the daemon checks the registry, herdr's panes, the sessions connected to it and Claude Code's process files. [Recovery](../recovery.md#a-session-that-still-runs-outside-herdr) says what the check misses.
 - **Dedupe.** Each request has a key, which the plugin sets from the card id and the answer's id. The daemon keeps the last 1,000 keys or a day, whichever is longer, and a repeated key returns the first outcome instead of resuming again. When two answers arrive for one card, the agent resumes once.
 - **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now`, `not allowed`, `cut off` or `not started`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it. When a daemon ends with a request in line, nobody answers it. So the plugin keeps the request, and sends it to the next daemon under the same key.
 

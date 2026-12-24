@@ -198,6 +198,8 @@ npm install -g everystate     # or: brew install mattzcarey/tap/everystate
 
 The `Plugin` liveness properties hold in their configurations: `EventsSettle` at 37,536 states, `CallsSettle` at 6,780, `WatchesRecover` at 1,260, `MessagesSettle` at 267,812 and `ResumesSettle` at 6,300. `CallsSettle` breaks in `PluginNoRefusal-CallsSettle`, exit 13: a call whose plugin stops stays pending. Each run is the one-session bound its configuration declares, through `check.sh` under `EVERYSTATE_MEMORY`.
 
+`LiveCheck` stands for every source a start reads, herdr's panes as well as the connections and process files that `src/core/running-session.ts` adds ([#1023](https://github.com/elecnix/bellwether/issues/1023)). That check only reads, and a refusal leaves what any later refusal of a start left before, so it adds no transition and the specs stay as they are. The model takes a session's liveness as known, so it says nothing about a session the sources miss.
+
 Four `Plugin` invariants hold between sessions, so each has a two-session pair at a smaller bound, run under a 10G ceiling on a 12-core Linux machine. `VisibilityHonored` holds in `Plugin-TwoSession-VisibilityHonored` at 483,344 states and breaks in `Plugin-TwoSessionNoVisibility-VisibilityHonored` at 2,226; `MessageAddressed` holds at 175,312 and breaks at 21; `OneLiveCopy` holds at 1,062,864 and breaks at 2,642; `OneResumePerRequest` holds at 87,120 and breaks at 1,922.
 
 Three configurations run past the 4G ceiling without a breach, as their rows say. The ones below show what a breach depends on:

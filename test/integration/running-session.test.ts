@@ -1,0 +1,367 @@
+// Tier 2: no start opens a second copy of a session that still runs outside
+// herdr's panes (issue #1023), and the child's record decides for a session
+// that is on it (issue #1028). A real daemon serves the hellos and every
+// start, the harnesses are real processes, and herdr refuses each new tab, so
+// a start that goes ahead shows as a tab it asked for.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { newKnowledgeEntry } from '../../src/core/knowledge.ts';
+import { localMachineId } from '../../src/core/machine-identity.ts';
+import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
+import type { JobRecord } from '../../src/core/schedule-types.ts';
+import { hostName } from '../../src/core/spawn.ts';
+import { store } from '../../src/core/store/index.ts';
+import type { ParentRecord } from '../../src/core/types.ts';
+import { scheduleDeps } from '../../src/daemon/schedule-act.ts';
+import { readParent, updateChild } from '../../src/core/registry.ts';
+import { processStartTime } from '../../src/core/process-start.ts';
+import { CHILD, CHILD_ID, CLEARED, OUTSIDE, PARENT, childEnds, childNow, ends, idOf, places, processFile, resumedByHand, room, type Places, type Room } from '../fixtures/session-room.ts';
+import { until } from '../fixtures/until.ts';
+
+type Start = (space: Room, session: string) => Promise<string>;
+
+/** Each way a person or an agent starts a session by its id. */
+const STARTS: Readonly<Record<string, Start>> = {
+  'bellwether resume': (space, session) => space.resume(session),
+  'a start from the inbox': (space, session) => space.inbox(`session:${idOf(session)}`),
+  agent_restart: (space, session) => space.tool('agent_restart', { target: idOf(session) }),
+  'agent_spawn with resume': (space, session) => space.tool('agent_spawn', { resume: session, kind: 'claude', name: 'again', cwd: space.root }),
+};
+
+/** The session outside herdr says hello, so it has a record, and the given evidence of its process stays. */
+const RUNNING: Readonly<Record<string, (space: Room, at: Places) => Promise<unknown>>> = {
+  'connected to the daemon': (space, at) => space.say(OUTSIDE, at.outside),
+  "named by Claude Code's own process file": async (space, at) => {
+    await (await space.say(OUTSIDE, undefined)).close();
+    processFile(at.outside, OUTSIDE, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+  },
+};
+
+const STILL_RUNS = /still runs/;
+
+for (const [how, start] of Object.entries(STARTS)) {
+  for (const [evidence, runs] of Object.entries(RUNNING)) {
+    test(`${how} refuses a session that runs outside herdr, ${evidence}, and starts it once that process has ended`, async (t) => {
+      const at = await places(t);
+      const space = await room(t, at.shell);
+      await runs(space, at);
+      space.transcript(OUTSIDE);
+      const answer = await start(space, OUTSIDE);
+      assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+      assert.match(answer, STILL_RUNS);
+      assert.match(answer, new RegExp(`process ${at.outside}\\b`));
+      // The refusal says a new start is possible once it has ended: it goes ahead, with the file and the connection left behind.
+      await ends(at.outside);
+      const after = await start(space, OUTSIDE);
+      assert.equal(space.opened.length, 1, `it asked herdr for no tab, and answered: ${after}`);
+    });
+  }
+}
+
+test('no start opens a second copy of the session a child ran before a /clear in its pane, resumed by hand outside that pane', async (t) => {
+  for (const [how, start] of Object.entries(STARTS)) {
+    await t.test(how, async (t) => {
+      const at = await places(t);
+      const space = await room(t, at.shell);
+      await resumedByHand(space, at);
+      space.transcript(CHILD.session);
+      const answer = await start(space, how === 'agent_spawn with resume' ? CHILD_ID : CHILD.session);
+      assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+      assert.match(answer, STILL_RUNS);
+      assert.equal(childNow().exitedAt, undefined, 'the refusal marked the running child as ended');
+    });
+  }
+});
+
+test('an exited child does not come back on a session that still runs outside its pane', async (t) => {
+  const ways: Readonly<Record<string, (space: Room) => Promise<string>>> = {
+    'agent_spawn with resume': (space) => space.tool('agent_spawn', { resume: CHILD_ID }),
+    'a start from the inbox, by its child id': (space) => space.inbox(`child:${CHILD_ID}`),
+    'a start from the inbox, by its session': (space) => space.inbox(`session:${idOf(CHILD.session)}`),
+    agent_restart: (space) => space.tool('agent_restart', { target: CHILD_ID }),
+  };
+  for (const [how, start] of Object.entries(ways)) {
+    await t.test(how, async (t) => {
+      const at = await places(t);
+      const space = await room(t, at.shell);
+      await resumedByHand(space, at);
+      space.transcript(CHILD.session);
+      childEnds(space);
+      const before = childNow().exitedAt;
+      const answer = await start(space);
+      assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+      assert.match(answer, new RegExp(`still runs.*process ${at.outside}\\b`));
+      assert.equal(childNow().exitedAt, before);
+    });
+  }
+});
+
+test('the inbox finds one agent for the session a child ran before a /clear, once the session resumed by hand has ended', async (t) => {
+  const setUp = async (t: test.TestContext): Promise<Room> => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    const byHand = await resumedByHand(space, at);
+    space.transcript(CHILD.session);
+    await byHand.close();
+    await ends(at.outside);
+    await until('the session to leave', () => Boolean(readParent(idOf(CHILD.session))?.disconnectedAt));
+    return space;
+  };
+  await t.test('a running child refuses, and the text claims nothing about the session', async (t) => {
+    const space = await setUp(t);
+    const answer = await space.inbox(`session:${idOf(CHILD.session)}`);
+    assert.match(answer, /already live: orchestrator \(child c49dc49dc49dc49d\) still runs in pane w1:p1, and its record still names session sess-child-live1/);
+    assert.match(answer, /That says nothing of whether session sess-child-live1 runs/);
+    assert.deepEqual(space.opened, []);
+  });
+  await t.test('an exited child comes back under its child id', async (t) => {
+    const space = await setUp(t);
+    childEnds(space);
+    const answer = await space.inbox(`session:${idOf(CHILD.session)}`);
+    assert.equal(space.opened.length, 1, answer);
+    assert.match(space.opened[0] as string, new RegExp(`"BELLWETHER_CHILD":"${CHILD_ID}"`));
+  });
+  await t.test('bellwether resume starts the session by its own record once the child has ended, as before', async (t) => {
+    const space = await setUp(t);
+    childEnds(space);
+    const answer = await space.resume(CHILD.session);
+    assert.equal(space.opened.length, 1, answer);
+    assert.doesNotMatch(space.opened[0] as string, /"BELLWETHER_CHILD"/);
+  });
+  await t.test('bellwether resume leaves the session to the running child whose record names it', async (t) => {
+    const space = await setUp(t);
+    const answer = await space.resume(CHILD.session);
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, /the record of orchestrator \(child c49dc49dc49dc49d\) .* still names session/);
+    assert.doesNotMatch(answer, /session \S+ (still|already) runs/);
+  });
+});
+
+test('bellwether resume on the session of an adopted child, which has a record of its own', async (t) => {
+  const adopted = async (t: test.TestContext): Promise<Room> => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    updateChild(idOf(PARENT.session), CHILD_ID, (entry) => void Object.assign(entry, { origin: 'adopt' }));
+    await (await space.say(CHILD.session, undefined)).close();
+    await until('the session to leave', () => Boolean(readParent(idOf(CHILD.session))?.disconnectedAt));
+    space.transcript(CHILD.session);
+    return space;
+  };
+  await t.test('it refuses while the child runs, and points to the parent', async (t) => {
+    const space = await adopted(t);
+    const answer = await space.resume(CHILD.session);
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, new RegExp(`Its parent, session ${idOf(PARENT.session)}`));
+  });
+  await t.test('it starts the session by its own record once the child has ended, as before', async (t) => {
+    const space = await adopted(t);
+    childEnds(space);
+    const answer = await space.resume(CHILD.session);
+    assert.equal(space.opened.length, 1, answer);
+  });
+});
+
+test('a root whose session a running child has, while the harness waits at a question and herdr names no session', async (t) => {
+  const consulted = async (t: test.TestContext): Promise<Room> => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    await (await space.say(CHILD.session, undefined)).close();
+    await until('the session to leave', () => Boolean(readParent(idOf(CHILD.session))?.disconnectedAt));
+    space.shows(undefined);
+    space.transcript(CHILD.session);
+    return space;
+  };
+  const asks: Readonly<Record<string, (space: Room) => Promise<string>>> = {
+    'bellwether resume': (space) => space.resume(CHILD.session),
+    'a start from the inbox': (space) => space.inbox(`session:${idOf(CHILD.session)}`),
+  };
+  for (const [how, ask] of Object.entries(asks)) {
+    await t.test(`${how} refuses, by the child's record`, async (t) => {
+      const space = await consulted(t);
+      const answer = await ask(space);
+      assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+      assert.match(answer, /orchestrator \(child c49dc49dc49dc49d\).* still names session/);
+    });
+  }
+});
+
+test('a session that has ended starts, whatever it left behind', async (t) => {
+  const left: Readonly<Record<string, (space: Room, at: Places) => Promise<unknown>>> = {
+    'a process file whose process is gone': async (_space, at) => {
+      processFile(at.outside, OUTSIDE, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+      await ends(at.outside);
+    },
+    'a process file whose pid another process has now': async (_space, at) => processFile(at.outside, OUTSIDE, { procStart: '1', startedAt: Date.now() - 86_400_000 }),
+    'a process file with no process start, whose pid went to a later process': async (_space, at) => processFile(at.outside, OUTSIDE, { startedAt: Date.now() - 86_400_000 }),
+    'a connection whose harness is gone': async (space, at) => {
+      await space.say(OUTSIDE, at.outside);
+      await ends(at.outside);
+    },
+    'a connection that names no harness process': (space) => space.say(OUTSIDE, undefined),
+  };
+  for (const [what, leaves] of Object.entries(left)) {
+    await t.test(what, async (t) => {
+      const at = await places(t);
+      const space = await room(t, at.shell);
+      await (await space.say(OUTSIDE, undefined)).close();
+      await leaves(space, at);
+      space.transcript(OUTSIDE);
+      const answer = await space.resume(OUTSIDE);
+      assert.equal(space.opened.length, 1, answer);
+    });
+  }
+});
+
+test('a child that ended a moment ago comes back once its harness has left, 7 s later', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  await space.sayChild(at.harness);
+  space.transcript(CHILD.session);
+  childEnds(space, new Date());
+  setTimeout(() => process.kill(at.harness, 'SIGKILL'), 7_000);
+  const answer = await space.tool('agent_spawn', { resume: CHILD_ID });
+  assert.equal(space.opened.length, 1, answer);
+  assert.throws(() => process.kill(at.harness, 0), 'its old harness had left before Bellwether asked for a tab');
+});
+
+test('a restart replaces the harness in its own pane as before', async (t) => {
+  const quit = 'agent.send_keys';
+  await t.test('when that harness is the only copy', async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    await space.sayChild(at.harness);
+    const answer = await space.tool('agent_restart', { target: CHILD_ID });
+    assert.ok(space.asked.includes(quit) || space.opened.length, answer);
+  });
+  await t.test('when another copy runs outside the pane, which issue #857 is about', async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    await space.sayChild(at.harness);
+    processFile(at.outside, CHILD.session, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+    const answer = await space.tool('agent_restart', { target: CHILD_ID });
+    assert.ok(space.asked.includes(quit) || space.opened.length, answer);
+  });
+});
+
+test('a restart refuses when herdr does not say which processes run in the pane, and the session runs somewhere', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  await resumedByHand(space, at);
+  space.transcript(CHILD.session);
+  space.herdr.processInfo = 'error';
+  const run = (): unknown[] => (readParent(idOf(PARENT.session))?.children ?? []).map(({ paneId, session, exitedAt, restartFailed }) => ({ paneId, session, exitedAt, restartFailed }));
+  const before = run();
+  const answer = await space.tool('agent_restart', { target: CHILD_ID });
+  assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+  assert.match(answer, /herdr did not say which processes run in pane w1:p1/);
+  assert.deepEqual(run(), before);
+});
+
+/** A knowledge entry for the session outside herdr, and a Claude Code this machine can start. */
+function consultable(t: test.TestContext, space: Room, transcript?: string): string {
+  const bin = path.join(space.root, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\necho "2.1.357 (Claude Code)"\n', { mode: 0o755 });
+  const saved = process.env['BELLWETHER_HARNESS_DIRS'];
+  process.env['BELLWETHER_HARNESS_DIRS'] = bin;
+  t.after(() => {
+    if (saved === undefined) delete process.env['BELLWETHER_HARNESS_DIRS'];
+    else process.env['BELLWETHER_HARNESS_DIRS'] = saved;
+  });
+  const at = new Date().toISOString();
+  const entry = store().putKnowledge({
+    ...newKnowledgeEntry({ kind: 'claude', session: OUTSIDE, host: hostName(), machineId: localMachineId(), cwd: space.root }),
+    ...(transcript ? { transcript: { path: transcript, checkedAt: at } } : {}),
+    description: { workedOn: 'a parser', canAnswer: 'why it backtracks', wouldReread: 'its grammar', doNotResume: 'for a release', text: 'a parser. why it backtracks. its grammar. for a release.', writtenAt: at, writtenBy: 'agent' },
+  });
+  return entry.key;
+}
+
+const OTHER_WAYS: Readonly<Record<string, (t: test.TestContext, space: Room, at: Places) => Promise<string>>> = {
+  'a consultation': async (t, space) => space.tool('agent_spawn', { resume: consultable(t, space), name: 'asked', prompt: 'Why does it backtrack?' }),
+  'bellwether knowledge consult': async (t, space) => space.consult(consultable(t, space, path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'projects', space.root.replace(/[^A-Za-z0-9]/g, '-'), `${OUTSIDE}.jsonl`))),
+  'a consultation for a session on another machine': async (t, space) =>
+    space.relay({ type: 'relay-knowledge-resume', id: 'r1', parentId: 'pi-far-parent', childId: 'c77dc77dc77dc77d', key: consultable(t, space), name: 'asked', caller: { address: 'pi-far-parent', name: 'far', host: 'far-box' }, depth: 1 }),
+  'a restart for a parent on another machine': async (_t, space) => {
+    saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'c77dc77dc77dc77d', name: 'worker', kind: 'claude', parentId: 'pi-far-parent', cwd: space.root, registeredAt: new Date().toISOString(), session: OUTSIDE });
+    return space.relay({ type: 'relay-restart', id: 'r1', parentId: 'pi-far-parent', childId: 'c77dc77dc77dc77d', child: { name: 'worker', kind: 'claude', harness: 'claude-code', paneId: '', cwd: space.root, depth: 1, session: { kind: 'id', value: OUTSIDE } } });
+  },
+  'a scheduled job that resumes its session': async (_t, space, at) => {
+    const client = new HerdrClient({ socketPath: process.env['HERDR_SOCKET_PATH'] as string });
+    const deps = scheduleDeps({ store: store(), log: () => {}, now: () => Date.now(), clientFor: async () => client, herdrAt: () => client, liveness: () => ({ connected: [], watched: [] }), connections: () => [{ harness: 'claude-code', session: OUTSIDE, pid: at.outside, start: processStartTime(at.outside) ?? '', seenAt: Date.now(), cwd: space.root }] });
+    const job = { name: 'hourly', cron: '0 * * * *', brief: 'Look.', spawn: {} } as unknown as JobRecord;
+    const owner = readParent(idOf(PARENT.session)) as ParentRecord;
+    return deps.spawn({ job, owner, tick: Date.now(), name: 'again', resume: { harness: 'claude-code', kind: 'claude', session: OUTSIDE, cwd: space.root } }).then((done) => JSON.stringify(done), (error: Error) => error.message);
+  },
+};
+
+for (const [how, start] of Object.entries(OTHER_WAYS)) {
+  test(`${how} refuses a session that runs outside herdr`, async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    await space.say(OUTSIDE, at.outside);
+    space.transcript(OUTSIDE);
+    const answer = await start(t, space, at);
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, new RegExp(`still runs.*process ${at.outside}\\b`));
+  });
+}
+
+test('agent_spawn with resume refuses a running session given as the path of its file', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  processFile(at.outside, OUTSIDE, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+  space.transcript(OUTSIDE);
+  const file = path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'projects', space.root.replace(/[^A-Za-z0-9]/g, '-'), `${OUTSIDE}.jsonl`);
+  const answer = await space.tool('agent_spawn', { resume: file, kind: 'claude', name: 'again', cwd: space.root });
+  assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+  assert.match(answer, new RegExp(`still runs.*process ${at.outside}\\b`));
+});
+
+test('a restart of a pane outside every registry refuses when its session runs in another place, and sends no key', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  space.stranger('w1:p9', OUTSIDE, at.shell);
+  processFile(at.harness, CLEARED, { procStart: processStartTime(at.harness) as string, startedAt: Date.now() });
+  processFile(at.outside, OUTSIDE, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+  space.transcript(OUTSIDE);
+  const answer = await space.tool('agent_restart', { target: 'w1:p9' });
+  assert.ok(!space.asked.includes('agent.send_keys') && !space.asked.includes('pane.send_keys'), `it sent keys to the pane, and answered: ${answer}`);
+  assert.match(answer, new RegExp(`still runs outside pane w1:p9: process ${at.outside}\\b`));
+});
+
+test('a restart takes the processes in the pane from herdr', async (t) => {
+  const outsideNamed = async (t: test.TestContext): Promise<{ at: Places; space: Room }> => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    processFile(at.outside, CHILD.session, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+    space.transcript(CHILD.session);
+    return { at, space };
+  };
+  await t.test('herdr still names the session in the pane, and the harness there runs another one: the restart refuses', async (t) => {
+    const { at, space } = await outsideNamed(t);
+    processFile(at.harness, CLEARED, { procStart: processStartTime(at.harness) as string, startedAt: Date.now() });
+    space.foreground(at.harness);
+    const answer = await space.tool('agent_restart', { target: CHILD_ID });
+    assert.match(answer, new RegExp(`still runs outside pane w1:p1: process ${at.outside}\\b`));
+    assert.deepEqual(space.opened, []);
+  });
+  await t.test('herdr names the session in the pane, and no harness there runs another one: the restart goes ahead', async (t) => {
+    const { space } = await outsideNamed(t);
+    const answer = await space.tool('agent_restart', { target: CHILD_ID });
+    assert.ok(space.asked.includes('agent.send_keys') || space.opened.length, answer);
+  });
+  await t.test('only herdr\'s answer decides which processes are in the pane', async (t) => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    space.shows(CLEARED);
+    space.transcript(CHILD.session);
+    await space.say(CHILD.session, at.outside);
+    const answer = await space.tool('agent_restart', { target: CHILD_ID });
+    assert.match(answer, /still runs outside pane w1:p1/);
+    assert.deepEqual(space.opened, []);
+  });
+});

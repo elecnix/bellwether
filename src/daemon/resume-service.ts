@@ -6,6 +6,7 @@
 // says (`resumeLanding` in src/core/authority.ts, issue #596), rebuilds a
 // removed worktree at its recorded head, keeps one live copy, keeps at most
 // RESUME_CAP running at once, and answers each key once.
+import type { SessionConnections } from '../core/running-session.ts';
 import { requireSession, sessionOf as holderSessionOf } from '../core/holder.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -105,6 +106,8 @@ type Resolved = {
   link: ResumeLink;
   /** A child record a parent's registry or archive keeps. */
   held?: { parent: ParentRecord; child: ChildRecord; archived: boolean };
+  /** The session the target named, when it has a record of its own and the child's record names it too. */
+  beside?: string;
   /** The session's own record, when it has one. */
   record?: ParentRecord;
   /** What its own record is made from when it has none. */
@@ -164,6 +167,8 @@ export interface ResumeServiceOptions {
   store?: () => Store;
   log?: (message: string) => void;
   now?: () => number;
+  /** The sessions connected to this daemon, for the check before a start (issue #1023). */
+  connections?: SessionConnections;
   /** This machine's load, which a test replaces. */
   reading?: () => Reading;
   git?: Git;
@@ -180,7 +185,8 @@ export interface ResumeServiceOptions {
  */
 const wayOut = (name: string): string => `Look for the tab of ${name} in herdr, also under another pane id. If the session does not run, close its own pane if that is still open, run \`bellwether list\` in a terminal on this machine, then ask again`;
 
-const stillRuns = (child: ChildRecord): ResumeAnswer => refuse('already live', `${child.name} (child ${child.id}) still runs in pane ${child.paneId ?? 'unknown'}. If you see nothing there: ${wayOut(child.name).replace(/^L/, 'l')}`);
+/** `beside` names a session with a record of its own that the child's record still names, as after a /clear in the child's pane (issue #1028). */
+const stillRuns = (child: ChildRecord, beside?: string): ResumeAnswer => refuse('already live', `${child.name} (child ${child.id}) still runs in pane ${child.paneId ?? 'unknown'}${beside ? `, and its record still names session ${beside}. That says nothing of whether session ${beside} runs` : ''}. If you see nothing there: ${wayOut(child.name).replace(/^L/, 'l')}`);
 
 export class ResumeService {
   private readonly options: ResumeServiceOptions;
@@ -277,7 +283,7 @@ export class ResumeService {
       if (band.band === 'high') return refuse('machine busy', `this machine's band is high (${band.because.join(', ')})`);
       const held = resolved.held;
       if (held && hostOf(held.child) !== LOCAL_HOST) return refuse('not allowed', `${held.child.name} ran on machine ${hostOf(held.child)}, whose own daemon resumes it there`);
-      if (held && !held.child.exitedAt) return stillRuns(held.child);
+      if (held && !held.child.exitedAt) return stillRuns(held.child, resolved.beside);
       const consulted = await this.runsNow(resolved);
       if (consulted === 'live') return refuse('already live', `herdr shows the session of ${resolved.label} in a pane now`);
       const byPerson = request.by === 'person';
@@ -296,7 +302,7 @@ export class ResumeService {
       if ('error' in current) return refuse(current.refusal, current.error);
       // The lock was free since the record was read, so another act may have brought the child back in a pane that shows no session yet.
       const child = current.held?.child;
-      if (child && !child.exitedAt) return stillRuns(child);
+      if (child && !child.exitedAt) return stillRuns(child, current.beside);
       const landing = resumeLanding(current.link, ask);
       if ('refused' in landing) return refuse(landing.refused, landing.detail);
       const why = { by: byPerson ? 'inbox' : `plugin ${requester.plugin}`, plugin: requester.plugin, ...(request.card ? { card: request.card } : {}) };
@@ -500,14 +506,14 @@ export class ResumeService {
   }
 
   private async resumeChildHere(parent: ParentRecord, child: ChildRecord, onPane?: (paneId: string) => void): Promise<Started> {
-    const result = await spawnResume(this.options.clientFor, parent.id, { target: child.id, ...(onPane ? { onTab: (tab) => onPane(tab.paneId) } : {}) });
+    const result = await spawnResume(this.options.clientFor, parent.id, { target: child.id, connections: this.options.connections, ...(onPane ? { onTab: (tab) => onPane(tab.paneId) } : {}) });
     const session = result.action === 'resumed' ? result.session.value : undefined;
     const recordedModel = result.action === 'resumed' ? result.recordedModel : undefined;
     return { ...(recordedModel ? { recordedModel } : {}), ...(result.child.paneId ? { paneId: result.child.paneId } : {}), ...(session ? { session } : {}), text: `resumed ${result.child.name} under ${parent.id}${recordedModel ? `. ${recordedModel}` : ''}` };
   }
 
   private async resumeSessionHere(record: ParentRecord): Promise<Started> {
-    const text = await resumeSession(await this.options.clientFor(LOCAL_HOST), record.id);
+    const text = await resumeSession(await this.options.clientFor(LOCAL_HOST), record.id, { connections: this.options.connections });
     return { session: requireSession(record, 'Resuming a session').session, text: text.split('\n')[0] ?? 'resumed' };
   }
 
@@ -588,7 +594,9 @@ function factsOf(entry: Pick<ChildRecord, 'harness' | 'session' | 'cwd' | 'route
  * exited children, the freed lists and the session records, with the parent
  * link each one has. A session whose own record is a child somewhere resolves
  * to that child, so it comes back with its parent link. A target two records
- * answer to is refused with both, never guessed.
+ * answer to is refused with both, never guessed. The record of a child decides
+ * for a session it names, even one with a record of its own, as after a /clear
+ * in the child's pane and a resume of the old session by hand (issue #1028).
  */
 export function resolveResumeTarget(to: string, store: Store, parents: readonly ParentRecord[] = listParents()): Resolution {
   const at = to.indexOf(':');
@@ -659,6 +667,14 @@ export function resolveResumeTarget(to: string, store: Store, parents: readonly 
     for (const freed of parent.freed ?? []) {
       const matches = (kind === 'child' && freed.id === value) || (kind === 'pane' && freed.paneId === value) || (kind === 'name' && freed.name === value) || holdsSession(freed);
       if (matches) asFreed(parent, freed);
+    }
+  }
+  const onChild = [...found.values()].filter((entry): entry is Resolved => 'held' in entry && entry.held !== undefined);
+  if (kind === 'session' && onChild.length) {
+    for (const [key, entry] of found) {
+      if ('error' in entry || entry.held || entry.link.kind !== 'none') continue;
+      found.delete(key);
+      for (const child of onChild) child.beside = sessionOf(child.held?.child as ChildRecord)?.value;
     }
   }
   const matches = [...found.values()];

@@ -13,6 +13,15 @@
 // on the child record, and appends one line to retire.log. Each step checks the
 // state it leaves behind, so a daemon restarted part of the way through
 // finishes the job without doing any step twice.
+//
+// A child's claim on its worktree, `ownsWorktree`, is judged each time the
+// child comes to another directory (issue #939). `crossingClaim` judges the
+// destination of a move or a teleport before the source changes. `claimPlace`
+// puts the answer in the record write that names the destination, and the
+// crossing's mark keeps it as `claim`, so a daemon that finishes or undoes the
+// crossing asks no machine again. The departure keeps the word for the place
+// the child left. `claimCovers` decides for a session a person reopened by
+// hand (`backInPane`).
 import { store } from './store/index.ts';
 import { namedWorkflows, ownerIdsOfSession, runningWorkflowsOfSession, stoppedLine, workflowDepartureRefusal, type WorkflowDepart, type WorkflowStopper } from './workflow-departure.ts';
 import { toolPath } from './tool-path.ts';

@@ -882,7 +882,7 @@ export function retireLine(child: ChildRecord): string | undefined {
       if (intent.kept) return `${intent.kept} ${left.length ? leftPending : 'Nothing more is removed once herdr no longer lists the pane.'}${far.length ? ` It then asks ${farAsk(far)}, after the same checks.` : ''}`;
       return `Retirement pending: once herdr no longer lists the pane, Bellwether asks ${farAsk(far)}, if it can prove the work merged. agent_list and retire.log show the outcome.`;
     }
-    return `${intent.kept ? `${plain(intent.kept)} ` : ''}${child.retireOutcome === 'removed' ? 'Retired:' : child.retireOutcome === 'partial' ? 'Retired in part:' : 'Retirement left each worktree in place:'}${earlier.join('')}${farDone.join('')}`;
+    return `${intent.kept ? `${plain(intent.kept)} ` : ''}${child.retireOutcome === 'removed' ? 'Retired:' : child.retireOutcome === 'partial' ? 'Retired in part:' : child.retireOutcome ? 'Retirement left each worktree in place:' : 'Retirement in progress:'}${earlier.join('')}${farDone.join('')}`;
   }
   if (child.retireOutcome) {
     const removed = `removed worktree ${intent.worktree} and branch ${intent.branch}${child.retireProof ? `, because ${child.retireProof}` : ''}.${earlier.join('')}${farDone.join('')}`;

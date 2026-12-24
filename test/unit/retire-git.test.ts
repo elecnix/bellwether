@@ -9,7 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { worktreesAtRisk } from '../../src/core/move-leftovers.ts';
-import { claimCovers, mainWorktreeAt, realRetireOps, retireForRelay, runCommand, workChecks, type Runner } from '../../src/core/retire.ts';
+import { claimCovers, crossingClaim, mainWorktreeAt, realRetireOps, retireForRelay, runCommand, workChecks, type Runner } from '../../src/core/retire.ts';
 
 const GIT = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'init.defaultBranch=main'];
 
@@ -62,10 +62,16 @@ test('a claim covers the worktree it was made for and every folder in it, and no
   assert.equal(claimCovers({ host: 'box', cwd: '/w/feat' }, '/w/main'), false);
 });
 
-test('a worktree the child left as not its own counts as shared, also by a folder its branch no longer has (issue #939)', async (t) => {
+test('a claim does not come back to a worktree the child left as not its own, though the folder it left is gone from the branch there (issue #939)', async (t) => {
+  const { feat } = repository(t);
+  const claimed = { ownsWorktree: true, departures: [{ host: LOCAL_HOST, at: '2026-12-24T00:00:00.000Z', cwd: path.join(feat, 'packages') }] };
+  assert.equal((await crossingClaim(claimed, { host: LOCAL_HOST, dir: feat })).kept, false, `the claim comes back to ${feat}`);
+});
+
+test('a worktree the child left as not its own counts as shared, and one nested in it does not (issue #939)', async (t) => {
   const { feat } = repository(t);
   assert.equal(await mainWorktreeAt(feat), undefined, 'git shows a linked worktree');
-  for (const shared of [feat, path.join(feat, 'gone', 'deeper')]) assert.equal((await mainWorktreeAt(feat, [shared]))?.left, true, shared);
+  assert.equal((await mainWorktreeAt(feat, [feat]))?.worktree, feat);
   const nested = path.join(feat, 'nested');
   git(feat, 'worktree', 'add', '-q', '-b', 'nested', nested);
   assert.equal(await mainWorktreeAt(nested, [feat]), undefined, 'a linked worktree inside it is another worktree');

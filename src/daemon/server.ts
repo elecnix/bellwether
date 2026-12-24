@@ -506,7 +506,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         .map(([socket, entry]) => watchConnection(socket, entry)),
   });
   bus = new PluginBus({ supervisor, watches: watchService, log, now, toolsChanged: () => pushTools() });
-  resumeService = new ResumeService({ ...(options.herdr ? { herdrSocket: () => (options.herdr as () => HerdrClient)().socketPath } : {}), watches: watchService, clientFor: (host) => machineClients(herdrOfThisMachine())(host), log, now });
+  resumeService = new ResumeService({ watches: watchService, clientFor: (host) => machineClients(herdrOfThisMachine())(host), log, now });
   /** The attached plugin each plugin connection speaks for. */
   const pluginSockets = new Map<net.Socket, { name: string; connection: PluginConnection }>();
   /** The parents each relay connection subscribed for, so a freed record knows whether its pair still holds this machine (issue #428). */

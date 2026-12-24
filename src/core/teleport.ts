@@ -60,6 +60,8 @@ export interface TeleportResult {
   bytes: number;
   /** The pair the child runs on at the destination, in place of the one its session used, when they differ. */
   model?: ModelChange;
+  /** What the reply says about a model that came from the record. */
+  recordedModel?: string;
   notice: TeleportNoticeRecord;
   /** What stayed on the source because the caller accepted the loss, one line each. */
   leftBehind: string[];
@@ -146,7 +148,7 @@ export async function teleportChild(deps: TeleportDeps, parentId: string, reques
     record.teleports = [...(record.teleports ?? []), entry];
   });
   const child = saved ?? { ...result.child, teleports: [...(result.child.teleports ?? []), entry] };
-  return { child, state: result.state, from: { host: result.from.host, cwd: result.from.cwd }, to: { host: result.to.host, cwd: result.to.cwd }, sessionFile: result.sessionFile, bytes: result.bytes, ...(result.model ? { model: result.model } : {}), notice: told, leftBehind: result.leftBehind, ...(result.claimDropped ? { claimDropped: result.claimDropped } : {}), ...(result.closedPane ? { closedPane: result.closedPane } : {}), link: result.link };
+  return { child, state: result.state, from: { host: result.from.host, cwd: result.from.cwd }, to: { host: result.to.host, cwd: result.to.cwd }, sessionFile: result.sessionFile, bytes: result.bytes, ...(result.model ? { model: result.model } : {}), ...(result.recordedModel ? { recordedModel: result.recordedModel } : {}), notice: told, leftBehind: result.leftBehind, ...(result.claimDropped ? { claimDropped: result.claimDropped } : {}), ...(result.closedPane ? { closedPane: result.closedPane } : {}), link: result.link };
 }
 
 /** The reply to agent_teleport. Its first line says whether the child was told, because a child that was not told needs the caller's attention. */
@@ -159,6 +161,7 @@ export function teleportReply(result: TeleportResult): string[] {
   return [
     lead,
     ...(result.model ? [`${name} left its session running on ${result.model.from}, and it runs there on ${result.model.to}, the pair the caller mapped it to because ${where(result.to.host)} does not offer ${result.model.from}. The change is on the child's record and in teleport.log.`] : []),
+    ...(result.recordedModel ? [result.recordedModel] : []),
     ...(result.state === 'stopped' ? [`${name} was stopped on ${where(result.from.host)}, which agent_move refuses, and it runs now.`] : []),
     ...(result.closedPane ? [closedPaneLine(name, result.closedPane)] : []),
     ...(result.claimDropped ? [result.claimDropped] : []),
@@ -512,7 +515,7 @@ async function deferredTeleport(deps: SelfTeleportDeps, parentId: string, childI
     // what it wrote: the entry the child now holds, and how its notice landed.
     const result = await teleportChild({ ...rest, ...(registerRemote ? { registerRemote } : {}), by: madeItself ? 'self' : parentId, requester: madeItself ? 'self' : 'parent' }, parentId, { child: childId, machine: askedNow.machine, ...(askedNow.cwd ? { cwd: askedNow.cwd } : {}), ...(askedNow.reason ? { reason: askedNow.reason } : {}), ...(request.kind ? { kind: request.kind } : {}), ...(askedNow.acceptLoss ? { acceptLoss: true } : {}), ...(askedNow.closeAdopted ? { closeAdopted: true } : {}), ...(askedNow.modelMap ? { modelMap: askedNow.modelMap } : {}) });
     if (!madeItself) {
-      const paneNote = `${result.closedPane ? ` ${closedPaneLine(result.child.name, result.closedPane)}` : ''}${result.claimDropped ? ` ${result.claimDropped}` : ''}`;
+      const paneNote = `${result.recordedModel ? ` ${result.recordedModel}` : ''}${result.closedPane ? ` ${closedPaneLine(result.child.name, result.closedPane)}` : ''}${result.claimDropped ? ` ${result.claimDropped}` : ''}`;
       const ran = result.notice.takenAt
         ? `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended: ${teleportReply(result)[0]}${paneNote}`
         : `The teleport of ${result.child.name} you asked for at ${askedNow.at} ran once its turn ended, and Bellwether did not see it take the notice that it was teleported: ${(result.notice.undelivered ?? 'no reason was recorded').replace(/\.$/, '')}. The notice is never typed, and its session is offered it when it next connects.${paneNote}`;

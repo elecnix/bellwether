@@ -498,7 +498,27 @@ test('agent_move through the tool list replies with where the child went and how
   );
   assert.match(reply, /worker moved from this machine to machine box, as the same child child-worker/);
   assert.match(reply, /crossed as \d+ bytes and was verified/);
+  assert.doesNotMatch(reply, /started on model/, 'no model was on the line');
   assert.equal(record(w)?.host, 'box');
+});
+
+test('agent_move says when the child started on the model its record keeps', async (t) => {
+  const w = await world(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.300' });
+  claudeHere(w, dir(w.here.user, 'src', 'repo'));
+  updateChild(w.parentId, 'child-worker', (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const boxCwd = dir(w.box.user, 'repo');
+  const watcher = new Watcher({ client: w.here.client, clientFor: w.deps.clientFor, parentId: w.parentId, onEntries: () => {} });
+  const resolve = async (label: string) => ({ id: label, label, target: label, session: 'default', enabled: true });
+  const reply = await runBellwetherTool(
+    { client: w.here.client, clientFor: w.deps.clientFor, parentId: w.parentId, watcher, remote: remoteOps(resolve), endpointFor: w.deps.endpointFor, knownHosts: w.deps.knownHosts },
+    'agent_move',
+    { child: 'worker', cwd: boxCwd },
+  );
+  assert.match(reply, /^worker started on model example-model-a\. That model came from its Bellwether record/m);
 });
 
 

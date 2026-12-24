@@ -30,6 +30,8 @@ export interface MoveResult {
   link: string;
   /** What stayed on the source because the caller accepted the loss, one line each. */
   leftBehind: string[];
+  /** What the reply says about a model that came from the record. */
+  recordedModel?: string;
   /** The line that says the child's worktree claim did not cross, and why (issue #939). */
   claimDropped?: string;
 }
@@ -71,5 +73,5 @@ const MOVE: CarryPolicy = {
 
 export async function moveChild(deps: MoveDeps, parentId: string, request: MoveRequest): Promise<MoveResult> {
   const result = await carryChild(deps, parentId, request, MOVE);
-  return { child: result.child, from: result.from.host, to: result.to.host, sessionFile: result.sessionFile, bytes: result.bytes, link: result.link, leftBehind: result.leftBehind, ...(result.claimDropped ? { claimDropped: result.claimDropped } : {}) };
+  return { child: result.child, from: result.from.host, to: result.to.host, sessionFile: result.sessionFile, bytes: result.bytes, link: result.link, leftBehind: result.leftBehind, ...(result.claimDropped ? { claimDropped: result.claimDropped } : {}), ...(result.recordedModel ? { recordedModel: result.recordedModel } : {}) };
 }

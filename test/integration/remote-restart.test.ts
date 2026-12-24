@@ -569,10 +569,10 @@ test('a far daemon that predates the channel change is refused by name, with the
 });
 
 /** A far daemon from before the bare model crossed with a restart (issue #883): it serves relay-restart and ignores any model field. */
-async function beforeBareModel(socketPath: string, seen: Record<string, unknown>[]): Promise<() => Promise<void>> {
+async function beforeBareModel(socketPath: string, seen: Record<string, unknown>[], lacking = 'relay-restart.bareModel'): Promise<() => Promise<void>> {
   fs.mkdirSync(path.dirname(socketPath), { recursive: true });
   const sockets = new Set<net.Socket>();
-  const features = FEATURES.map((feature) => feature.name).filter((name) => name !== 'relay-restart.bareModel');
+  const features = FEATURES.map((feature) => feature.name).filter((name) => name !== lacking);
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -618,6 +618,7 @@ test('a far restart replays the bare model the child last started on, both times
   });
   const first = await space.parent.tool('agent_restart', { target: NAME });
   assert.match(first, /Restarted first-mate/, first);
+  assert.match(first, /^first-mate started on model example-model-a\. That model came from its Bellwether record/m, first);
   const [startOne] = harnessStarts(space.far);
   assert.ok(startOne, 'the harness started in the new pane');
   assert.deepEqual(startOne.args.slice(startOne.args.indexOf('--model'), startOne.args.indexOf('--model') + 2), ['--model', 'example-model-a'], `first restart line: ${startOne.args.join(' ')}`);
@@ -638,6 +639,7 @@ test('a far restart that names another model starts on it, and a later restart k
   });
   const named = await space.parent.tool('agent_restart', { target: NAME, model: 'example-model-b' });
   assert.match(named, /Restarted first-mate/, named);
+  assert.doesNotMatch(named, /started on model/, named);
   const [start] = harnessStarts(space.far);
   assert.deepEqual(start?.args.slice(start.args.indexOf('--model'), start.args.indexOf('--model') + 2), ['--model', 'example-model-b'], `line: ${start?.args.join(' ')}`);
   assert.equal(child().bareModel, 'example-model-b', 'the record keeps the model the caller named');
@@ -674,11 +676,21 @@ test('a far daemon that predates the bare model field starts the child without i
   assert.match(reply, /Restarted first-mate/, reply);
   assert.match(reply, /ran without the recorded model example-model-a/, reply);
   assert.match(reply, /bellwether 0\.1\.44/, reply);
+  assert.doesNotMatch(reply, /started on model/, 'the reply names no model that was not on the line');
   const [ask] = seen;
   assert.ok(ask, 'the old daemon received the restart');
   const sent = ask['child'] as Record<string, unknown>;
   assert.equal(sent['bareModel'], undefined, 'the request carried no bare model field the old daemon cannot read');
   assert.equal(child().bareModel, 'example-model-a', 'the parent record keeps the model it had');
+});
+
+test('a far daemon whose answer names no model leaves the reply saying what was asked for and that the outcome is unknown', async (t) => {
+  const space = await room(t, { farDaemon: (socketPath) => beforeBareModel(socketPath, [], '') });
+  updateChild(PARENT_ID, CHILD_ID, (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
+  const reply = await space.parent.tool('agent_restart', { target: NAME });
+  assert.match(reply, /Bellwether asked machine child-box to start first-mate on model example-model-a, which came from its Bellwether record\. The answer from child-box names no model, so the model it started on is unknown\./, reply);
 });
 
 test('an old far daemon starts a restart that names another model on it, and the reply says nothing about the recorded one (issue #883)', async (t) => {

@@ -454,7 +454,8 @@ test('a resume that names no model starts on the model the last bare launch name
   liveBare(r, { bareModel: 'example-model-a' });
   r.world.panes.delete('w1:p3');
 
-  await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.' });
+  const text = await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.' });
+  assert.match(text, /^worker started on model example-model-a\. That model came from its Bellwether record/m, 'the reply says where the model came from');
   assert.deepEqual(modelFlags(r), ['example-model-a'], 'the harness starts on the recorded model');
   assert.equal(child(r, 'worker').bareModel, 'example-model-a', 'the record keeps the model for the next start');
 
@@ -462,6 +463,22 @@ test('a resume that names no model starts on the model the last bare launch name
   r.world.panes.delete(child(r, 'worker').paneId);
   await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on again.' });
   assert.deepEqual(modelFlags(r), ['example-model-a']);
+});
+
+test('a restart that takes its model from the record says so, and one that names a model does not', async (t) => {
+  const r = await rig(t, 'routes-restart-model-note');
+  liveBare(r, { bareModel: BARE_MODEL });
+  pane(r, 'w1:p3').screen = CLAUDE_EMPTY;
+  const kept = await r.tool('agent_restart', { target: 'worker' });
+  assert.deepEqual(modelFlags(r), [BARE_MODEL]);
+  assert.match(kept, new RegExp(`^worker started on model ${BARE_MODEL}, Claude Code's own default\\. That model came from its Bellwether record`, 'm'));
+
+  const live = pane(r, child(r, 'worker').paneId);
+  live.agent_status = 'idle';
+  live.screen = CLAUDE_EMPTY;
+  const named = await r.tool('agent_restart', { target: 'worker', model: 'example-model-b' });
+  assert.deepEqual(modelFlags(r), ['example-model-b']);
+  assert.doesNotMatch(named, /started on model/);
 });
 
 test('a resume that fails puts the recorded bare model back', async (t) => {
@@ -487,7 +504,8 @@ test('a resume that names a model or a route never replays the recorded bare mod
   liveBare(r, { bareModel: 'example-model-a' });
   r.world.panes.delete('w1:p3');
 
-  await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', model: 'example-model-b' });
+  const named = await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', model: 'example-model-b' });
+  assert.doesNotMatch(named, /started on model/, 'the caller knows the model it named');
   assert.deepEqual(modelFlags(r), ['example-model-b'], 'the model the caller names wins');
   assert.equal(child(r, 'worker').bareModel, 'example-model-b', 'and the record takes it');
 

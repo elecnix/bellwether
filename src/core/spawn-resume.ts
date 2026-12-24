@@ -63,6 +63,8 @@ export type SpawnResumeResult =
   | {
       action: 'resumed';
       child: ChildRecord;
+      /** What the reply says about a model that came from the record. */
+      recordedModel?: string;
       session: HarnessSession;
       link: string;
       corrected?: string;
@@ -227,7 +229,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
       runEnds(child, { at });
     }
     const resumed = await resumeChild(client, record, { child }, options, signal);
-    return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, corrected, ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}), ...(resumed.channelNote ? { channelNote: resumed.channelNote } : {}) };
+    return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, corrected, ...(resumed.recordedModel ? { recordedModel: resumed.recordedModel } : {}), ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}), ...(resumed.channelNote ? { channelNote: resumed.channelNote } : {}) };
   }));
 }
 

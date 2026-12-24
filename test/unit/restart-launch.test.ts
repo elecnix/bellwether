@@ -8,7 +8,7 @@ import test from 'node:test';
 import { requireHarness } from '../../src/core/harnesses/index.ts';
 import { requestedLaunch } from '../../src/core/restart.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
-import { launchFor, type LaunchSubject } from '../../src/core/spawn.ts';
+import { launchFor, recordedModelNote, type LaunchSubject } from '../../src/core/spawn.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import type { PlacedRoute } from '../../src/core/routes.ts';
 
@@ -35,6 +35,19 @@ test('a claude session that leaves its route starts bare on its harness bare mod
 
 test('a session that leaves its route never starts on a bare model recorded before the route', () => {
   assert.equal(launchFor({ ...routed(), bareModel: 'example-old' }, { via: 'none' }, 'resumed', BARE).harnessModel, BARE_MODEL);
+});
+
+test('a start says when its model came from the record, and never when the call named one or the line has none', () => {
+  const said = (subject: Partial<LaunchSubject>, change: Parameters<typeof launchFor>[1], placed: Parameters<typeof launchFor>[3] = BARE): string | undefined => {
+    const child: LaunchSubject = { name: 'scout', kind: 'claude', route: undefined, model: undefined, bareModel: undefined, ...subject };
+    return recordedModelNote(child.name, child.kind, launchFor(child, change, 'restarted', placed));
+  };
+  assert.equal(said({ bareModel: 'example-kept' }, {}), 'scout started on model example-kept. That model came from its Bellwether record, so a model switched inside the session since then was not kept. To run it on another model, call agent_restart with model.');
+  assert.match(said({ bareModel: BARE_MODEL }, {}) ?? '', new RegExp(`^scout started on model ${BARE_MODEL}, Claude Code's own default\\. That model came from its Bellwether record`));
+  assert.match(said({ kind: 'pi', model: { provider: 'example-provider', id: 'example-kept' } }, {}) ?? '', /on model example-kept of provider example-provider\. .* call agent_restart with provider and model\.$/);
+  assert.equal(said({ bareModel: 'example-kept' }, { model: 'example-small' }, { ...BARE, harnessModel: 'example-small' }), undefined, 'the call named it');
+  assert.equal(said({}, {}), undefined, 'no model on the line');
+  assert.equal(said({ route: { name: 'example-router' }, bareModel: 'example-old' }, { via: 'none' }), undefined, 'leaving a route takes the default now, not from the record');
 });
 
 test('a bare session keeps its recorded model with no change and with via none, and a named model wins', () => {

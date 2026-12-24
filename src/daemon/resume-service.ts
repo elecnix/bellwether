@@ -319,7 +319,7 @@ export class ResumeService {
   private async resumeChildHere(parent: ParentRecord, child: ChildRecord): Promise<{ paneId?: string; session?: string; text: string }> {
     const result = await spawnResume(this.options.clientFor, parent.id, { target: child.id });
     const session = result.action === 'resumed' ? result.session.value : undefined;
-    return { ...(result.child.paneId ? { paneId: result.child.paneId } : {}), ...(session ? { session } : {}), text: `resumed ${result.child.name} under ${parent.id}` };
+    return { ...(result.child.paneId ? { paneId: result.child.paneId } : {}), ...(session ? { session } : {}), text: `resumed ${result.child.name} under ${parent.id}${result.action === 'resumed' && result.recordedModel ? `. ${result.recordedModel}` : ''}` };
   }
 
   private async resumeSessionHere(record: ParentRecord): Promise<{ paneId?: string; session?: string; text: string }> {

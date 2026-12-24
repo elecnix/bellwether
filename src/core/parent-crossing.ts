@@ -525,7 +525,7 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
   const client = await deps.clientFor(LOCAL_HOST);
   let paneId: string;
   try {
-    const outcome = await restartParent(client, parentId, {}, { paneGone: true, ...(record.label ? { label: record.label } : {}) });
+    const outcome = await restartParent(client, parentId, {}, { paneGone: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) });
     paneId = outcome.newPane;
     // The pane and workspace stay for the session's own hello to write, which is the one writer of both.
     mutateParent(parentId, (current) => {

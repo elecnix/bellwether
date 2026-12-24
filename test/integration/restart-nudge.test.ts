@@ -279,6 +279,24 @@ test('a child that restarts itself is nudged once the act brings it back', async
   assert.equal(child.restartNudge, undefined, 'the request is answered, and its nudge with it');
 });
 
+test('a child that restarts itself on the model its record keeps reads that with its nudge', async (t) => {
+  isolate(t, 'bellwether-nudge-');
+  const rig = await herdr(t);
+  const id = parent('nudge-self-model');
+  upsertChild(id, worker({ lastStatus: 'working', bareModel: 'example-model-a' }));
+  liveWorker(rig.world, 'working');
+  const inbox = fakeInbox(DELIVERED);
+  const { tool, jobs } = context(id, rig, { inbox });
+  await tool('agent_restart', {}, { childId: 'child-worker', paneId: 'w1:p3' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w1:p3', 'idle');
+  await until('the deferred act', () => !jobs.has('child:child-worker'));
+  assert.equal(inbox.calls.length, 1, 'one message carries both');
+  const text = inbox.calls[0]?.message.text ?? '';
+  assert.match(text, /^worker started on model example-model-a\. That model came from its Bellwether record/);
+  assert.ok(text.endsWith(`\n\n${RESTART_NUDGE}`), text);
+});
+
 test('a self-restart with nudge false keeps that on its request, and a daemon that arms it again sends nothing', async (t) => {
   isolate(t, 'bellwether-nudge-');
   const rig = await herdr(t);

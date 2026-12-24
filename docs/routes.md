@@ -191,6 +191,8 @@ A harness resumes a session on the model its own file saved, so a session that l
 
 The record keeps the model that a bare restart or resume of a Claude Code child named. A later restart or resume of a bare child starts on that model again, with or without `via none`, unless the call passes `model` or a route. A restart without `via` refuses when a route on this machine has that model as a tier. When a resume fails, the record keeps the model it had.
 
+A resume starts on the recorded model, as a restart does, so it undoes any later switch made with `/model`. To run another model, pass `model` on the resume or the restart. When a start takes its model from the record, the reply names that model and says where it came from. A session that restarts or teleports itself reads the same sentence in its own conversation.
+
 Bellwether refuses a resume with `via` for a child that is still alive, because a resume only messages a live child and cannot change its route. Call `agent_restart` with `via` instead.
 
 `agent_move` and `agent_teleport` ask the destination whether its own routes file defines the child's route. A destination that defines it resumes the child behind that launcher. Otherwise Bellwether refuses the carry and gives the routes that machine has. The child stays where it runs.

@@ -598,6 +598,13 @@ test('the far act answers unknown only once it may have asked the session', asyn
   assert.equal(calls(rig.fake, 'agent.prompt').length, typed);
   rig.client.request = request;
 
+  // So does one while the act is still being prepared.
+  const unprepared = { ...ask, get session(): never { throw new Error('the example setup broke'); } };
+  const early = await compactForRelay(unprepared, { herdr: rig.client, proofTimeoutMs: 100 });
+  assert.ok(!early.compacted && early.outcome === 'not-run', JSON.stringify(early));
+  assert.match(early.reason, /before it asked the session: the example setup broke/);
+  assert.equal(calls(rig.fake, 'agent.prompt').length, typed);
+
   // A pi extension whose door breaks as it takes the ask may have the request already.
   const file = path.join(cwd, 'pi-kid.jsonl');
   fs.writeFileSync(file, `${JSON.stringify({ type: 'session', id: 'pi-kid', cwd })}\n`);

@@ -805,6 +805,17 @@ async function waitAndCompact(client: HerdrClient | undefined, where: Where, pla
  * the new boundary appeared.
  */
 export async function compactForRelay(ask: RelayCompactAsk, options: { herdr?: HerdrClient; door?: CompactDoor; log?: (message: string) => void; proofTimeoutMs?: number } = {}): Promise<RelayCompactAnswer> {
+  // Nothing is typed or asked while the act is prepared, so a throw here proves the session was never asked.
+  let act: Act | { compacted: false; outcome: 'not-run'; reason: string };
+  try {
+    act = prepareRelayAct(ask, options);
+  } catch (error) {
+    return { compacted: false, outcome: 'not-run', reason: `the compaction there failed before it asked the session: ${(error as Error).message}` };
+  }
+  return 'compacted' in act ? act : compactAct(act);
+}
+
+function prepareRelayAct(ask: RelayCompactAsk, options: Parameters<typeof compactForRelay>[1] = {}): Act | { compacted: false; outcome: 'not-run'; reason: string } {
   const record = readRelayRecord(ask.childId);
   if (!record || record.parentId !== ask.parentId || record.retiredAt) return { compacted: false, outcome: 'not-run', reason: `this machine holds no running child ${ask.childId} for parent ${ask.parentId}` };
   let instructions: string | undefined;
@@ -836,8 +847,7 @@ export async function compactForRelay(ask: RelayCompactAsk, options: { herdr?: H
     ...(options.log ? { log: options.log } : {}),
   };
   const herdr = options.herdr ?? new HerdrClient({ socketPath: resolveSocketPath() });
-  const result = await compactAct({ herdr, place, plan, ...(instructions ? { instructions } : {}), hooks, boundMs: options.proofTimeoutMs ?? COMPACT_ACT_BOUND_MS });
-  return result;
+  return { herdr, place, plan, ...(instructions ? { instructions } : {}), hooks, boundMs: options.proofTimeoutMs ?? COMPACT_ACT_BOUND_MS };
 }
 
 /**

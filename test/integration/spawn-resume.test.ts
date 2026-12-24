@@ -420,6 +420,21 @@ test('a resume applies a flag that an earlier restart removed or replaced', asyn
   assert.match(line, /--allowedTools Grep --allowedTools Read/);
 });
 
+test('a resume refuses a flag whose values it cannot count, and starts nothing', async (t) => {
+  const rig = await resumeWith(t, ['--example-flag', 'word'], { argPlan: { spawn: ['--verbose'], added: ['--example-flag'] } });
+  const before = JSON.stringify(children(rig.id));
+  await assert.rejects(rig.run(), /worker was not resumed: --example-flag is followed by "word" in args/);
+  assert.equal(JSON.stringify(children(rig.id)), before);
+  assert.equal(harnessStarts(rig.local.fake).length, 0);
+});
+
+test('a resume keeps a settings document ahead of the -- that ends the flags', async (t) => {
+  const rig = await resumeWith(t, ['--settings', '{"theme":"dark"}', '--verbose', '--', 'hello']);
+  await rig.run();
+  assert.deepEqual(rig.line().slice(-3), ['--verbose', '--', 'hello']);
+  assert.deepEqual(children(rig.id)[0]?.argPlan?.spawn, ['--verbose', '--settings={"theme":"dark"}', '--', 'hello']);
+});
+
 test('a resume that only messages a live child says it cannot apply args', async (t) => {
   isolate(t, 'bellwether-resume-');
   const local = await herdr(t);

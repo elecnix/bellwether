@@ -135,7 +135,8 @@ const claudeChannels: ChannelForm = {
 
 /** Claude Code's own arguments, for a restart that adds or removes some (issue #884). */
 const claudeArguments: HarnessArguments = {
-  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--tools', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '-r', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  values: ['--permission-mode', '--model', '--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--betas', '--file', '--mcp-config', '--settings', '--channels', '--dangerously-load-development-channels', '--resume', '-r', '--session-id', '--agents', '--plugin-dir', '--cwd', '--name', '--append-system-prompt', '--permission-prompt-tool', '--input-format', '--output-format', '--max-turns'],
+  lists: ['--add-dir', '--allowedTools', '--allowed-tools', '--disallowedTools', '--disallowed-tools', '--tools', '--betas', '--file', '--mcp-config', '--channels', '--dangerously-load-development-channels'],
   resume: { '--mcp-config': 'servers' },
   spawnRefused: {
     '--resume': "to reopen a session, pass its id as agent_spawn's resume parameter",

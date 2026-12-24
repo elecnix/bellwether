@@ -5,7 +5,7 @@
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
-import { asksLate, planTokens, resumeOwnedArgs, resumedPlan, spawnPlan } from './launch-args.ts';
+import { asksLate, joinArgs, planTokens, resumeOwnedArgs, resumedPlan, spawnPlan } from './launch-args.ts';
 import { undecidedFlagsNote } from './far-channels.ts';
 import { acquired } from './authority.ts';
 import fs from 'node:fs';
@@ -257,11 +257,11 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // plan it had and adds what this resume names, and a new child's plan is
   // what this resume was given (issue #884).
   // A settings document the caller gave stays on the plan as inline JSON, so a later restart merges it again.
-  const planned = [...sorted.args, ...lifted.documents.map((document) => `--settings=${document}`)];
-  const argPlan = existing ? resumedPlan(kind, existing.argPlan, planned) : spawnPlan(kind, planned);
+  const planned = joinArgs(sorted.args, lifted.documents.map((document) => `--settings=${document}`));
+  const argPlan = existing ? resumedPlan(kind, existing.argPlan, planned, lead) : spawnPlan(kind, planned);
   if (argPlan && Object.keys(argPlan).length) child.argPlan = argPlan;
   const lineArgs = callerSettings(kind, existing ? planTokens(kind, argPlan) : planned, lead);
-  const launchArgsExtra = [...(lineArgs.args ?? []), ...sorted.applied];
+  const launchArgsExtra = joinArgs(lineArgs.args ?? [], sorted.applied);
   // The prompt gets a file of its own. A brief nothing shows the child read
   // goes ahead of it, so a child whose harness exited before reading its task
   // still gets it (issue #132).

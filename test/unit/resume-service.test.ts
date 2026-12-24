@@ -653,6 +653,73 @@ test('a second request for a root whose start was cut starts no second copy, and
   assert.deepEqual(next.started, [root.id]);
 });
 
+/** Every refusal a marked key can get before anything looks for its session. A new one belongs in this table. */
+const BEFORE_THE_LOOK: readonly { name: string; reason: RegExp; inLine?: 'waits too long' | 'record goes'; to?: string; requester?: Partial<Requester> }[] = [
+  { name: 'the plugin may not resume any more', reason: /^not allowed: .* may not resume/, requester: { mayResume: false } },
+  { name: 'the plugin may not see the session any more', reason: /^not allowed: the visibility of plugin/, requester: { sees: () => false } },
+  { name: 'nothing answers to the target now', reason: /^no such agent: nothing on this machine/, to: 'session:example-nobody' },
+  { name: 'nothing answers to the target once a place frees', reason: /^no such agent: nothing on this machine/, inLine: 'record goes' },
+  { name: 'the request waited too long in line', reason: /^machine busy: the request waited 15 minutes/, inLine: 'waits too long' },
+];
+
+test('a refusal given before the look keeps the mark of a cut root, so no other request starts a second harness', async (t) => {
+  for (const [n, row] of BEFORE_THE_LOOK.entries()) {
+    await t.test(row.name, async () => {
+      const name = `example-root-early-${n}`;
+      const root = saveParent({ ...emptyParent('claude-code', name, os.tmpdir(), {}), host: hostName() });
+      const to = `session:${root.id}`;
+      let clock = Date.parse('2026-01-01T10:00:00.000Z');
+      const now = (): number => (clock += 1_000);
+      const first = daemonOf(() => [], 'before-pane', now);
+      await cutShort(first.service, first.started, { key: `${name}-a`, to });
+      assert.deepEqual(first.started, [root.id], 'the first daemon started a harness and stopped');
+
+      const kids = [`c-early-${n}-1`, `c-early-${n}-2`];
+      setup(kids.map((id) => child(id)));
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const starts: string[] = [];
+      let holding = 0;
+      const next = new ResumeService({
+        watches: { deliver: () => {} } as unknown as WatchService,
+        clientFor: async () => herdrOf(() => []),
+        now,
+        reading: () => ({ at: 'now', load: 0.1 }),
+        resumeChild: async () => {
+          holding += 1;
+          await held;
+          return { paneId: 'w1:p9', session: 'example-held', text: 'resumed' };
+        },
+        resumeSession: async (record) => {
+          starts.push(record.id);
+          return { session: name, text: 'resumed' };
+        },
+      });
+      const again = { key: `${name}-a`, to, text: '' };
+      let answer: ResumeAnswer;
+      if (row.inLine) {
+        const busy = kids.map((id) => next.request({ key: `${name}-${id}`, to: `child:${id}`, text: '' }, trusted));
+        await until('both places to be taken', () => holding === 2);
+        const waiting = next.request(again, trusted);
+        if (row.inLine === 'waits too long') clock += 16 * 60_000;
+        else store().removeParent(root.id);
+        release();
+        answer = await waiting;
+        await Promise.all(busy);
+        if (row.inLine === 'record goes') saveParent(root);
+      } else {
+        answer = await next.request({ ...again, ...(row.to ? { to: row.to } : {}) }, { ...trusted, ...row.requester });
+      }
+      assert.match((answer as { reason: string }).reason, row.reason);
+
+      const other = (await next.request({ key: `${name}-b`, to, text: '' }, trusted)) as { outcome: string; reason: string };
+      assert.deepEqual(starts, [], 'another request started a second harness on the session');
+      assert.match(other.reason, /^cut off: .*for another request/);
+      assert.match(((await next.request(again, trusted)) as { reason: string }).reason, /^cut off: /, 'a repeat of the first key says where to look');
+    });
+  }
+});
+
 test('a session the person opened in a pane of their own is answered as resumed, and its holder hears no false notice', async () => {
   setup([withSession('c-cut-own')]);
   const request = { key: 'cut-own', to: 'child:c-cut-own' };

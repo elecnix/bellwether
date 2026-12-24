@@ -23,9 +23,11 @@
 \*   PersonsTime   a request counts from when the person made it, so a
 \*                 rival that waited elsewhere is older than a `cut off`
 \*                 answer; off, it counts from its arrival                 OneCopy
+\*   KeepsMark     a refusal given before the look leaves the mark; off,
+\*                 the refusal replaces it, and no rival sees the start   OneCopy
 EXTENDS Integers, FiniteSets
 
-CONSTANTS PluginKeeps, Look, TellsPane, RivalLooks, PersonsTime, MaxCrash, MaxPane
+CONSTANTS PluginKeeps, Look, TellsPane, RivalLooks, PersonsTime, KeepsMark, MaxCrash, MaxPane
 
 VARIABLES up, crashes, phase, kept, mark, pane, opened, heard,
   record,  \* The pane a child's record names as live, 0 for none, stale until a daemon notes the end. A root's is written too late to tell.
@@ -81,6 +83,16 @@ Begin ==
   \* A child's record shows the run before as ended until the new one tells its pane.
   /\ record' = IF phase' = "began" THEN 0 ELSE record
   /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, rival, again>>
+
+\* The daemon refuses the request before it looks: it waited too long in line, its plugin may not ask
+\* any more, or nothing answers to its target. The plugin hears that and drops the request.
+RefuseEarly ==
+  /\ up /\ phase = "line" /\ mark \in {"none", "began"}
+  /\ mark' = IF mark = "began" /\ KeepsMark THEN "began" ELSE "refused"
+  /\ phase' = "idle"
+  /\ heard' = "refused"
+  /\ kept' = FALSE
+  /\ UNCHANGED <<up, crashes, pane, opened, world>>
 
 OpenTab ==
   /\ up /\ phase = "began" /\ opened < MaxPane
@@ -178,7 +190,7 @@ NoteExit ==
   /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, rival, again>>
 
 Next ==
-  \/ Begin \/ OpenTab \/ TellPane \/ SendStart \/ ShowSession \/ Finish \/ Fail \/ Hear
+  \/ Begin \/ RefuseEarly \/ OpenTab \/ TellPane \/ SendStart \/ ShowSession \/ Finish \/ Fail \/ Hear
   \/ ClosePane \/ Stop \/ Start \/ Rival \/ Again \/ NoteExit
 
 Spec == Init /\ [][Next]_vars

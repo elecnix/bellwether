@@ -193,6 +193,8 @@ export class ResumeService {
   private readonly inFlight = new Map<string, Promise<ResumeAnswer>>();
   /** The keys whose start runs in this daemon now, past their mark. */
   private readonly starting = new Set<string>();
+  /** The marked keys whose session this daemon has looked for. Only such a key's answer may replace its mark. */
+  private readonly looked = new Set<string>();
 
   constructor(options: ResumeServiceOptions) {
     this.options = options;
@@ -227,8 +229,10 @@ export class ResumeService {
     if (kept && !kept.began) return Promise.resolve(kept.answer);
     const work = this.decide(request, requester, onQueued, kept?.began).then((answer) => {
       this.inFlight.delete(request.key);
+      // A refusal given before the look says nothing of the start that was cut, so the mark stays and still holds other requests back.
+      const unlooked = kept?.began !== undefined && !this.looked.delete(request.key);
       // A queued answer is not an outcome: only what the request came to is kept for its key.
-      if (answer.outcome !== 'queued') {
+      if (answer.outcome !== 'queued' && !unlooked) {
         try {
           this.remember(request.key, answer);
         } catch (error) {
@@ -266,6 +270,7 @@ export class ResumeService {
       // a busy machine changes nothing about a session that already runs.
       if (began) {
         const look = await this.lookForCut(request, resolved, began);
+        this.looked.add(request.key);
         return 'refused' in look ? look.refused : await this.settleCut(request, requester, resolved, look);
       }
       const band = bandOf((this.options.reading ?? readLocal)());

@@ -60,8 +60,8 @@ const PR_RELAY_PANE_GATE = 831;
 const PR_DEPTH_FORWARD = 845;
 /** The pull request that lets a child on another machine restart itself (issue #880). */
 const PR_FAR_SELF_RESTART = 884;
-/** The pull request that has a far daemon say a compaction's result is unknown. Set when it opens. */
-const PR_FAR_COMPACT_UNKNOWN = 0;
+/** The pull request that has a far daemon say a compaction's result is unknown. */
+const PR_FAR_COMPACT_UNKNOWN = 990;
 /** The pull request that adds agent_compact and bellwether compact. */
 const PR_AGENT_COMPACT = 906;
 /** The pull request that carries the bare model across a restart of a child on another machine (issue #883). */

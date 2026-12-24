@@ -16,7 +16,7 @@ import { emptyParent, mutateParent, readParent, saveParent, upsertChild } from '
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts, typedBody } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -102,7 +102,7 @@ test('a live session gets the prompt as a message, with no tab and no new child'
     assert.match(text, /worker is still alive in pane w1:p3, so the prompt went to it as a message, with no new tab/);
     const sent = calls(local.fake, 'agent.prompt');
     assert.deepEqual(
-      sent.map((request) => request.params),
+      sent.map((request) => ({ ...request.params, text: typedBody(request.params['text']) })),
       [{ target: 'w1:p3', text: prompt }],
       `target ${target}`,
     );
@@ -129,7 +129,7 @@ test('a retired session comes back in a tab with --resume, the same child id, an
   const newPane = children(id)[0]?.paneId;
   assert.notEqual(newPane, 'w1:p3');
   // The brief is typed into the new pane once, and nothing goes to the pane that is gone.
-  assert.deepEqual(calls(local.fake, 'agent.prompt').map((request) => [request.params['target'], request.params['text']]), [[newPane, prompt]]);
+  assert.deepEqual(calls(local.fake, 'agent.prompt').map((request) => [request.params['target'], typedBody(request.params['text'])]), [[newPane, prompt]]);
 
   const args = harnessStarts(local.fake)[0]?.args as string[];
   assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'sess-1']);
@@ -198,7 +198,7 @@ test('two concurrent resumes of one retired child open one tab, and the loser sa
   const text = await runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'worker', prompt: 'third' });
   assert.match(text, /still alive/);
   assert.equal(calls(local.fake, 'tab.create').length, 1);
-  assert.equal(calls(local.fake, 'agent.prompt').at(-1)?.params['text'], 'third');
+  assert.equal(typedBody(calls(local.fake, 'agent.prompt').at(-1)?.params['text']), 'third');
 });
 
 // SessionOnePane in model/Claims.tla (issue #211, item 8): a parent that knows the

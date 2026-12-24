@@ -664,6 +664,13 @@ export interface HarnessEntry extends HarnessDescriptor {
     boundary: RegExp;
     /** The command a typed harness takes, with the caller's instructions after it. */
     command?(instructions?: string): string;
+    /**
+     * The longest line the harness takes as a command, `command` included, in
+     * UTF-16 units as `String.length` counts. A longer one arrives as a paste,
+     * which the model reads as a message, so Bellwether refuses it untyped
+     * (issue #926). Measured, never guessed: the entry says how.
+     */
+    typedMax?: number;
   };
   /**
    * Set when the harness's launch takes the child's read set, as Claude Code's

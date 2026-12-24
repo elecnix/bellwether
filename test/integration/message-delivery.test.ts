@@ -24,7 +24,7 @@ import type { ChildMessage, ChildRecord, OutboxEntry } from '../../src/core/type
 import { DaemonClient, daemonSessions } from '../../src/daemon/client.ts';
 import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
-import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, typedBody } from '../fixtures/fake-herdr.ts';
 import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -92,7 +92,7 @@ async function room(t: test.TestContext, kids: Kid[], options: { messageAckMs?: 
 
 /** What herdr was asked to type into one pane. */
 function typed(fake: FakeHerdr, paneId: string): string[] {
-  return fake.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === paneId).map((request) => String(request.params['text']));
+  return fake.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === paneId).map((request) => typedBody(request.params['text']));
 }
 
 function messagesOf(space: Room, childId: string): ChildMessage[] {

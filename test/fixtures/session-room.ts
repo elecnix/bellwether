@@ -20,7 +20,7 @@ import { PluginClient } from '../../src/daemon/plugin-client.ts';
 import { formatRequest, type DaemonRequest, type ParentHello } from '../../src/daemon/protocol.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { startFakeHerdr } from './fake-herdr.ts';
-import { fakeWorld } from './fake-world.ts';
+import { READY, fakeWorld } from './fake-world.ts';
 import { isolate } from './isolated.ts';
 import { until } from './until.ts';
 
@@ -42,7 +42,7 @@ export interface Room {
   /** The requests herdr got, by method. */
   asked: string[];
   /** Stop herdr from answering which processes run in a pane. */
-  herdr: { processInfo: 'answers' | 'error' };
+  herdr: { processInfo: ProcessInfoAnswer };
   /** Have herdr name another session in the child's pane, as after a /clear, or no agent there once the harness ended. */
   shows: (session: string | undefined) => void;
   /** Have herdr report this process as the one in front in the child's pane. */
@@ -69,6 +69,9 @@ export interface Room {
 /** What a start answered, whether it went ahead or not. */
 const said = (promise: Promise<unknown>): Promise<string> => promise.then((value) => (typeof value === 'string' ? value : JSON.stringify(value)), (error: Error) => `${error.name}: ${error.message}`);
 
+/** How the fake herdr takes `pane.process_info`: as today, with an error, as one from before the method, without the shell, or not at all. */
+export type ProcessInfoAnswer = 'answers' | 'error' | 'unknown method' | 'no shell' | 'silent';
+
 export async function room(t: test.TestContext, shellPid: number, options: { child?: Partial<ChildRecord> } = {}): Promise<Room> {
   // The daemon refuses a start from the inbox on a busy machine, which no case here asks about.
   t.mock.method(os, 'loadavg', () => [0, 0, 0]);
@@ -80,9 +83,12 @@ export async function room(t: test.TestContext, shellPid: number, options: { chi
   const herdr: Room['herdr'] = { processInfo: 'answers' };
   let front: number | undefined;
   const fake = await startFakeHerdr({
+    hold: (request) => request.method === 'pane.process_info' && herdr.processInfo === 'silent',
     respond: (request) => {
       asked.push(request.method);
       if (request.method === 'pane.process_info' && herdr.processInfo === 'error') return { error: { code: 'internal', message: 'herdr is starting' } };
+      if (request.method === 'pane.process_info' && herdr.processInfo === 'unknown method') return { error: { code: 'method_not_found', message: 'unknown method pane.process_info' } };
+      if (request.method === 'pane.process_info' && herdr.processInfo === 'no shell') return { result: { type: 'pane_process_info', process_info: { pane_id: CHILD.pane } } };
       if (request.method === 'pane.process_info' && front) return { result: { type: 'pane_process_info', process_info: { pane_id: CHILD.pane, shell_pid: shellPid, foreground_process_group_id: front, foreground_processes: [{ argv: ['claude'] }] } } };
       if (request.method !== 'tab.create') return world.respond(request);
       opened.push(JSON.stringify(request.params));
@@ -144,7 +150,7 @@ export async function room(t: test.TestContext, shellPid: number, options: { chi
       return said(parent.tool(name, args));
     },
     consult: (target) => said(daemonConsult({ target, herdrSocket: fake.socketPath }, { home, socketPath, spawn: false })),
-    stranger: (pane, session, shell) => void world.add({ pane_id: pane, agent: 'claude', agent_status: 'idle', cwd: root, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: session }, shellPid: shell }),
+    stranger: (pane, session, shell) => void world.add({ pane_id: pane, agent: 'claude', agent_status: 'idle', cwd: root, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: session }, shellPid: shell, screen: READY }),
     relay: (request) =>
       new Promise((resolve, reject) => {
         const socket = net.connect(socketPath, () => socket.write(formatRequest(request)));

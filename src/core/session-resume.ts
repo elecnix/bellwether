@@ -130,13 +130,14 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   // own without the child id (issue #1028). An ended child doesn't stop it.
   const { harness, session } = requireSession(record, 'Resuming a session');
   const naming = runningChildNaming(session, record.id);
-  const pointer = naming ? ` The record of ${naming.child.name} (child ${naming.child.id}) names this session. Its parent, session ${naming.parent.id}, acts on the child.` : '';
+  const parentOf = naming ? ` Its parent, session ${naming.parent.id}, acts on the child.` : '';
+  const pointer = naming ? ` The record of ${naming.child.name} (child ${naming.child.id}) names this session.${parentOf}` : '';
   if (holder) throw new ResumeRefused(`session ${record.id} already runs in pane ${holder.paneId} (workspace ${holder.workspaceId}), so Bellwether opened nothing: a second copy would share its session. Restart it there with agent_restart, or close that pane first.${pointer}\nherdr link: ${herdrLink('pane', holder.paneId)}`);
   if (naming) {
     const { child } = naming;
     const refusal = await runningRefusal(client, { kind: kindOfHarness(harness), session, connections: hooks.connections });
     if (refusal) throw new ResumeRefused(`session ${record.id} was not resumed: ${refusal}${pointer}`);
-    throw new ResumeRefused(`the record of ${child.name} (child ${child.id}) still names session ${session}, so Bellwether did not resume it by its own record, without the child id. That record has the child running in pane ${child.paneId || '(none)'}, which says nothing of whether that session runs.${pointer}`);
+    throw new ResumeRefused(`the record of ${child.name} (child ${child.id}) still names session ${session}, so Bellwether did not resume it by its own record, without the child id. That record has the child running in pane ${child.paneId || '(none)'}, which says nothing of whether that session runs.${parentOf}`);
   }
 
   // The pane the record names no longer holds the session. herdr reuses pane

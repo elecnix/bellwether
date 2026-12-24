@@ -84,7 +84,7 @@ export const CHANNEL_DIALOG = [
   '   2. Exit',
 ].join('\n');
 
-const READY = '╭──────────╮\n│ >        │\n╰──────────╯';
+export const READY = '╭──────────╮\n│ >        │\n╰──────────╯';
 
 /** What a pane shows once its harness left it: its shell's prompt, no input box. */
 export const SHELL_PROMPT = 'example-host:~$ ';

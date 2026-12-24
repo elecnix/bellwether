@@ -18,7 +18,7 @@ import type { ParentRecord } from '../../src/core/types.ts';
 import { scheduleDeps } from '../../src/daemon/schedule-act.ts';
 import { readParent, updateChild } from '../../src/core/registry.ts';
 import { processStartTime } from '../../src/core/process-start.ts';
-import { CHILD, CHILD_ID, CLEARED, OUTSIDE, PARENT, childEnds, childNow, ends, idOf, places, processFile, resumedByHand, room, type Places, type Room } from '../fixtures/session-room.ts';
+import { CHILD, CHILD_ID, CLEARED, OUTSIDE, PARENT, childEnds, childNow, ends, idOf, places, processFile, resumedByHand, room, type ProcessInfoAnswer, type Places, type Room } from '../fixtures/session-room.ts';
 import { until } from '../fixtures/until.ts';
 
 type Start = (space: Room, session: string) => Promise<string>;
@@ -135,7 +135,7 @@ test('the inbox finds one agent for the session a child ran before a /clear, onc
     const space = await setUp(t);
     const answer = await space.resume(CHILD.session);
     assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
-    assert.match(answer, /the record of orchestrator \(child c49dc49dc49dc49d\) .* still names session/);
+    assert.match(answer, /the record of orchestrator \(child c49dc49dc49dc49d\) still names session/);
     assert.doesNotMatch(answer, /session \S+ (still|already) runs/);
   });
 });
@@ -247,17 +247,23 @@ test('a restart replaces the harness in its own pane as before', async (t) => {
 });
 
 test('a restart refuses when herdr does not say which processes run in the pane, and the session runs somewhere', async (t) => {
-  const at = await places(t);
-  const space = await room(t, at.shell);
-  await resumedByHand(space, at);
-  space.transcript(CHILD.session);
-  space.herdr.processInfo = 'error';
-  const run = (): unknown[] => (readParent(idOf(PARENT.session))?.children ?? []).map(({ paneId, session, exitedAt, restartFailed }) => ({ paneId, session, exitedAt, restartFailed }));
-  const before = run();
-  const answer = await space.tool('agent_restart', { target: CHILD_ID });
-  assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
-  assert.match(answer, /herdr did not say which processes run in pane w1:p1/);
-  assert.deepEqual(run(), before);
+  const answers: Readonly<Record<string, ProcessInfoAnswer>> = { 'herdr answers with an error': 'error', 'an older herdr has no such method': 'unknown method', 'its answer names no shell': 'no shell', 'herdr stays silent': 'silent' };
+  for (const [how, processInfo] of Object.entries(answers)) {
+    await t.test(how, async (t) => {
+      const at = await places(t);
+      const space = await room(t, at.shell);
+      await resumedByHand(space, at);
+      space.transcript(CHILD.session);
+      space.herdr.processInfo = processInfo;
+      // Not the session: the watcher follows the pane's own as soon as the parent connects.
+      const run = (): unknown[] => (readParent(idOf(PARENT.session))?.children ?? []).map(({ paneId, exitedAt, restartFailed, closing }) => ({ paneId, exitedAt, restartFailed, closing }));
+      const before = run();
+      const answer = await space.tool('agent_restart', { target: CHILD_ID });
+      assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+      assert.match(answer, /herdr did not say which processes run in pane w1:p1/);
+      assert.deepEqual(run(), before);
+    });
+  }
 });
 
 /** A knowledge entry for the session outside herdr, and a Claude Code this machine can start. */
@@ -274,7 +280,7 @@ function consultable(t: test.TestContext, space: Room, transcript?: string): str
   const at = new Date().toISOString();
   const entry = store().putKnowledge({
     ...newKnowledgeEntry({ kind: 'claude', session: OUTSIDE, host: hostName(), machineId: localMachineId(), cwd: space.root }),
-    ...(transcript ? { transcript: { path: transcript, checkedAt: at } } : {}),
+    ...(transcript ? { transcript: { path: transcript, checkedAt: at, present: true } } : {}),
     description: { workedOn: 'a parser', canAnswer: 'why it backtracks', wouldReread: 'its grammar', doNotResume: 'for a release', text: 'a parser. why it backtracks. its grammar. for a release.', writtenAt: at, writtenBy: 'agent' },
   });
   return entry.key;
@@ -354,7 +360,7 @@ test('a restart takes the processes in the pane from herdr', async (t) => {
     const answer = await space.tool('agent_restart', { target: CHILD_ID });
     assert.ok(space.asked.includes('agent.send_keys') || space.opened.length, answer);
   });
-  await t.test('only herdr\'s answer decides which processes are in the pane', async (t) => {
+  await t.test('a connected session outside the pane stops a restart, while the pane runs another one', async (t) => {
     const at = await places(t);
     const space = await room(t, at.shell);
     space.shows(CLEARED);

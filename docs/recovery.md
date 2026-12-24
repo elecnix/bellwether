@@ -255,7 +255,7 @@ A refusal gives the process id, the folder and the source that showed it. Bellwe
 
 Only a running process counts, and both its id and its start time have to match. A file or a connection that an ended session left behind doesn't block a start.
 
-A restart replaces the harness in a pane, so a session that runs in that pane doesn't stop its own restart. Bellwether reads the pane's processes from herdr, and the restart refuses when herdr doesn't say what runs there while the session runs somewhere.
+A restart replaces the harness in a pane, so a session that runs in that pane doesn't stop its own restart. Bellwether reads the pane's processes from herdr, and the restart refuses when herdr doesn't say what runs there while the session runs somewhere. A herdr too old to list a pane's processes gives that refusal too.
 
 The check misses a running session in these cases:
 
@@ -264,6 +264,8 @@ The check misses a running session in these cases:
 - A Claude Code session under another `CLAUDE_CONFIG_DIR` keeps its file there. Bellwether sees such a session only through its connection to the daemon.
 - When this machine starts a session on another one, by `agent_spawn` with `resume`, `agent_move` or `agent_teleport`, Bellwether reads only herdr's panes there.
 - When a session already runs twice, once in the pane and once outside it, a restart replaces the copy in the pane and leaves the other one running ([#857](https://github.com/elecnix/bellwether/issues/857)).
+
+When Bellwether has just ended a session's run, the start waits up to 20 seconds for the old process to leave. A start from a knowledge entry, or from a bare session id, right after `agent_stop` doesn't wait and refuses at once. A new start is possible once the process has ended.
 
 ### Finding a session with no pane
 

@@ -20,6 +20,7 @@ import { LOCAL_HOST } from '../../src/core/machine.ts';
 import type { ChildRecord, CrossFile, CrossList, ParentRecord } from '../../src/core/types.ts';
 import { archiveChild } from '../../src/core/exited.ts';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { resumeSession } from '../../src/core/session-resume.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
@@ -292,9 +293,10 @@ test('a crossing that fails after the stop waits for a harness that is slow to l
 
 test('a crossing that fails after the stop, and cannot start the session here again, says it is stopped and how to start it', async (t) => {
   process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-stopped-'));
+  let opensNone = true;
   writeSession();
   const world = fakeWorld('w1');
-  const fake = await startFakeHerdr({ respond: (request) => (request.method === 'tab.create' ? { error: { code: 'internal', message: 'this herdr opens no tab' } } : world.respond(request)) });
+  const fake = await startFakeHerdr({ respond: (request) => (request.method === 'tab.create' && opensNone ? { error: { code: 'internal', message: 'this herdr opens no tab' } } : world.respond(request)) });
   world.emit = (frame) => fake.send(frame);
   t.after(() => fake.stop());
   world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, cwd: CWD });
@@ -310,6 +312,10 @@ test('a crossing that fails after the stop, and cannot start the session here ag
     },
   };
   await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), new RegExp(`The session is stopped, and starting it again here failed: .*opens no tab.*bellwether resume ${record.id}`));
+  // The command the refusal gives brings the session back from that state, once herdr opens a tab again.
+  opensNone = false;
+  assert.match(await resumeSession(new HerdrClient({ socketPath: fake.socketPath }), record.id), new RegExp(`^Resumed session ${record.id} `));
+  assert.ok(world.panes.get(readParent(record.id)?.paneId ?? '')?.agent);
 });
 
 // model: HRelease ran, so the source cannot undo; the mark and the failure line are what stays.

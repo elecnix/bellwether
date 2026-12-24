@@ -49,7 +49,8 @@ export interface RunningAsk {
   /** The harness kind and the session a start is about to open. */
   kind: string;
   session: string;
-  connections?: SessionConnections | undefined;
+  /** Undefined only where the caller was handed none, so a start always says so. */
+  connections: SessionConnections | undefined;
   /** The pane whose harness this start replaces. */
   pane?: string | undefined;
   /** When Bellwether ended the session's last run, or read its end. */

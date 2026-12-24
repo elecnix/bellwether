@@ -36,7 +36,6 @@ const NOT_A_CHILD: Record<string, string> = {
   'src/core/spawn.ts brief': 'a brief on the spawn record',
   'src/core/classifier.ts next': "the classifier's own state for a child",
   'src/daemon/server.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
-  'src/daemon/service.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/restart.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/failed-start.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/session-resume.ts parentRecord': 'a parent record, whose folder a resume was told (2026-12-07)',

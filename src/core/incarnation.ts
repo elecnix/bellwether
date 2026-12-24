@@ -336,14 +336,14 @@ export function runFailedToStart(record: ChildRecord, failure: RestartFailure, l
   writable(record).restartFailed = { ...failure, mayStillRun: leftPane, start: true, told: true };
 }
 
-/** A restart closed the child's pane and could not start it again (issue #185). The record names the pane it last ran in. */
-export function runFailedToRestart(record: ChildRecord, failure: RestartFailure): void {
+/** A restart closed the child's pane and could not start it again (issue #185). The record names the pane it last ran in, and `leftPane` is the new one when that couldn't be closed (issue #1024). */
+export function runFailedToRestart(record: ChildRecord, failure: RestartFailure, leftPane?: string): void {
   const entry = writable(record);
   entry.paneId = failure.oldPane;
   delete entry.tabId;
   delete entry.closing;
   delete entry.startingUntil;
-  entry.restartFailed = failure;
+  entry.restartFailed = leftPane ? { ...failure, mayStillRun: leftPane } : failure;
   runEnds(record, { at: failure.at, statusUnknown: true, paneEnd: { pane: failure.oldPane, ...(failure.workspaceId ? { workspaceId: failure.workspaceId } : {}), how: 'restart', at: failure.at } });
 }
 

@@ -2,7 +2,7 @@
 // a resume target (see spawn-resume.ts) opens a new tab on the host the child ran on, starts the harness with its
 // session's resume flag, and puts the new pane under the same child id. The
 // child's outbox entries and receipts are keyed by that id, so they continue.
-import { childNamingText, runningChildNaming, runningRefusal, type SessionConnections } from './running-session.ts';
+import { runningRefusal, type SessionConnections } from './running-session.ts';
 import { briefAdded, briefDelivered, briefsCarried, briefsRestored, type NoticeOutcome } from './delivery.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels, type ChannelOutcome } from './channels.ts';
@@ -29,7 +29,7 @@ import { learnTranscript } from './knowledge-lineage.ts';
 import { noPaneOpened, openNamedTab, openReturnTab, returnPlacement, undoFailedStart, type ChildTab, type WorkspacePlacement } from './workspace.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, recordedModelNote, routeSource, startHarness, subjectOf, tabStart, type LaunchSubject, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
-import { childPaneRefusal, lookAtOwnRecords, type LookedRecord } from './pane-agent.ts';
+import { childNamingText, runningChildNaming, childPaneRefusal, lookAtOwnRecords, type LookedRecord } from './pane-agent.ts';
 import { childStartLeftPane } from './failed-start.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
@@ -276,7 +276,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   let looked: readonly LookedRecord[] = [];
   if (!existing && (target.host ?? LOCAL_HOST) === LOCAL_HOST) {
     // Another parent's child can have the session while herdr names none in its pane.
-    const naming = runningChildNaming(session.value);
+    const naming = await runningChildNaming(client, session.value, { signal });
     if (naming) throw new Error(`${lead} ${childNamingText(naming, session.value)}`);
     const own = await lookAtOwnRecords(client, requireHarness(kind).harness, session.value, signal);
     if (own.refused) throw new Error(own.refused);

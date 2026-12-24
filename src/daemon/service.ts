@@ -2,6 +2,7 @@
 // herdr-backed service wraps the same tool list, watcher and outbox the
 // adapters used to run in-process; the daemon now runs it once for every
 // client of the session, and tests pass a fake in its place.
+import { failureSettles } from '../core/failed-start.ts';
 import type { SessionConnections } from '../core/running-session.ts';
 import type { PeerAnswerOut } from '../core/peer-link.ts';
 import type { DepthUpstream } from '../core/depth.ts';
@@ -327,15 +328,8 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   void recoverCrossings({ connections: deps.connections, clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerRemote: (child, brief, settings, channels) => remote.register({ id: record.id }, child, brief, settings, channels), resolveRemoteRoute: (host, request) => remote.route(host, request), cleanupRemote: (child) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log }, record.id).then((done) => {
     for (const recovery of done) if (recovery.outcome !== 'unknown') watcher.reset(recovery.childId);
   });
-  // A session whose restart failed is connected again, so it came back by hand.
-  // A failure that left the session a notice keeps its record until the session
-  // reads that notice, which is what clears both (src/core/restart.ts).
-  const cameBack = readParent(record.id);
-  if (cameBack?.restartFailed && !cameBack.restartNotice) {
-    mutateParent(record.id, (parentRecord) => {
-      delete parentRecord.restartFailed;
-    });
-  }
+  // A session whose restart failed is connected again, so it came back by hand (src/core/failed-start.ts).
+  if (readParent(record.id)?.restartFailed) mutateParent(record.id, (parentRecord) => failureSettles(parentRecord, 'service'));
   return {
     tool: (name, args, caller) => runBellwetherTool(context, name, args, caller),
     markRead: (receipts) => {

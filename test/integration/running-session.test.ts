@@ -445,6 +445,47 @@ test('bellwether knowledge consult starts nothing beside a running child whose r
   assert.match(answer, /orchestrator \(child c49dc49dc49dc49d\) still names session/);
 });
 
+test("a child's record whose pane is back at its shell", async (t) => {
+  const left = async (t: test.TestContext): Promise<{ at: Places; space: Room }> => {
+    const at = await places(t);
+    const space = await room(t, at.shell);
+    space.transcript(OUTSIDE);
+    updateChild(idOf(PARENT.session), CHILD_ID, (entry) => void Object.assign(entry, { session: { kind: 'id', value: OUTSIDE } }));
+    space.leaves();
+    return { at, space };
+  };
+  const file = (space: Room): string => path.join(process.env['CLAUDE_CONFIG_DIR'] as string, 'projects', space.root.replace(/[^A-Za-z0-9]/g, '-'), `${OUTSIDE}.jsonl`);
+  const ways: Readonly<Record<string, (t: test.TestContext, space: Room, at: Places) => Promise<string>>> = {
+    'bellwether knowledge consult': (t, space) => space.consult(consultable(t, space, file(space))),
+    'a consultation for a session on another machine': OTHER_WAYS['a consultation for a session on another machine'] as (t: test.TestContext, space: Room, at: Places) => Promise<string>,
+  };
+  for (const [how, start] of Object.entries(ways)) {
+    await t.test(`${how} starts the session, since nothing runs there`, async (t) => {
+      const { at, space } = await left(t);
+      const answer = await start(t, space, at);
+      assert.equal(space.opened.length, 1, answer);
+    });
+    await t.test(`${how} refuses when the session runs elsewhere`, async (t) => {
+      const { at, space } = await left(t);
+      processFile(at.outside, OUTSIDE, { procStart: processStartTime(at.outside) as string, startedAt: Date.now() });
+      const answer = await start(t, space, at);
+      assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+      assert.match(answer, STILL_RUNS);
+    });
+  }
+});
+
+test("only a session's own hello clears the pane its failed start left open", async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  const record = saveParent(emptyParent('claude-code', OUTSIDE, space.root, { workspaceId: 'w1', host: hostName(), machineId: localMachineId() }));
+  mutateParent(record.id, (parentRecord) => void (parentRecord.restartFailed = { at: new Date().toISOString(), oldPane: '', session: OUTSIDE, error: 'an example failure', reopen: 'an example command', mayStillRun: 'w1:p20', start: true }));
+  await space.say(CLEARED, at.harness, { paneId: CHILD.pane });
+  assert.equal(readParent(record.id)?.restartFailed?.mayStillRun, 'w1:p20', "another session's hello leaves it");
+  await space.say(OUTSIDE, at.outside);
+  assert.equal(readParent(record.id)?.restartFailed, undefined);
+});
+
 test('a consultation a parent on another machine asks for starts nothing while herdr names no session', async (t) => {
   const far = OTHER_WAYS['a consultation for a session on another machine'] as (t: test.TestContext, space: Room, at: Places) => Promise<string>;
   await t.test("and a program runs in the pane of the session's own record", async (t) => {

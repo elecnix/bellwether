@@ -27,3 +27,15 @@ export function childStartLeftPane(looked: readonly LookedRecord[], failure: Omi
     });
   }
 }
+
+/**
+ * A service starts for a root session. Its restart failure is over, since the
+ * session came back by hand, unless it left the session a notice, which the
+ * session's read clears, or an open pane. A service also starts without a
+ * hello, for a scheduled job, so only the session's own hello settles that one.
+ */
+export function failureSettles(parentRecord: ParentRecord, by: 'service' | 'hello'): void {
+  if (!parentRecord.restartFailed || parentRecord.restartNotice) return;
+  if (by === 'service' && parentRecord.restartFailed.mayStillRun) return;
+  delete parentRecord.restartFailed;
+}

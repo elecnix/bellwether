@@ -108,6 +108,7 @@ import crypto from 'node:crypto';
 import { acceptPeerLink, checkFarAnswer, deliverLinked } from '../core/peer-link.ts';
 import { addPeer, findPeer, peerBookHolding, forgetFormerParent, freedBookOfSession, freedOf, ownedPeerBook, readPeerBook, sessionAddress, sessionAddresses, tokensMatch, verifyPeer } from '../core/peers.ts';
 import { acceptRelayGive } from '../core/give.ts';
+import { failureSettles } from '../core/failed-start.ts';
 import { freeNow } from '../core/free.ts';
 import { FREE_TOOL, FreeRefused, PEER_SEND_TOOL, childNamedLive, dropMirrors, freeSelfFromParent, freeingRefusal, ownRecordsOf, peerNotChild, restorePeerAddress, type FreeHooks, type FreeingParty } from '../core/free.ts';
 import { spoolHasReceipt, writeReport } from '../core/report.ts';
@@ -3786,6 +3787,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           Object.assign(parentRecord, ownPaneFields(hello));
           delete parentRecord.paneEnd;
           delete parentRecord.disconnectedAt;
+          failureSettles(parentRecord, 'hello');
           // A record an older daemon wrote for a refused session may claim the child and its pane.
           if (refusal) {
             delete parentRecord.childId;

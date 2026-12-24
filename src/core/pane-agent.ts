@@ -4,10 +4,14 @@
 // nothing. Every start of a session asks here about the pane its record names
 // before it opens another one.
 import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
+import { linkOf, socketOfClient } from './herdr-link.ts';
 import { sessionIfWhole } from './holder.ts';
+import { hostOf, LOCAL_HOST } from './machine.ts';
 import { sameMachine } from './machine-identity.ts';
+import { isMoving } from './move-plan.ts';
 import { sameSession } from './pane-fate.ts';
 import { listParents } from './registry.ts';
+import { STARTUP_HOLD_MS } from './spawn.ts';
 import { foregroundProgramOf, processInfoOf } from './start-check.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 
@@ -157,4 +161,53 @@ export async function childPaneRefusal(client: HerdrClient, child: ChildRecord, 
     case 'unknown':
       return `herdr could not say what runs in pane ${recorded}, where ${child.name} last ran, so Bellwether started nothing: ${look.why.replace(/[.\s]+$/, '')}. Try again once herdr answers.`;
   }
+}
+
+/** How long after its start a child's pane can show its shell because the harness hasn't come up yet. */
+const START_GRACE_MS = STARTUP_HOLD_MS;
+
+/** Whether a start, a restart or a crossing of this child is under way, so its pane says nothing about its session yet. */
+function betweenRuns(child: ChildRecord, now = Date.now()): boolean {
+  if (child.restartInDoubt || child.adoptInDoubt || isMoving(child, now)) return true;
+  if ([child.closing?.until, child.startingUntil].some((until) => until && Date.parse(until) > now)) return true;
+  return now - Date.parse(child.resumedAt ?? child.startedAt) < START_GRACE_MS;
+}
+
+/** Whether a child's record says it runs though nothing does: its pane has closed, or shows its shell. Only a clear answer from the herdr that has the pane counts. */
+async function endedUnrecorded(client: HerdrClient, parent: ParentRecord, child: ChildRecord, session: string, signal?: AbortSignal): Promise<boolean> {
+  if (betweenRuns(child)) return false;
+  const herdr = linkOf(child, parent);
+  if (herdr && herdr !== socketOfClient(client)) return false;
+  const pane = child.restartFailed?.mayStillRun || child.paneId;
+  if (!pane) return true;
+  const look = await lookAtLastPane(client, pane, session, { signal });
+  return look.finds === 'free' && !look.holds;
+}
+
+/** A running child on this machine whose record names a session. */
+export interface NamingChild {
+  parent: ParentRecord;
+  child: ChildRecord;
+}
+
+/**
+ * The first child whose record names the session as running, in any registry
+ * but `own`, and whose pane doesn't show that it ended (issue #1024). Nobody
+ * records the end of a child whose parent is away, so the record alone would
+ * refuse the session for good.
+ */
+export async function runningChildNaming(client: HerdrClient, session: string, { own, signal }: { own?: string; signal?: AbortSignal | undefined } = {}): Promise<NamingChild | undefined> {
+  for (const parent of listParents()) {
+    if (parent.id === own) continue;
+    for (const child of parent.children) {
+      if (child.exitedAt || hostOf(child) !== LOCAL_HOST || !sameSession(child.session?.value, session)) continue;
+      if (!(await endedUnrecorded(client, parent, child, session, signal))) return { parent, child };
+    }
+  }
+  return undefined;
+}
+
+/** What a start says when a running child's record names the session, which says nothing of whether the session runs (issue #1028). */
+export function childNamingText({ parent, child }: NamingChild, session: string): string {
+  return `the record of ${child.name} (child ${child.id}) still names session ${session}, so Bellwether did not start it without that child id. That record has the child running in pane ${child.paneId || '(none)'}, which says nothing of whether that session runs. Its parent, session ${parent.id}, acts on the child.`;
 }

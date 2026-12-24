@@ -241,15 +241,15 @@ Name the session by registry id, session id or pi session file, or by the last p
 - the folder on the record no longer exists, and the refusal names it. `--cwd DIR` writes the session's real folder onto the record
 - the session file no longer exists, and the refusal states the file it looked for
 - the session is a child of a parent on this machine, which brings it back under its child id with `agent_spawn` and `resume`, so its reports still reach that parent
-- the record of a running child on this machine still holds the session, even when the session has a record of its own, as after a `/clear` in the child's pane. The refusal gives the child and its parent
+- the record of a running child on this machine still holds the session, even when the session has a record of its own, as after a `/clear` in the child's pane. The refusal gives the child, its pane and its parent. A record whose pane has closed, or shows its shell, doesn't count, except in the first 45 seconds of a start and while a restart or a move is under way
 - herdr shows a pane that already runs the session, which `agent_restart` restarts in place instead
 - the session [still runs outside herdr](#a-session-that-still-runs-outside-herdr)
 - a program runs in the pane where the session last ran, and herdr hasn't named its session yet ([#1024](https://github.com/elecnix/bellwether/issues/1024)). It may be this session, still waiting at a startup question. The refusal gives the program and the pane to look at. The next start goes through once the program quits, the pane closes or herdr names another session there. When you type `bellwether resume` in that pane, Bellwether ignores the command itself. The session of a child whose record says it ended gets the same refusal while a program still runs in that pane
 - herdr doesn't say what runs in that pane
 
-A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. After a failed start they look at the pane where its harness may still run.
+A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. A running child's record stops the first three too, and the inbox refuses by it without a look at the child's pane, until a daemon records the child's end. After a failed start of the session by its own record they look at the pane where its harness may still run.
 
-A resume of a child by its name looks at the pane on the child's record too. It refuses for the same two reasons. While the record has the child running, it also refuses when herdr names another session in that pane, as after a `/clear`, and the refusal gives both sessions. The record stays as it was.
+A resume of a child by its name looks at the pane on the child's record too. It refuses for the same two reasons. While the record has the child running, it also refuses when herdr names another session in that pane, as after a `/clear`, and the refusal gives both sessions. The record stays as it was. After a failed resume or restart of that child, it looks at the new pane that start left open.
 
 A harness can run without a name in herdr, a process file or a connection to the daemon. A start can then open a second copy in these cases:
 
@@ -257,6 +257,7 @@ A harness can run without a name in herdr, a process file or a connection to the
 - `agent_spawn` with `resume` starts the session as a new child, and another start of it begins before that child has its tab.
 - A parent on another machine started a consultation of the session here, and its harness waits at a question ([#1036](https://github.com/elecnix/bellwether/issues/1036)).
 - A move or a teleport that failed brings its session back, and the record of another running child names that session.
+- A start during a move or a teleport failed and left its new pane open. Read the error for that pane.
 
 Starting is a parent restart with no pane to close. It takes the same lock and writes the same `restartFailed` line when the harness doesn't come up.
 

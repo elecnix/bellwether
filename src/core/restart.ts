@@ -53,7 +53,7 @@
 // The mid-turn rule: never restart a pane that is mid-turn unless the target
 // is the caller. For another target the actor waits for herdr to report idle
 // or done, with a bounded timeout, and refuses when the wait runs out.
-import { childNamingText, runningChildNaming, runningRefusal, type SessionConnections } from './running-session.ts';
+import { runningRefusal, type SessionConnections } from './running-session.ts';
 import { holderOf, NotASession, requireSession, sessionOf as holderSessionOf, type SessionHolder } from './holder.ts';
 import { reachedModel } from './delivery.ts';
 import { AuthorityConflict, acquired, heldByAdoption, refusal, requireAuthority } from './authority.ts';
@@ -78,7 +78,7 @@ import { claimantOf, decideClaim } from './pane-claims.ts';
 import { joinDuplicate } from './duplicates.ts';
 import { sameSession } from './pane-fate.ts';
 import { rootStartFailed } from './failed-start.ts';
-import { lastPaneOf, lastPaneRefusal } from './pane-agent.ts';
+import { childNamingText, runningChildNaming, lastPaneOf, lastPaneRefusal } from './pane-agent.ts';
 import { readRelayRecord, removeRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
 import { describeDecisions, takeUntoldDecisions, emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
@@ -1111,10 +1111,10 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
     helloWatch.abort();
     // A kept pane is never closed: it belongs to the child's tab, or to the
     // person who opened it (issue #419).
-    if (opened) await undoFailedStart(client, opened, error);
+    const left = opened ? await undoFailedStart(client, opened, error) : undefined;
     const message = (error as Error).message;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane, pane: quit?.ended === 'pane-gone' ? 'closed' : 'open', ...(workspaceId ? { workspaceId } : {}), session: session.value, error: message, reopen: `agent_spawn and resume ${session.value}` };
-    store.update((entry) => markRestartFailed(entry, failure));
+    store.update((entry) => markRestartFailed(entry, failure, left ? newPane : undefined));
     hooks.log?.(`restart ${child.name} failed${inPlace ? ` in kept pane ${oldPane}` : ` after closing ${oldPane}`}: ${message}`);
     logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: message, ...(inPlace ? { keptPane: true } : {}) });
     const where = paneAfterFailedStart(quit, inPlace, oldPane);
@@ -1164,9 +1164,9 @@ async function screenTail(client: HerdrClient, paneId: string): Promise<string> 
 }
 
 /** Put on a record that a restart closed the child's pane and could not start it again. */
-function markRestartFailed(entry: ChildRecord, failure: RestartFailure): void {
+function markRestartFailed(entry: ChildRecord, failure: RestartFailure, leftPane?: string): void {
   // The record names the pane the child last ran in, which the failure closed.
-  runFailedToRestart(entry, failure);
+  runFailedToRestart(entry, failure, leftPane);
   restartFailedEnds(entry);
 }
 
@@ -2412,7 +2412,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     refuseElsewhere();
   }
   // `bellwether resume` asks this itself, and agent_restart acts on the child. A crossing's undo has to bring its own session back.
-  const naming = options.consult ? runningChildNaming(plan.session, record.id) : undefined;
+  const naming = options.consult ? await runningChildNaming(client, plan.session, { own: record.id }) : undefined;
   if (naming) throw new RestartRefused(childNamingText(naming, plan.session));
   // A pane this daemon's herdr does not list, on a record that reports no end
   // for it, may run under another herdr session (a separate herdr server),

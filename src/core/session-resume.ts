@@ -14,7 +14,8 @@
 // already runs in a pane, which agent_restart restarts in place instead. The
 // start itself is a parent restart with no pane to close, so it holds the same
 // lock and leaves the same `restartFailed` line when the harness does not come up.
-import { childNamingText, runningChildNaming, runningRefusal } from './running-session.ts';
+import { childNamingText, runningChildNaming } from './pane-agent.ts';
+import { runningRefusal } from './running-session.ts';
 import { requireSession, sessionOf } from './holder.ts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -120,7 +121,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   // name the session that ran before it, and that session has a record of its
   // own without the child id (issue #1028). An ended child doesn't stop it.
   const { harness, session } = requireSession(record, 'Resuming a session');
-  const naming = runningChildNaming(session, record.id);
+  const naming = await runningChildNaming(client, session, { own: record.id });
   const parentOf = naming ? ` Its parent, session ${naming.parent.id}, acts on the child.` : '';
   const pointer = naming ? ` The record of ${naming.child.name} (child ${naming.child.id}) names this session.${parentOf}` : '';
   if (holder) throw new ResumeRefused(`session ${record.id} already runs in pane ${holder.paneId} (workspace ${holder.workspaceId}), so Bellwether opened nothing: a second copy would share its session. Restart it there with agent_restart.${pointer}\nherdr link: ${herdrLink('pane', holder.paneId)}`);

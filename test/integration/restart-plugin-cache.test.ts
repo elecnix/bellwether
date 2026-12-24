@@ -118,7 +118,7 @@ for (const leaves of [true, false]) test(`a second start repeats ${leaves ? 'the
   const sessionHello: RestartHooks['sessionHello'] = (_id, signal) => {
     hellos += 1;
     if (hellos > 1) return Promise.resolve(true);
-    setTimeout(() => skippedInTranscript(cwd, Date.now() - PLUGIN_FAILURE_WINDOW_MS + 1_500), 100);
+    setTimeout(() => skippedInTranscript(cwd, Date.now() - PLUGIN_FAILURE_WINDOW_MS + 4_000), 100);
     return new Promise((resolve) => signal.addEventListener('abort', () => resolve(false), { once: true }));
   };
   // A person reconnects the server while the second start waits out the window, and that hello takes the first notice.

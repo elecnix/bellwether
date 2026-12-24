@@ -2052,3 +2052,165 @@ test('a parent that restarts its child with --add-dir walks to Yes, and the repl
   assert.match(text, /Bellwether answered the question about an added directory for worker, .* about \/srv\/example-added, with "Yes, add it"/);
   assert.equal(children(id)[0]?.decisions?.at(-1)?.outcome, 'accepted');
 });
+
+// herdr gives a closed pane's id to the next pane it opens, so a record can
+// name a pane that another agent runs in now. That agent is a stranger here:
+// session sess-2, held by no record of this parent.
+const STRANGER = { agent: 'claude', kind: 'id' as const, source: 'herdr:claude', value: 'sess-2' };
+
+/** Another agent in the pane and tab ids the exited worker had. */
+function strangerIn(world: FakeWorld, extra: Partial<FakePane> = {}): void {
+  world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', terminal_id: 'term-stranger', agent: 'claude', name: 'stranger', agent_status: 'idle', agent_session: STRANGER, screen: CLAUDE_EMPTY, foreground: 'program', ...extra });
+}
+
+/** Nothing reached the stranger, and nothing opened, closed or started. */
+function strangerSpared(rig: Rig): void {
+  for (const method of ['agent.send_keys', 'agent.prompt', 'pane.send_input', 'pane.close', 'tab.close', 'tab.create']) assert.equal(calls(rig.fake, method).length, 0, `no ${method} went out`);
+  assert.equal(harnessStarts(rig.fake).length, 0, 'no harness started');
+  assert.equal(rig.world.panes.get('w1:p3')?.agent_session?.value, 'sess-2', 'the stranger still runs in its pane');
+}
+
+const exitedAt = (): string => new Date(Date.now() - 60_000).toISOString();
+
+for (const origin of ['spawn', 'adopt'] as const) {
+  for (const target of ['worker', 'w1:p3']) {
+    test(`a restart of an exited ${origin === 'spawn' ? 'spawned' : 'adopted'} child by ${target === 'worker' ? 'name' : 'pane'} spares the agent herdr gave its pane id to`, async (t) => {
+      isolate(t, 'bellwether-restart-');
+      const rig = await herdr(t);
+      const id = parent('restart-stranger');
+      upsertChild(id, worker({ origin, exitedAt: exitedAt() }));
+      strangerIn(rig.world);
+
+      await assert.rejects(context(id, rig).tool('agent_restart', { target }), (error: Error) => {
+        assert.equal(error.name, 'RestartRefused');
+        assert.match(error.message, /pane w1:p3 now holds session sess-2, not sess-1/);
+        assert.match(error.message, /closed nothing and started nothing/);
+        assert.match(error.message, /agent_spawn with resume/);
+        return true;
+      });
+      strangerSpared(rig);
+      assert.equal(children(id)[0]?.closing, undefined, 'the record holds no closing mark');
+      assert.ok(children(id)[0]?.exitedAt, 'the child stays exited');
+    });
+  }
+}
+
+test('a restart of an exited child spares the agent in its pane when another session holds that agent', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stranger-held');
+  upsertChild(id, worker({ exitedAt: exitedAt() }));
+  const other = parent('restart-stranger-holder');
+  upsertChild(other, worker({ id: 'child-stranger', name: 'stranger', session: { kind: 'id', value: 'sess-2' } }));
+  strangerIn(rig.world);
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /pane w1:p3 now holds session sess-2, not sess-1/);
+  strangerSpared(rig);
+  assert.equal(children(other)[0]?.exitedAt, undefined, 'the other session keeps its child');
+});
+
+test('a restart of an exited child never closes the tab of a working agent in its pane, and does not wait for its turn', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stranger-draft');
+  upsertChild(id, worker({ exitedAt: exitedAt() }));
+  strangerIn(rig.world, { agent_status: 'working' });
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /pane w1:p3 now holds session sess-2, not sess-1/);
+  strangerSpared(rig);
+  assert.equal(calls(rig.fake, 'events.subscribe').length, 0, 'the restart waited on nobody');
+});
+
+test('an exited child whose pane another agent has comes back in a tab of its own with agent_spawn and resume', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stranger-resume');
+  upsertChild(id, worker({ exitedAt: exitedAt() }));
+  strangerIn(rig.world);
+
+  await context(id, rig).tool('agent_spawn', { resume: 'worker' });
+  const child = children(id)[0];
+  assert.equal(child?.id, 'child-worker');
+  assert.notEqual(child?.paneId, 'w1:p3', 'it opened a pane of its own');
+  assert.equal(rig.world.panes.get('w1:p3')?.agent_session?.value, 'sess-2', 'the stranger still runs in its pane');
+  assert.equal(calls(rig.fake, 'agent.send_keys').filter((request) => request.params['target'] === 'w1:p3').length, 0);
+});
+
+test('a live child whose session changed in its pane, as after a /clear, still restarts', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-cleared');
+  // The watcher has not read the new session yet, so the record still names the one before it.
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, agent_session: STRANGER });
+
+  assert.match(await context(id, rig).tool('agent_restart', { target: 'worker' }), /^Restarted worker \(child child-worker\): kept pane w1:p3/);
+});
+
+for (const missing of ['session', 'agent'] as const) {
+  test(`an exited child restarts in its pane when herdr names no ${missing} there`, async (t) => {
+    isolate(t, 'bellwether-restart-');
+    const rig = await herdr(t);
+    const id = parent('restart-unnamed');
+    upsertChild(id, worker({ exitedAt: exitedAt() }));
+    if (missing === 'session') liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, agent_session: undefined });
+    else rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent_status: 'unknown', foreground: 'shell' });
+
+    assert.match(await context(id, rig).tool('agent_restart', { target: 'worker' }), /^Restarted worker \(child child-worker\): kept pane w1:p3/);
+  });
+}
+
+test('a pane that changes hands while a restart waits for the turn is left alone', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stranger-wait');
+  upsertChild(id, worker({ lastStatus: 'working' }));
+  liveWorkerAt(rig.world, { agent_status: 'working', screen: CLAUDE_EMPTY });
+
+  const restart = context(id, rig, { waitTimeoutMs: 5_000 }).tool('agent_restart', { target: 'worker' });
+  const refused = assert.rejects(restart, /pane w1:p3 now holds session sess-2, not sess-1/);
+  await rig.fake.waitFor('events.subscribe');
+  // The worker's pane closes, herdr opens another under its id, and only then does the wait hear a turn end there.
+  strangerIn(rig.world);
+  setStatus(rig, 'w1:p3', 'idle');
+  await refused;
+  strangerSpared(rig);
+});
+
+test('a pane that changes hands as the quit keys are about to go out gets none', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stranger-late');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY });
+  // The screen read is among the quit's last looks at the pane before its keys.
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => {
+    const reply = answer(request);
+    if (request.method === 'pane.read') strangerIn(rig.world);
+    return reply;
+  };
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /pane w1:p3 now holds session sess-2, not sess-1/);
+  strangerSpared(rig);
+  assert.equal(children(id)[0]?.closing, undefined, 'the refusal released the closing mark');
+});
+
+test('a pane that changes hands when its harness could not be quit is not closed', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stranger-close');
+  upsertChild(id, worker());
+  // A dialog on the screen means no quit, and a restart then closes the old tab for a new one.
+  liveWorkerAt(rig.world, { screen: PERMISSION_DIMMED });
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => {
+    const reply = answer(request);
+    if (request.method === 'pane.read') strangerIn(rig.world);
+    return reply;
+  };
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /pane w1:p3 now holds session sess-2, not sess-1/);
+  strangerSpared(rig);
+  assert.equal(children(id)[0]?.closing, undefined, 'the refusal released the closing mark');
+});

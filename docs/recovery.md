@@ -137,6 +137,7 @@ The daemon refuses a restart when:
 - the live agent outside every registry gives herdr no session, or its harness entry doesn't say which keys quit it or which flag reopens a session
 - herdr names a session for the live agent outside every registry, but no file for it exists here, or the file gives another session id
 - the parent's pane now holds another session or another harness
+- another agent runs in the pane an exited or adopted child's record names, because herdr gives a closed pane's id to the next pane it opens. The refusal gives the pane and both sessions, and `agent_spawn` with `resume` brings the child back in a tab of its own
 - the record contains a process marker instead of a session id
 - the Pi session's file no longer exists
 - herdr shows the pane with no agent

@@ -70,6 +70,8 @@ export type QuitResult =
     };
 
 export interface QuitOptions {
+  /** The caller's last look at whose session the pane holds, taken right before the keys. What it throws, the quit throws, with no key sent. */
+  beforeKeys?: () => Promise<void>;
   /** How long the harness gets to leave its prompt. */
   timeoutMs?: number;
   /** How long the shell gets to take the foreground back. */
@@ -296,6 +298,14 @@ export async function quitHarness(client: HerdrClient, child: { name: string; ki
   } catch (error) {
     options.signal?.removeEventListener('abort', relay);
     return notReusable(`herdr would not report pane ${paneId} to agent_restart, so nothing was sent to it: ${(error as Error).message}`);
+  }
+
+  try {
+    await options.beforeKeys?.();
+  } catch (error) {
+    options.signal?.removeEventListener('abort', relay);
+    subscription.close();
+    throw error;
   }
 
   let timedOut = false;

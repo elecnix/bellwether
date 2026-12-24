@@ -55,7 +55,7 @@
 // or done, with a bounded timeout, and refuses when the wait runs out.
 import { holderOf, NotASession, requireSession, sessionOf as holderSessionOf, type SessionHolder } from './holder.ts';
 import { reachedModel } from './delivery.ts';
-import { AuthorityConflict, acquired, heldByAdoption, refusal, requireAuthority } from './authority.ts';
+import { AuthorityConflict, acquired, endsOnNewSession, heldByAdoption, refusal, requireAuthority } from './authority.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -885,6 +885,38 @@ interface RestartStore {
  * close the old pane, start the same harness on the same session in the new
  * tab under the same child id, and read the session herdr reports there.
  */
+/**
+ * A look at the pane a child's record names, which refuses when another
+ * agent's session runs there. herdr gives a closed pane's id to the next pane
+ * it opens, so the id alone does not say whose pane it is, and quitting or
+ * closing it would end that other agent.
+ *
+ * Another session in the pane is a stranger's when the child has exited, when
+ * the child stands for one session as an adopted one does, or when herdr's
+ * terminal id says the pane is not the one the first look saw. In the pane of
+ * a live child Bellwether started, it is the child's own after a /clear or a
+ * /resume, as the watcher reads it. A pane for which herdr names no session
+ * proves nothing either way, and the restart goes on.
+ */
+function strangerCheck(client: HerdrClient, parentId: string, child: ChildRecord, session: HarnessSession): () => Promise<void> {
+  let first: HerdrPane | undefined;
+  return async () => {
+    if (!child.paneId) return;
+    let pane: HerdrPane | undefined;
+    try {
+      pane = (await client.agentList()).find((entry) => entry.paneId === child.paneId);
+    } catch (error) {
+      throw new RestartRefused(`herdr could not list its agents, so agent_restart cannot tell whose session pane ${child.paneId} holds, and it closed nothing and started nothing: ${(error as Error).message}`);
+    }
+    first ??= pane;
+    if (!pane?.agentSessionId || holdsSession(pane, session)) return;
+    // The watcher may have recorded the exit since the act began. A child of a parent on another machine has no record here.
+    const now = readParent(parentId)?.children.find((entry) => entry.id === child.id) ?? child;
+    if (!now.exitedAt && !endsOnNewSession(child) && pane.terminalId === first?.terminalId) return;
+    throw new RestartRefused(`pane ${pane.paneId} now holds session ${pane.agentSessionId}, not ${session.value} of ${child.name} (child ${child.id}), so another agent runs there, and agent_restart closed nothing and started nothing. To bring ${child.name} back beside it, call agent_spawn with resume "${child.id}", which opens a tab of its own.`);
+  };
+}
+
 async function restartInPlace(client: HerdrClient, store: RestartStore, child: ChildRecord, session: HarnessSession, launch: NextLaunch, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
   const parentId = store.parent.id;
   const resume = resumeArgs(child.kind, session);
@@ -896,6 +928,10 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   // A --settings among the arguments merges into the child's own settings
   // file, because Claude Code keeps the last one on its line and no other.
   const lineArgs = callerSettings(child.kind, argumentPlan.extra, `${child.name} was not restarted, and nothing was closed:`);
+  // Read before the wait, so a restart never waits out a stranger's turn, and
+  // again at each step that would end what the pane runs.
+  const refuseStranger = strangerCheck(client, parentId, child, session);
+  await refuseStranger();
   let waitedMs: number | undefined;
   if (options.wait && child.paneId) {
     const wait = await waitForTurnEnd(client, child.name, { paneId: child.paneId, tabId: child.tabId }, { timeoutMs: options.waitTimeoutMs ?? hooks.waitTimeoutMs ?? RESTART_WAIT_MS, signal: hooks.signal });
@@ -962,9 +998,10 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
   let quit: QuitResult | undefined;
   if (oldPane) {
     try {
-      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, log: hooks.log, childId: child.id, transcript: child.transcript, ...(child.session ? { session: child.session.value } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
+      quit = await quitHarness(client, { name: child.name, kind: child.kind, paneId: oldPane }, { beforeKeys: refuseStranger, timeoutMs: hooks.quitTimeoutMs, shellTimeoutMs: hooks.shellTimeoutMs, log: hooks.log, childId: child.id, transcript: child.transcript, ...(child.session ? { session: child.session.value } : {}), ...(child.cwd ? { cwd: child.cwd } : {}) });
     } catch (error) {
       release();
+      if (error instanceof RestartRefused) throw error;
       throw new RestartRefused(`${child.name} was not restarted: ${(error as Error).message}`);
     }
   }
@@ -982,6 +1019,15 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       ? 'Send it or clear it, then restart, or stop the child and resume the session in a tab of its own.'
       : 'Restart it once it is settled, or stop it and resume the session in a tab of its own.';
     throw new RestartRefused(`${child.name} (child ${child.id}) ${opener}, so Bellwether keeps its pane ${oldPane} and will not close it: ${quit.reason} ${next}`);
+  }
+  if (quit?.ended === 'not-reusable') {
+    // The pane was not quit, so the new tab below comes with the close of the old one.
+    try {
+      await refuseStranger();
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
   const inPlace = quit?.ended === 'prompt';
   const newTabReason = quit?.ended === 'pane-gone'

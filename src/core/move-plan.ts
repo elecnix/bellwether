@@ -512,8 +512,9 @@ export function rollbackPlan(stage: MoveStage): RollbackPlan {
       return { discardTarget: true, restartSource: false, closeTarget: false };
     case 'stopped':
     case 'recopied':
-    // A start that fails at the destination closes its own tab there, so the
-    // carry has no tab to close until the start has answered.
+    // A start that fails at the destination undoes itself there: it closes the
+    // pane it opened, or its error names the pane it left open. So the carry
+    // has no tab to close until the start has answered.
     case 'launching':
       return { discardTarget: true, restartSource: true, closeTarget: false };
     case 'started':

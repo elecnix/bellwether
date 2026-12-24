@@ -214,7 +214,8 @@ export async function undoChildTab(client: HerdrClient, opened: ChildTab | undef
   if (!opened.tabId) return `herdr named no tab for pane ${pane}, ${left}`;
   let now: HerdrPane;
   try {
-    now = await client.paneGet(pane);
+    // A look that fails is asked once more, since a read changes nothing.
+    now = await client.paneGet(pane).catch((error) => (paneGone(error) ? Promise.reject(error) : client.paneGet(pane)));
   } catch (error) {
     if (paneGone(error)) return undefined;
     return `herdr did not say where pane ${pane} is, ${left}: ${(error as Error).message}`;

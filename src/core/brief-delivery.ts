@@ -279,8 +279,8 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
   // session never takes its brief does (issue #459).
   const typedNotTaken = async (outcome: MessageOutcome): Promise<BriefNotTaken> => {
     const message = outcome.message;
-    if (message.undelivered) return briefNotTaken(`herdr did not type ${child.name}'s brief into its pane: ${message.undelivered.replace(/[.\s]+$/, '')}. The spawn failed and its pane is closed.`);
-    if (message.typedInDoubt) return briefNotTaken(`herdr may have typed ${child.name}'s brief into its pane, but ${message.typedInDoubt.replace(/[.\s]+$/, '')}, and no turn followed within ${seconds(waitMs)} s, so nothing proves the harness submitted it. The spawn failed and its pane is closed.`);
+    if (message.undelivered) return briefNotTaken(`herdr did not type ${child.name}'s brief into its pane: ${message.undelivered.replace(/[.\s]+$/, '')}. The spawn failed.`);
+    if (message.typedInDoubt) return briefNotTaken(`herdr may have typed ${child.name}'s brief into its pane, but ${message.typedInDoubt.replace(/[.\s]+$/, '')}, and no turn followed within ${seconds(waitMs)} s, so nothing proves the harness submitted it. The spawn failed.`);
     return briefNotTaken(`herdr typed ${child.name}'s brief into its pane as message ${message.id}, because ${(message.reason ?? 'the session path was not available').replace(/\.$/, '')}, but herdr reported no turn within ${seconds(waitMs)} s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed.`);
   };
   const what = input.notice ? 'its teleport notice' : 'its brief';
@@ -305,7 +305,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
       turnAt = undefined;
       const seen = await watch([first.id]);
       const because = (first.held ?? '').replace(/[.\s]+$/, '');
-      if (!seen.read && !input.notice) throw await briefNotTaken(`Bellwether held ${child.name}'s brief as message ${first.id}, because ${because}, but its model did not read it and begin a turn on it within ${seconds(waitMs)} s more, so the spawn failed and its pane is closed.`);
+      if (!seen.read && !input.notice) throw await briefNotTaken(`Bellwether held ${child.name}'s brief as message ${first.id}, because ${because}, but its model did not read it and begin a turn on it within ${seconds(waitMs)} s more, so the spawn failed.`);
       if (!seen.read) notTaken = `Bellwether held ${child.name}'s teleport notice as message ${first.id}, because ${because}, but its model did not read it and begin a turn on it within ${seconds(waitMs)} s more. Its session is offered the notice again when it next connects.`;
       if (seen.read) {
         delivery = briefSettled(delivery, seen.read, seen.turn);
@@ -318,7 +318,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
       // copy could reach the model twice. Only a read could prove this one.
       if (!seen.read && outcome.unanswered) {
         const why = `${child.name}'s session was pushed ${what} as message ${first.id}, but ${outcome.unanswered.replace(/\.$/, '')}, and its model did not read it and begin a turn on it within ${seconds(waitMs)} s more. A second copy could enter its session twice, so none went`;
-        if (!input.notice) throw await briefNotTaken(`${why}, the spawn failed and its pane is closed.`);
+        if (!input.notice) throw await briefNotTaken(`${why}, the spawn failed.`);
         notTaken = `${why}. Its session is offered the notice again when it next connects.`;
       } else if (!seen.read) {
         // No read came for the first copy: it may have reached the adapter
@@ -336,7 +336,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
           // and no third copy goes.
           seen = await watch([outcome.message.id, first.id]);
           if (!seen.read && !input.notice && first.via !== 'claude-channel') {
-            throw await briefNotTaken(`${child.name}'s ${viaLabel(first.via)} received its brief twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read and begin a turn on either within ${seconds(waitMs)} s of each, so the spawn failed and its pane is closed. Of the second copy, Bellwether saw ${signsSeen()}.`);
+            throw await briefNotTaken(`${child.name}'s ${viaLabel(first.via)} received its brief twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read and begin a turn on either within ${seconds(waitMs)} s of each, so the spawn failed. Of the second copy, Bellwether saw ${signsSeen()}.`);
           }
           if (!seen.read && !input.notice) {
             // The channel may be silently dead: Claude Code gates every
@@ -346,7 +346,7 @@ export async function deliverBrief(input: BriefInput): Promise<BriefOutcome> {
             // Typing the brief into the pane is the one path a turn proves.
             const typed = await send(true);
             if (typed.message.path !== 'keystrokes') {
-              throw await briefNotTaken(`${child.name}'s ${viaLabel(first.via)} received its brief twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read and begin a turn on either within ${seconds(waitMs)} s of each, so the spawn failed and its pane is closed. Of the second copy, Bellwether saw ${signsSeen()}.`);
+              throw await briefNotTaken(`${child.name}'s ${viaLabel(first.via)} received its brief twice, as messages ${first.id} and ${outcome.message.id}, but its model did not read and begin a turn on either within ${seconds(waitMs)} s of each, so the spawn failed. Of the second copy, Bellwether saw ${signsSeen()}.`);
             }
             const turn = await watchTurn();
             if (!turn) throw await typedNotTaken(typed);

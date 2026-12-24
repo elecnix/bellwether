@@ -94,9 +94,10 @@ test('a codex spawn whose session never reaches the rollouts fails naming the se
   codexWrites(space, { write: false });
   await assert.rejects(spawnChild(space.client, readParent(space.parentId)!, { kind: 'codex', name: 'cx', prompt: 'the brief', cwd: space.cwd }, undefined, hooks(space)), (error: Error) => {
     assert.match(error.message, new RegExp(`cx was not started: Codex never wrote a session with the brief's prompt under ${path.join(space.home, 'sessions')}`));
-    assert.match(error.message, /The brief stays at .* for inspection, and the pane is closed\./);
+    assert.match(error.message, /The brief stays at .* for inspection\.$/);
     return true;
   });
+  assert.deepEqual([...space.world.panes.keys()], [], 'the failed spawn closed the pane it opened');
   assert.deepEqual(readParent(space.parentId)?.children, []);
 });
 

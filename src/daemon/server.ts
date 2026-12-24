@@ -1417,7 +1417,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           askingAgain.add(message.id);
           const ask: InboxMessage = { id: message.id, from: message.from ?? 'your parent', text: message.text ?? '', at: message.at };
           void links
-            .message(place, parent.id, child.id, ask, { again: true })
+            // The child's adapter may come back after the relay does, as when the daemon there restarted, so that machine waits for it.
+            .message(place, parent.id, child.id, ask, { again: true, awaitSession: true })
             .then(
               (answer) => {
                 updateChild(parent.id, child.id, (entry) => {

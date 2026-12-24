@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { HerdrApiError, HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
 import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
@@ -440,11 +440,11 @@ const lost = async (): Promise<never> => {
   throw new RelayAnswerLost(LOST);
 };
 
-/** A parent with an idle child on another machine, whose herdr the rig stands in for. */
-function farRig(rig: Rig, cwd: string): string {
+/** A parent with an idle child, on another machine unless the case says otherwise, whose herdr the rig stands in for. */
+function farRig(rig: Rig, cwd: string, host = 'child-box'): string {
   rig.world.add({ pane_id: 'w1:p3', tab_id: 'w1:t3', agent: 'claude', name: 'worker', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'sess-kid' }, screen: CLAUDE_EMPTY, cwd });
   const id = saveParent(emptyParent('claude-code', 'sess-boss', cwd, { workspaceId: 'w1', host: hostName(), paneId: 'w1:p1' })).id;
-  upsertChild(id, { ...kid(cwd, 'sess-kid', 'idle'), host: 'child-box' });
+  upsertChild(id, { ...kid(cwd, 'sess-kid', 'idle'), host });
   return id;
 }
 
@@ -531,6 +531,27 @@ test('a far compaction that was never sent, or that the far machine refused, sti
     assert.equal(record?.compactStalled?.outcome, 'not-run');
     assert.match(compactLines([readParent(id) as ParentRecord])[0] ?? '', /did not run/);
     assert.deepEqual(ctx.pushed, [], 'a child nothing touched is left alone');
+  }
+});
+
+test('a /compact that herdr provably never typed did not run, and one it may have typed is unknown', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const cwd = folder('work');
+  transcript('sess-kid', cwd);
+  const id = farRig(rig, cwd, LOCAL_HOST);
+  const cases: [Error, 'not-run' | 'unknown'][] = [
+    [new HerdrApiError('agent_not_found', 'no agent in the pane'), 'not-run'],
+    [Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), 'not-run'],
+    [new Error('agent.prompt timed out'), 'unknown'],
+  ];
+  for (const [error, outcome] of cases) {
+    rig.client.agentPrompt = () => Promise.reject(error);
+    const ctx = context(id, rig);
+    await ctx.tool('agent_compact', { child: 'worker' });
+    await ctx.jobs.get('compact:child:child-worker');
+    assert.equal(readParent(id)?.children[0]?.compactStalled?.outcome, outcome, error.message);
+    assert.equal(ctx.pushed.length, outcome === 'unknown' ? 1 : 0, error.message);
   }
 });
 

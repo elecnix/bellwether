@@ -517,10 +517,10 @@ export class RelayLinks {
   async message(host: string, parentId: string, childId: string, message: InboxMessage, options: { awaitSession?: boolean; again?: boolean; peer?: { from: string; token: string }; hold?: boolean; expectIdle?: boolean; paneId?: string; herdrSession?: string } = {}): Promise<RelayMessageAnswer> {
     if (host === LOCAL_HOST) throw new Error('a message to a child on this machine goes to its session here');
     const type = options.again ? 'relay-message-again' : 'relay-message';
-    const awaitSession = options.awaitSession === true && !options.again;
+    const awaitSession = options.awaitSession === true;
     // A held message waits on the record there, so that machine must not
     // answer before the wait for its session runs out (issue #459).
-    const hold = awaitSession && options.hold === true;
+    const hold = awaitSession && options.hold === true && !options.again;
     // A brief waits on that machine for the child's session to connect, so the answer may take that long too.
     const text = await this.ask(host, type, (id) => ({
       type,
@@ -1714,7 +1714,7 @@ export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt' | '
     // could enter the child twice. The parent's daemon asks again once the
     // relay is back, with relay-message-again.
     if (error instanceof RelayAnswerLost) return { delivered: true, via: '', inDoubt: true, unanswered: `the relay to machine ${host} lost its answer: ${error.message.trim()}` };
-    return { delivered: false, reason: (error as Error).message };
+    return { delivered: false, reason: (error as Error).message, ...(links.state(host)?.status === 'connected' ? {} : { unreachable: true as const }) };
   }
 }
 

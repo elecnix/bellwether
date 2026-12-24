@@ -23,8 +23,9 @@
 // The wait runs for `COMPACT_ACT_BOUND_MS`, which leaves room over the 127 s
 // one Claude Code compaction took. An act that asked and saw no proof, or a
 // relay that lost the answer, leaves the result `unknown` rather than not run,
-// and the session is nudged in words that claim no compaction, because one
-// that did compact would otherwise sit idle. A failure goes where the request
+// and this act nudges the session in words that claim no compaction, because
+// one that did compact would otherwise sit idle. A request that a stopped daemon
+// left mid-act also ends `unknown`, on the record alone. A failure goes where the request
 // came from: the parent hears it as an event (`compactTell`, offered once by
 // the watcher), and the session's next message says why.
 import crypto from 'node:crypto';
@@ -45,7 +46,7 @@ import { RelayAnswerLost } from './relay-answer.ts';
 import { COMPACT_ACT_BOUND_MS, compactAnswered, compactArmed, compactDisarmed, compactEnding, compactPhase, compactRequested, compactStalled, compactTaken, RESTART_DEFER_MS, type CompactAsk, type CompactGaveUp } from './requests.ts';
 import { noteStatus, RestartRefused, waitForTurnEnd, type RestartHooks } from './restart.ts';
 import { sessionOf } from './resume.ts';
-import { messageChild, type Inbox, type InboxAnswer } from './send.ts';
+import { messageChild, promptNeverTyped, type Inbox } from './send.ts';
 import { bellwetherHome } from './paths.ts';
 import type { CallerIdentity, ChildRecord, ChildSession, CompactRequestRecord, ParentRecord } from './types.ts';
 
@@ -410,14 +411,15 @@ function recordCompact(place: Place, ask: CompactAsk, hooks: CompactHooks): void
 /**
  * The inbox of a child on another machine, for a notice sent while its relay
  * may be down, as it is right after it lost a compaction's answer. Nothing
- * offers a message held on this record to a far session, so one that did not
- * get through is marked in doubt instead: the daemon asks that machine again
- * once the relay is back, and the daemon there pushes it only if it never did.
+ * offers a message held on this record to a far session, so one the relay
+ * could not carry is marked in doubt instead: the daemon asks that machine
+ * again once the relay is back, and the daemon there pushes it only if it
+ * never did. An answer from that machine stands as it is.
  */
 function farInbox(inbox: Inbox): Inbox {
   return async (parentId, child, message, options) => {
-    const answer = await inbox(parentId, child, message, options).catch((error: unknown): InboxAnswer => ({ delivered: false, reason: (error as Error).message }));
-    if (answer.delivered || answer.held || answer.refused) return answer;
+    const answer = await inbox(parentId, child, message, options);
+    if (answer.delivered || !answer.unreachable) return answer;
     return { delivered: true, via: '', inDoubt: true, unanswered: `the message did not get through: ${answer.reason}` };
   };
 }
@@ -596,6 +598,7 @@ async function compactAct(target: {
       // Pane feature: the operator asked for agent_compact, and /compact typed into the session's own input box is the only way to ask Claude Code to compact; the gate above sends it only to an idle pane with no dialog and an empty input box.
       await herdr.agentPrompt(place.paneId, command, hooks.signal);
     } catch (error) {
+      if (promptNeverTyped(error)) return { compacted: false, outcome: 'not-run', reason: `herdr typed nothing into pane ${place.paneId}: ${(error as Error).message}` };
       return { compacted: false, outcome: 'unknown', reason: `herdr could not type ${command} into pane ${place.paneId}: ${(error as Error).message}. Bellwether cannot tell whether the session took it` };
     }
   } else {

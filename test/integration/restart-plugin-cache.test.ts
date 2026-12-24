@@ -117,14 +117,19 @@ for (const told of [false, true]) test(`a second start keeps what the first one 
   const sessionHello: RestartHooks['sessionHello'] = (_id, signal) => {
     hellos += 1;
     if (hellos > 1) return Promise.resolve(true);
-    setTimeout(() => {
-      if (told) restartNoticeTold(parentId);
-      skippedInTranscript(cwd, Date.now() - PLUGIN_FAILURE_WINDOW_MS + 1_500);
-    }, 100);
+    setTimeout(() => skippedInTranscript(cwd, Date.now() - PLUGIN_FAILURE_WINDOW_MS + 1_500), 100);
     return new Promise((resolve) => signal.addEventListener('abort', () => resolve(false), { once: true }));
   };
-  await restartParent(client, parentId, hooks(sessionHello), { waitForPlugins: true, tellsSession: true, change: { via: 'none' }, nudge: 'Carry on.' });
+  // A person reconnects the server while the second start waits out the window, and that hello reads the first notice.
+  let waits = 0;
+  const log = (line: string): void => {
+    if (!/ waits until /.test(line)) return;
+    waits += 1;
+    if (told) restartNoticeTold(parentId);
+  };
+  await restartParent(client, parentId, { ...hooks(sessionHello), log }, { waitForPlugins: true, tellsSession: true, change: { via: 'none' }, nudge: 'Carry on.' });
   assert.equal(harnessStarts(fake).length, 2, 'the session started twice');
+  assert.equal(waits, 1, 'only the second start waited');
   const text = readParent(parentId)?.restartNotice?.text ?? '';
   assert.doesNotMatch(text, /came from its Bellwether record/, 'the model came from leaving the route');
   if (told) assert.equal(text, 'Carry on.');

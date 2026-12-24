@@ -33,7 +33,7 @@ kilo refuses a `--session` id that it didn't create, so Bellwether can't pick th
 - comes from Kilo CLI 7, and
 - holds a user message with the prompt.
 
-The prompt contains the path of the brief file, whose name includes the child id, so only the child's own session matches. Without such a row, the spawn fails. Its error gives the store and what the last check found. The spawn closes the tab and keeps the brief file for inspection.
+The prompt contains the path of the brief file, whose name includes the child id, so only the child's own session matches. Without such a row, the spawn fails. Its error gives the store and what the last check found. The spawn closes the pane it opened and keeps the brief file for inspection.
 
 When the daemon's environment sets `KILO_DB`, that file is the store. Otherwise it's `kilo.db` in kilo's data directory, `~/.local/share/kilo` by default. The child gets the same path, so both sides read one file. The child record keeps that path as `store`.
 

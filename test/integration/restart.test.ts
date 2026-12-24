@@ -1529,6 +1529,196 @@ function methodOrder(fake: FakeHerdr, wanted: string[]): string[] {
   return fake.requests.map((request) => harnessStart(request) ? 'start' : request.method).filter((method) => wanted.includes(method));
 }
 
+/** A codex somebody opens beside the root pane of whatever tab or workspace the restart makes next. */
+function besideTheNewPane(rig: Rig, method: 'tab.create' | 'workspace.create', tab: 'same tab' | 'another tab'): () => string {
+  let beside = '';
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => {
+    const result = answer(request);
+    const made = request.method === method ? (result as { root_pane?: { pane_id: string } }).root_pane?.pane_id : undefined;
+    const root = made ? rig.world.panes.get(made) : undefined;
+    if (root) {
+      beside = `${root.workspace_id}:p90`;
+      rig.world.add({ pane_id: beside, tab_id: tab === 'same tab' ? root.tab_id : `${root.workspace_id}:t90`, workspace_id: root.workspace_id, agent: 'codex', name: 'beside', agent_status: 'working' });
+    }
+    return result;
+  };
+  return () => beside;
+}
+
+test('a restart whose new tab comes with no pane named closes nothing, and its error names the tab that stays open', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-paneless');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: PERMISSION_DIMMED });
+  const answer = rig.world.answer.bind(rig.world);
+  let tab = '';
+  rig.world.answer = (request) => {
+    const reply = answer(request) as { tab?: { tab_id: string }; root_pane?: unknown };
+    if (request.method === 'tab.create') {
+      tab = reply.tab?.tab_id ?? '';
+      delete reply.root_pane;
+    }
+    return reply;
+  };
+  const error = await context(id, rig).tool('agent_restart', { target: 'worker' }).then(() => '', (fault: Error) => fault.message);
+  assert.ok(tab, 'the restart opened a tab');
+  assert.ok(error.includes(`herdr created no pane for the restarted tab. Tab ${tab} stays open`), error);
+  assert.deepEqual(rig.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), []);
+});
+
+/** herdr refuses every pane.close, and what the restart opened is in the answer. */
+function refusePaneClose(rig: Rig): () => string {
+  const answer = rig.world.answer.bind(rig.world);
+  let opened = '';
+  rig.world.answer = (request) => {
+    if (request.method === 'pane.close') return { error: { code: 'busy', message: 'refused the close' } };
+    const reply = answer(request);
+    if (request.method === 'tab.create') opened = (reply as { root_pane?: { pane_id: string } }).root_pane?.pane_id ?? '';
+    return reply;
+  };
+  return () => opened;
+}
+
+/** What happened to the pane a restart opened before its start failed, and what the error must say about it. */
+const LEFT_BY_UNDO: { what: string; answer: (rig: Rig, request: RecordedRequest, next: () => unknown, seen: { opened: string; now: string }) => unknown; says: (seen: { opened: string; now: string }) => string }[] = [
+  {
+    what: 'somebody moved to another tab',
+    answer: (rig, request, next, seen) => {
+      const reply = next();
+      const pane = request.method === 'tab.create' ? rig.world.panes.get(seen.opened) : undefined;
+      if (pane) pane.tab_id = 'w1:t90';
+      return reply;
+    },
+    says: ({ opened }) => `Pane ${opened} is no longer in tab w1:t10, which this start opened. Bellwether left it open, now pane ${opened} in tab w1:t90, and something may still run in it`,
+  },
+  {
+    what: 'somebody moved to another workspace, under a new id',
+    answer: (rig, request, next, seen) => {
+      // herdr still resolves the id the pane had before the move, to read it and to close it.
+      if (seen.now !== seen.opened && request.params['pane_id'] === seen.opened) request.params['pane_id'] = seen.now;
+      const reply = next();
+      const pane = request.method === 'tab.create' ? rig.world.panes.get(seen.opened) : undefined;
+      if (pane) {
+        rig.world.panes.delete(seen.opened);
+        seen.now = 'w2:p1';
+        rig.world.add({ ...pane, pane_id: seen.now, tab_id: 'w2:t1', workspace_id: 'w2' });
+      }
+      return reply;
+    },
+    says: ({ opened }) => `Pane ${opened} is no longer in tab w1:t10, which this start opened. Bellwether left it open, now pane w2:p1 in tab w2:t1, and something may still run in it`,
+  },
+  {
+    what: 'herdr named with no tab',
+    answer: (_rig, request, next) => {
+      const reply = next() as { tab?: unknown };
+      if (request.method === 'tab.create') delete reply.tab;
+      return reply;
+    },
+    says: ({ opened }) => `herdr named no tab for pane ${opened}, so Bellwether left it open, and something may still run in it`,
+  },
+  {
+    what: 'herdr cannot look up',
+    answer: (_rig, request, next, seen) => (request.method === 'pane.get' && request.params['pane_id'] === seen.opened ? { error: { code: 'busy', message: 'refused the look' } } : next()),
+    says: ({ opened }) => `herdr did not say where pane ${opened} is, so Bellwether left it open, and something may still run in it: herdr refused the look`,
+  },
+];
+
+/** Restart a worker whose new pane ran into one of LEFT_BY_UNDO and whose harness then refused to start. */
+async function failedRestart(t: test.TestContext, left: (typeof LEFT_BY_UNDO)[number]): Promise<{ rig: Rig; error: string; seen: { opened: string; now: string } }> {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-left-pane');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: PERMISSION_DIMMED });
+  refuseStarts(rig);
+  const seen = { opened: '', now: '' };
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) =>
+    left.answer(
+      rig,
+      request,
+      () => {
+        const reply = answer(request);
+        if (request.method === 'tab.create') seen.opened = seen.now = (reply as { root_pane?: { pane_id: string } }).root_pane?.pane_id ?? '';
+        return reply;
+      },
+      seen,
+    );
+  const error = await context(id, rig).tool('agent_restart', { target: 'worker' }).then(() => '', (fault: Error) => fault.message);
+  assert.ok(seen.opened, 'the restart opened a tab');
+  assert.match(error, /worker did not come back: .*refused the start/);
+  return { rig, error, seen };
+}
+
+for (const left of LEFT_BY_UNDO) {
+  test(`a restart whose start fails leaves open a pane that ${left.what}`, async (t) => {
+    const { rig, seen } = await failedRestart(t, left);
+    assert.ok(rig.world.panes.has(seen.now), `the undo closed pane ${seen.now}: ${JSON.stringify(rig.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]))}`);
+  });
+
+  test(`a restart whose start fails says that it left open a pane that ${left.what}`, async (t) => {
+    const { error, seen } = await failedRestart(t, left);
+    assert.ok(error.includes(left.says(seen)), error);
+  });
+}
+
+test('a restart whose undo cannot close its new pane names it, in the error and on the record', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stuck-undo');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: PERMISSION_DIMMED });
+  refuseStarts(rig);
+  const opened = refusePaneClose(rig);
+  const error = await context(id, rig).tool('agent_restart', { target: 'worker' }).then(() => '', (fault: Error) => fault.message);
+  const left = `Closing pane ${opened()} failed, so it may still be open and something may still run in it: `;
+  assert.ok(opened() && error.includes(left), error);
+  assert.ok(children(id)[0]?.restartFailed?.error.includes(left), children(id)[0]?.restartFailed?.error);
+});
+
+test('a restart that keeps the old tab names a new pane its undo could not close', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-stuck-close');
+  upsertChild(id, worker());
+  liveWorkerAt(rig.world, { screen: PERMISSION_DIMMED });
+  const opened = refusePaneClose(rig);
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => (request.method === 'tab.close' ? { error: { code: 'busy', message: 'refused the tab' } } : answer(request));
+  const error = await context(id, rig).tool('agent_restart', { target: 'worker' }).then(() => '', (fault: Error) => fault.message);
+  assert.ok(opened() && error.includes(`Closing pane ${opened()} failed, so it may still be open and something may still run in it: `), error);
+});
+
+test('a restart whose start fails leaves an agent somebody opened in its new tab', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-undo-tab');
+  upsertChild(id, worker());
+  // The dialog keeps the harness from quitting, so the restart opens a tab.
+  liveWorkerAt(rig.world, { screen: PERMISSION_DIMMED });
+  refuseStarts(rig);
+  const beside = besideTheNewPane(rig, 'tab.create', 'same tab');
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker did not come back: .*refused the start/);
+  assert.ok(beside(), 'the restart opened a tab');
+  assert.equal(rig.world.panes.get(beside())?.agent, 'codex', 'the undo ended the agent beside the pane it opened');
+});
+
+test('a restart whose start fails leaves an agent somebody opened in the workspace it made', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await closingHerdr(t, 'w1');
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', agent_status: 'idle' });
+  const id = parent('restart-undo-workspace');
+  // herdr closed w5 with the child's pane, so the restart makes a workspace.
+  upsertChild(id, worker({ paneId: 'w5:p1', tabId: 'w5:t1', workspaceId: 'w5', workspaceLabel: 'big-job', ownsWorkspace: true }));
+  refuseStarts(rig);
+  const beside = besideTheNewPane(rig, 'workspace.create', 'another tab');
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker did not come back: .*refused the start/);
+  assert.ok(beside(), 'the restart made a workspace');
+  assert.equal(rig.world.panes.get(beside())?.agent, 'codex', 'the undo ended the agent in another tab of the workspace');
+});
+
 test('a session alone in its workspace restarts itself, and the new tab opens in that workspace before the old pane closes', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await closingHerdr(t, 'w74');

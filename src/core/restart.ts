@@ -100,7 +100,7 @@ import { harnessFor, harnessNamed, requireHarness, resolveTranscript, panelessRe
 import { agentNameFor } from './agent-name.ts';
 import type { ChildFiles } from './harnesses/types.ts';
 import { REGISTRY_SCHEMA, type ArgChange, type ArgPlan, type CallerIdentity, type ChannelChange, type ChannelMissing, type ChannelPlan, type ChildRecord, type ChildRoute, type ChildSession, type DialogDecision, type Harness, type ParentRecord, type RestartFailure, type RestartInDoubt, type RestartStall, type RestartWait } from './types.ts';
-import { openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
+import { noPaneOpened, openReturnTab, parseWorkspaces, returnPlacement, undoChildTab, undoFailedStart, type ChildTab, type TabRequest, type WorkspacePlacement } from './workspace.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { RESTART_TOOL } from './tool-names.ts';
 import { BRIEF_SESSION_WAIT_MS, adapterLabel, messageChild, type Inbox, type InboxAnswer } from './send.ts';
@@ -1036,14 +1036,15 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
         closeError = (error as Error).message;
         const listed = await stillListed(client, oldPane, oldTab);
         if (listed !== false) {
-          await undoChildTab(client, opened);
+          const left = await undoChildTab(client, opened);
+          const leftOpen = left ? `. ${left}` : '';
           release();
-          if (listed) throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr still lists pane ${oldPane}, so the restart stopped and nothing else changed: ${closeError}`);
+          if (listed) throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr still lists pane ${oldPane}, so the restart stopped and nothing else changed: ${closeError}${leftOpen}`);
           // herdr answered neither the close nor the pane list. The record keeps
           // naming the old pane, and the watcher's next pass reads whether it is gone.
           hooks.log?.(`restart ${child.name}: closing ${closed} failed and herdr did not list its panes, so whether ${oldPane} is open is unknown: ${closeError}`);
           logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: closeError, oldPaneState: 'unknown' });
-          throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr then did not list its panes, so Bellwether cannot tell whether pane ${oldPane} is still open. The restart stopped and closed the new tab. The record still names ${oldPane}, and the watcher reports the child exited if herdr no longer has it: ${closeError}`);
+          throw new RestartRefused(`closing ${child.name}'s ${closed} failed, and herdr then did not list its panes, so Bellwether cannot tell whether pane ${oldPane} is still open. The restart stopped${left ? '' : ' and closed the pane it opened'}. The record still names ${oldPane}, and the watcher reports the child exited if herdr no longer has it: ${closeError}${leftOpen}`);
         }
         // herdr no longer lists the old pane: the close did its work, so the restart goes on.
         hooks.log?.(`restart ${child.name}: herdr answered an error to closing ${closed} but no longer lists ${oldPane}, so the restart goes on: ${closeError}`);
@@ -1097,7 +1098,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
     helloWatch.abort();
     // A kept pane is never closed: it belongs to the child's tab, or to the
     // person who opened it (issue #419).
-    if (opened) await undoChildTab(client, opened);
+    if (opened) await undoFailedStart(client, opened, error);
     const message = (error as Error).message;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane, pane: quit?.ended === 'pane-gone' ? 'closed' : 'open', ...(workspaceId ? { workspaceId } : {}), session: session.value, error: message, reopen: `agent_spawn and resume ${session.value}` };
     store.update((entry) => markRestartFailed(entry, failure));
@@ -1955,10 +1956,7 @@ function fallbackSessionLabel(record: ParentRecord): string {
  */
 async function openRestartTab(client: HerdrClient, placement: WorkspacePlacement, tab: TabRequest, label: string): Promise<ChildTab> {
   const opened = await openReturnTab(client, placement, tab, label);
-  if (!opened.paneId) {
-    await undoChildTab(client, opened);
-    throw new Error('herdr created no pane for the restarted tab');
-  }
+  if (!opened.paneId) throw noPaneOpened('the restarted tab', opened);
   return opened;
 }
 
@@ -2537,10 +2535,11 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
         closeError = (error as Error).message;
         const listed = await stillListed(client, live.paneId, undefined);
         if (listed !== false) {
-          await undoChildTab(client, opened);
-          if (listed) throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr still lists it, so the restart stopped and nothing else changed: ${closeError}`);
+          const left = await undoChildTab(client, opened);
+          const leftOpen = left ? `. ${left}` : '';
+          if (listed) throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr still lists it, so the restart stopped and nothing else changed: ${closeError}${leftOpen}`);
           logRestart({ outcome: 'failed', target: 'parent', parent: record.id, oldPane, session: plan.session, error: closeError, oldPaneState: 'unknown' });
-          throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr then did not list its panes, so Bellwether cannot tell whether that pane is still open. The restart stopped and closed the new tab: ${closeError}`);
+          throw new RestartRefused(`closing pane ${live.paneId} of session ${record.id} failed, and herdr then did not list its panes, so Bellwether cannot tell whether that pane is still open. The restart stopped${left ? '' : ' and closed the pane it opened'}: ${closeError}${leftOpen}`);
         }
         hooks.log?.(`restart of session ${record.id}: herdr answered an error to closing ${live.paneId} but no longer lists it, so the restart goes on: ${closeError}`);
       }
@@ -2593,7 +2592,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   } catch (error) {
     startup?.close();
     helloWatch.abort();
-    if (opened) await undoChildTab(client, opened);
+    if (opened) await undoFailedStart(client, opened, error);
     const message = (error as Error).message;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: plan.session, error: message, reopen: bringBack };
     mutateParent(record.id, (parentRecord) => {

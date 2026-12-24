@@ -377,7 +377,9 @@ test('a resume herdr refuses leaves the exited child as it was, and no brief beh
   assert.equal(child?.startingUntil, undefined);
   assert.equal(fs.existsSync(path.join(process.env['BELLWETHER_HOME'] ?? '', 'prompts', 'child-worker.md')), false);
   assert.equal(fs.existsSync(mcpConfigPath('child-worker')), false, 'a failed resume removes its MCP config');
-  assert.equal(fake.requests.filter((request) => request.method === 'tab.close').length, 1, 'the new tab is closed');
+  const opened = fake.requests.find((request) => harnessStart(request) !== undefined)?.params['pane_id'];
+  assert.ok(opened, 'the harness was started in the pane the resume opened');
+  assert.deepEqual(fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: opened }]]);
 
   // A session no child ran leaves no record at all.
   await assert.rejects(runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'sess-x', kind: 'pi', name: 'stranger' }), /no such agent kind/);

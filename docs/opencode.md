@@ -22,7 +22,7 @@ Up to 30 seconds, the spawn waits for a matching row, since herdr doesn't report
 - come from OpenCode 2, and
 - hold a user message with the prompt.
 
-Without such a row, the spawn fails. Its error gives the store and what it last found. It closes the tab but keeps the brief file for inspection. A row under that id that belongs to a subagent, to another directory or to another major version fails the spawn at once.
+Without such a row, the spawn fails. Its error gives the store and what it last found. It closes the pane it opened but keeps the brief file for inspection. A row under that id that belongs to a subagent, to another directory or to another major version fails the spawn at once.
 
 The daemon takes the store path from `OPENCODE_DB` when its environment sets it. Otherwise the daemon uses `opencode.db` in OpenCode's data directory, `~/.local/share/opencode` by default. Both sides read one file, because the child gets the same path. The child record keeps that path as `store`.
 

@@ -55,6 +55,17 @@ export interface FakeHerdr {
   waitFor(method: string, timeoutMs?: number): Promise<RecordedRequest>;
 }
 
+/**
+ * herdr's answer to pane.get for a pane that is still in the tab it opened in.
+ * An undo reads it before it closes a pane. A stand-in with no panes of its
+ * own takes the tab from the pane's id.
+ */
+export function paneWhereOpened(request: RecordedRequest): { result: unknown } | undefined {
+  if (request.method !== 'pane.get') return undefined;
+  const pane = String(request.params['pane_id']);
+  return { result: { type: 'pane_info', pane: { pane_id: pane, tab_id: pane.replace(':p', ':t'), workspace_id: pane.split(':')[0], terminal_id: `term-${pane}`, agent_status: 'unknown', focused: false, revision: 0 } } };
+}
+
 function defaultResult(request: RecordedRequest): unknown {
   switch (request.method) {
     case 'events.subscribe':

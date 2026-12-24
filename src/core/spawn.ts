@@ -37,7 +37,7 @@ import type { RemoteRegistration } from './remote.ts';
 import { FarChannelRefused, undecidedFlagsNote, type FarChannelAsk } from './far-channels.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routedArgsRefusal, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
-import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
+import { noPaneOpened, openChildTab, parseWorkspaces, placeChild, undoFailedStart, type ChildTab, type WorkspaceEntry } from './workspace.ts';
 import { declaredWorktree, refuseMainClaim, type FarMainWorktree } from './retire.ts';
 import type { ChannelChange, ChannelPlan, ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
 import { firstRun, harnessSeen, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
@@ -633,7 +633,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     if (!placement) throw new Error(`${child.name} was not started: the spawn placed it in no workspace`);
     const tab = await openChildTab(client, placement, { cwd: options.cwd, label: child.name, env, focus: options.focus ?? false }, signal);
     opened = tab;
-    if (!tab.paneId) throw new Error('herdr created no pane for the child tab');
+    if (!tab.paneId) throw noPaneOpened('the child tab', tab);
 
     paneOpened(child, { paneId: tab.paneId, tabId: tab.tabId });
     tabLanded(child, tab);
@@ -689,7 +689,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
     }
   } catch (error) {
     startup?.close();
-    await abandon(client, parent.id, child, opened, hooks, registered, keptBrief);
+    await abandon(client, parent.id, child, opened, hooks, registered, error, keptBrief);
     throw error;
   }
 
@@ -704,7 +704,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
       recordDecisions(parent.id, child.id, startup.decisions, true);
     } catch (error) {
       startup.close();
-      await abandon(client, parent.id, child, opened, hooks, registered);
+      await abandon(client, parent.id, child, opened, hooks, registered, error);
       throw error;
     }
     startup.close();
@@ -727,7 +727,7 @@ export async function spawnChild(client: HerdrClient, parent: ParentRecord, give
       briefDelivered(first, handed.delivery);
       briefNote = handed.note;
     } catch (error) {
-      await abandon(client, parent.id, child, opened, hooks, registered);
+      await abandon(client, parent.id, child, opened, hooks, registered, error);
       throw error;
     }
   }
@@ -860,16 +860,16 @@ export function unconfirmedNote(child: Pick<ChildRecord, 'name'>, label: string,
 
 /**
  * Undo a spawn that never produced a running child. The record goes first, so
- * the watcher finds no child when the tab-closed event arrives and the parent
+ * the watcher finds no child when the pane-closed event arrives and the parent
  * hears nothing about a child that never ran.
  */
-async function abandon(client: HerdrClient, parentId: string, child: ChildRecord, opened: ChildTab | undefined, hooks: SpawnHooks, registered: boolean, keepBrief?: string): Promise<void> {
+async function abandon(client: HerdrClient, parentId: string, child: ChildRecord, opened: ChildTab | undefined, hooks: SpawnHooks, registered: boolean, failure: unknown, keepBrief?: string): Promise<void> {
   removeChild(parentId, child.id);
   hooks.forget?.(child.id);
   // A brief kept for inspection stays, and everything else goes.
   removeChildFiles(child.id, keepBrief ? undefined : child.cwd);
-  // A workspace the spawn created goes with the tab; any other keeps its tabs.
-  await undoChildTab(client, opened);
+  // herdr drops the tab, and a workspace the spawn created, when this pane was their last.
+  await undoFailedStart(client, opened, failure);
   // The brief and config on the child's machine go too. A failed hop leaves
   // them for that machine's week-old prune, as nothing else can reach them.
   if (registered) await hooks.cleanupRemote?.(child).catch(() => {});

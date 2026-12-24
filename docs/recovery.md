@@ -135,7 +135,9 @@ A restart can close the old pane and then fail to start the session, which leave
 
 herdr can close the old pane and still return an error for the close, as a timeout does. The restart now reads herdr's pane list before it decides what to do next. If the list no longer includes the old pane, the close worked. The restart then goes on, and the line in `restart.log` carries `closeError`.
 
-When herdr does not reply to either request, the reply says the old pane's state is unknown, and `restart.log` records `outcome: failed` with `oldPaneState: unknown`. If the list still shows the pane instead, the restart closes the new tab and leaves everything else as it was.
+When herdr does not reply to either request, the reply says the old pane's state is unknown, and `restart.log` records `outcome: failed` with `oldPaneState: unknown`. If the list still shows the pane instead, the restart closes the pane it opened and leaves everything else as it was.
+
+Undoing a failed start, whether a spawn, a resume or a restart, closes only the pane that start opened. herdr drops a tab with its last pane and a workspace with its last tab, so an agent that someone opened beside that pane, or in another tab of a workspace Bellwether made, keeps running ([#961](https://github.com/elecnix/bellwether/issues/961)). When herdr's answer lacks the id of the new pane, Bellwether closes nothing. The error gives the id of that tab, so a person can close it. Before the close, Bellwether asks herdr where the pane is. A pane that someone moved out of that tab keeps running, and so does one that herdr can't place or refuses to close. In each case the error gives the pane's id and says that something may still run in it.
 
 While herdr closes the old pane, the record keeps that pane, marked `closing` for at most 30 seconds. Because of that mark, the watcher does not report the close as an exit, and a daemon that stops mid-close still leaves a record that points to a real pane.
 

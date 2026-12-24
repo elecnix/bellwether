@@ -36,7 +36,7 @@ Codex writes the rollout once the first prompt is in. For up to 30 seconds, the 
 - does not belong to a subagent, and
 - holds a user message with the brief's sentence.
 
-The sentence points at the brief file, whose name is the child id, so only one session can match. The child record keeps the session id, the Codex home as `store`, and the rollout as `transcript`. Without a match, the spawn fails. Its error gives the sessions directory and what the last look found. The spawn closes the tab and keeps the brief file for inspection.
+The sentence points at the brief file, whose name is the child id, so only one session can match. The child record keeps the session id, the Codex home as `store`, and the rollout as `transcript`. Without a match, the spawn fails. Its error gives the sessions directory and what the last look found. The spawn closes the pane it opened and keeps the brief file for inspection.
 
 `agent_read` returns the last assistant message in the rollout. The watcher reads the same message for an `idle` event, and it counts a growing rollout as activity.
 

@@ -16,7 +16,7 @@ import type { Topology, TopologyEvent } from '../core/topology.ts';
 import type { ObserverConnection } from '../core/observers.ts';
 import { isSealed } from '../core/sealed.ts';
 import type { WatchPushEvent } from '../core/watch-fence.ts';
-import { isoTime } from '../core/watch-protocol.ts';
+import { isoTime } from '../core/cut-text.ts';
 
 export type { RelayHostState, RelayLinkStatus } from '../core/types.ts';
 

@@ -6,7 +6,7 @@
 // its standard output. The `lines` protocol turns each line of output into
 // one event instead. Everything here is pure, so the supervisor and the
 // tests share one reading of a frame.
-import { cutText } from './cut-text.ts';
+import { cutText, isoTime } from './cut-text.ts';
 import type { WatchCursor } from './watch-types.ts';
 
 /** Who made a tool call, as a plugin hears it: the session's registry id, its pane and harness, and its child id when it has one. */
@@ -44,12 +44,6 @@ export type DaemonFrame =
   | { type: 'resume' }
   | { type: 'stop' }
   | { type: 'resume-result'; key: string; outcome: 'resumed' | 'queued' | 'refused'; paneId?: string; session?: string; position?: number; reason?: string };
-
-/** A time as ISO 8601 in UTC, so two compare as text, or nothing for a value that is no time. */
-export function isoTime(value: unknown): string | undefined {
-  const at = typeof value === 'string' ? Date.parse(value) : Number.NaN;
-  return Number.isNaN(at) ? undefined : new Date(at).toISOString();
-}
 
 /** A frame the daemon refused, with a code the log and the health event name. */
 export class FrameError extends Error {

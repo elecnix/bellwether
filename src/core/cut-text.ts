@@ -1,4 +1,5 @@
-// Shortening free text that goes into a file or a JSON message (issue #935).
+// Shortening free text that goes into a file or a JSON message (issue #935), and
+// reading a time from one (issue #971). The adapters load it, so it loads nothing.
 
 /**
  * The first `max` characters of a text, as JavaScript counts them, or one
@@ -15,4 +16,10 @@ export function cutText(text: string, max: number): string {
 export function cutStart(text: string, max: number): string {
   const tail = text.slice(-max);
   return tail.length < text.length && /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail;
+}
+
+/** A time as ISO 8601 in UTC, so two compare as text, or nothing for a value that is no time. */
+export function isoTime(value: unknown): string | undefined {
+  const at = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(at) ? undefined : new Date(at).toISOString();
 }

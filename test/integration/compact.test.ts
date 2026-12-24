@@ -18,9 +18,10 @@ import { hostName } from '../../src/core/spawn.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
-import { COMPACT_NUDGE, acceptCompactFromAfar, armCompactFromAfar, armPendingCompacts, compactLines, type CompactHooks } from '../../src/core/compact.ts';
+import { COMPACT_NUDGE, acceptCompactFromAfar, armCompactFromAfar, armPendingCompacts, compactForRelay, compactLines, type CompactHooks } from '../../src/core/compact.ts';
 import { pruneState } from '../../src/core/hygiene.ts';
 import { RelayAnswerLost } from '../../src/core/relay-answer.ts';
+import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { compactAnswered, compactRequested, compactTaken } from '../../src/core/requests.ts';
 import type { RestartHooks } from '../../src/core/restart.ts';
 import type { Inbox } from '../../src/core/send.ts';
@@ -520,7 +521,7 @@ test('a far compaction that was never sent, or that the far machine refused, sti
     async () => {
       throw new Error('machine child-box runs a daemon that predates relay-compact');
     },
-    async () => ({ compacted: false, reason: 'its input box holds a draft' }),
+    async () => ({ compacted: false, outcome: 'not-run', reason: 'its input box holds a draft' }),
   ];
   for (const relayCompact of acts) {
     const ctx = context(id, rig, { relayCompact });
@@ -532,6 +533,66 @@ test('a far compaction that was never sent, or that the far machine refused, sti
     assert.match(compactLines([readParent(id) as ParentRecord])[0] ?? '', /did not run/);
     assert.deepEqual(ctx.pushed, [], 'a child nothing touched is left alone');
   }
+});
+
+test('a far machine whose release cannot say whether it asked leaves the compaction unconfirmed, and nobody nudges the child', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const id = farRig(rig, folder('work'));
+  const older: NonNullable<CompactHooks['relayCompact']> = async () => ({ compacted: false, reason: 'no new compact_boundary appeared' });
+  const ctx = context(id, rig, { relayCompact: older });
+  await ctx.tool('agent_compact', { child: 'worker' });
+  await ctx.jobs.get('compact:child:child-worker');
+  const record = readParent(id)?.children[0];
+  const told = record?.compactTell?.text ?? '';
+  assert.doesNotMatch(told, /did not run/, told);
+  assert.match(told, /has an unknown result: machine child-box runs a release that cannot tell whether it asked the session to compact\. It answered: "no new compact_boundary appeared"\. .*check its context or transcript first/, told);
+  assert.equal(record?.compactStalled?.outcome, 'unknown');
+  assert.deepEqual(ctx.pushed, [], 'it may have been a plain refusal');
+
+  // A session that asked for itself still reads what came of it, without the nudge.
+  const own = context(id, rig, { relayCompact: older, deferTimeoutMs: 300 });
+  acceptCompactFromAfar(id, 'child-worker', {}, 'r-1', own.hooks);
+  assert.ok(armCompactFromAfar(id, 'child-worker', own.hooks));
+  await own.jobs.get('compact:child:child-worker');
+  assert.equal(own.pushed.length, 1);
+  assert.match(own.pushed[0]?.text ?? '', /has an unknown result: machine child-box/);
+  assert.doesNotMatch(own.pushed[0]?.text ?? '', /Please continue/);
+});
+
+test('the far act answers unknown only once it may have asked the session', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const cwd = folder('work');
+  transcript('sess-kid', cwd);
+  const id = farRig(rig, cwd);
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'child-worker', name: 'worker', kind: 'claude', parentId: id, cwd, registeredAt: new Date().toISOString() });
+  const ask = { parentId: id, childId: 'child-worker', name: 'worker', kind: 'claude', paneId: 'w1:p3', cwd, session: { kind: 'id' as const, value: 'sess-kid' } };
+  const act = () => compactForRelay(ask, { herdr: rig.client, proofTimeoutMs: 100 });
+
+  const silent = await act();
+  assert.ok(!silent.compacted && silent.outcome === 'unknown', JSON.stringify(silent));
+  assert.match(silent.reason, /no new compact_boundary appeared/);
+
+  const prompt = rig.client.agentPrompt;
+  rig.client.agentPrompt = () => {
+    throw new Error('the example herdr client broke');
+  };
+  const typing = await act();
+  assert.ok(!typing.compacted && typing.outcome === 'unknown', JSON.stringify(typing));
+  rig.client.agentPrompt = prompt;
+
+  // A throw that comes before the keys proves nothing was typed.
+  const typed = calls(rig.fake, 'agent.prompt').length;
+  rig.client.request = () => {
+    throw new Error('the example herdr client broke');
+  };
+  rig.client.paneRead = () => {
+    throw new Error('the example herdr client broke');
+  };
+  const before = await act();
+  assert.ok(!before.compacted && before.outcome === 'not-run', JSON.stringify(before));
+  assert.equal(calls(rig.fake, 'agent.prompt').length, typed);
 });
 
 test('a /compact that herdr provably never typed did not run, and one it may have typed is unknown', async (t) => {

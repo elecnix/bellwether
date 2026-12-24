@@ -1075,7 +1075,9 @@ The verdicts speak for the change on top of commit `40e99f27`.
 
 A far child's self-compaction crosses as a relay report that names `compact`, as a self-restart does, so it needs the receipt the record keeps (`compactReceipt`). The first version kept that receipt inside the pending request, so a redelivery after the compaction ended would have compacted twice. `Dedupe` off is that version.
 
-The act on a far child runs on its own machine, so it can type after the parent's daemon lost its answer. The first version told that parent the compaction `did not run`. `Unknown` off is that version. The spec leaves out one case that is still wrong. When the far daemon types `/compact` and doesn't see a boundary within its bound, its answer has no field to say so, and the parent reads it as not run.
+The act on a far child runs on its own machine, so it can type after the parent's daemon lost its answer. The first version told that parent the compaction `did not run`. `Unknown` off is that version.
+
+A far daemon that types `/compact` and doesn't see a boundary within its bound says so in its answer, and the parent reads it as unknown (`FarExpire`). A far machine from before that field sends only a reason, for that case and for a refusal alike. `Older` on is such a machine. The parent tells either answer as unknown, and `Unconfirmed` off is the version that told both as not run.
 
 | Invariant | Calibration | This change | Verdict |
 | --- | --- | --- | --- |
@@ -1084,5 +1086,6 @@ The act on a far child runs on its own machine, so it can type after the parent'
 | `AtMostOnce` | Breaks with `Claim` off (two acts on one request), with `Resume` off (a new daemon types an acted request again), and with `Dedupe` off (a redelivery) | **Holds**, 176 distinct states | **One take, one keystroke.** The act takes the request first, an act a daemon lost ends as unknown, and the record keeps the receipt. |
 | `ReportedOnProof` | Breaks on `Ask, Deliver, TurnEnds, Take, Type, Answer`, with `Proof` off | **Holds**, 176 distinct states | **Only the boundary answers.** A push or a keystroke that returned proves nothing (commit ca4d4c9c). |
 | `NotRunOnProof` | Breaks on `Ask, Deliver, TurnEnds, Take, LoseAnswer`, with `Unknown` off | **Holds**, 176 distinct states | **Only an act that typed nothing is told as not run.** A lost answer, a stopped daemon and a bound that passed after the typing end as `unknown` (commit 4d5d7678). |
+| `NotRunOnProof`, with `Older` on | Breaks on `Ask, Deliver, TurnEnds, Take, Type, FarExpire`, with `Unconfirmed` off | **Holds**, 176 distinct states | **An answer without an outcome proves nothing.** The parent tells it as unknown, so a refusal by an older machine reads as unknown too. |
 
-`Compact.cfg` runs the five invariants together, and each `Compact-<Invariant>.cfg` runs one alone. The calibrations are the seven `Compact<Name>-<Invariant>.cfg` files, run through `model/run-all.sh`.
+`Compact.cfg` runs the five invariants together, and each `Compact-<Invariant>.cfg` runs one alone. `CompactOlder-NotRunOnProof.cfg` is the run with an older far machine. The calibrations are the eight `CompactNo<Name>-<Invariant>.cfg` and `CompactOlderNotRun-NotRunOnProof.cfg` files, run through `model/run-all.sh`.

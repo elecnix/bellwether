@@ -60,6 +60,8 @@ const PR_RELAY_PANE_GATE = 831;
 const PR_DEPTH_FORWARD = 845;
 /** The pull request that lets a child on another machine restart itself (issue #880). */
 const PR_FAR_SELF_RESTART = 884;
+/** The pull request that has a far daemon say a compaction's result is unknown. Set when it opens. */
+const PR_FAR_COMPACT_UNKNOWN = 0;
 /** The pull request that adds agent_compact and bellwether compact. */
 const PR_AGENT_COMPACT = 906;
 /** The pull request that carries the bare model across a restart of a child on another machine (issue #883). */
@@ -832,6 +834,11 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.47', {
     'relay-report.compact': 'A child on another machine calls agent_compact for itself, and the request waits in that machine\'s relay outbox for the parent\'s daemon, which has the machine running it compact the child once its turn ends.',
   }, [PR_AGENT_COMPACT]),
+  // The far daemon's answer says whether it may have asked the session. A parent's daemon that predates the field
+  // ignores it and reads "did not run", and an answer without it is read as unknown.
+  ...brought('argument', 6, '0.1.48', {
+    'relay-compact.unknown': "A compaction the daemon on a child's machine asked for and never saw finish reaches the parent as an unknown result, so nobody compacts that session a second time on a wrong \"did not run\".",
+  }, [PR_FAR_COMPACT_UNKNOWN]),
 ];
 
 /**

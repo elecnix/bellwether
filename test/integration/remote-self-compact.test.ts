@@ -37,7 +37,7 @@ import { startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
-import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
+import { CLAUDE_DRAFT, CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { tree } from '../fixtures/tree.ts';
 import { until } from '../fixtures/until.ts';
@@ -73,6 +73,8 @@ interface Room {
   closers: (() => Promise<void> | void)[];
   /** What a case does once /compact is typed and before the transcript shows the boundary that proves it. */
   beforeBoundary?: () => Promise<unknown>;
+  /** herdr there answers the typing with an error that leaves open whether the keys went in. */
+  typingFails?: boolean;
 }
 
 /** A parent daemon in this process whose service runs the real tools, with the far machine reached through the relay links. */
@@ -154,6 +156,7 @@ async function room(t: test.TestContext): Promise<Room> {
   fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Parser ported.' }] } })}\n`);
   const answer = world.answer.bind(world);
   world.answer = (request) => {
+    if (request.method === 'agent.prompt' && space.typingFails) return { error: { code: 'internal', message: 'the example prompt failed' } };
     if (request.method === 'agent.prompt') {
       const compacted = (): void => fs.appendFileSync(transcript, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'manual' } })}\n`);
       if (space.beforeBoundary) void space.beforeBoundary().then(compacted);
@@ -305,3 +308,18 @@ for (const late of [false, true]) test(`a relay that drops while the far machine
   assert.match(messages[0] ?? '', /has an unknown result/, messages[0]);
   assert.equal(calls(space.far, 'agent.prompt').length, 1, '/compact was typed once');
 });
+
+for (const [name, set, said, outcome] of [
+  ['asked and saw no proof tells the parent the result is unknown', (space: Room) => (space.typingFails = true), /^The compaction of first-mate \(child child-far\) you asked for at .* has an unknown result: herdr could not type \/compact/, 'unknown'],
+  ['refused before it typed tells the parent it did not run', (space: Room) => (space.world.panes.get(PANE)!.screen = CLAUDE_DRAFT), /did not run: .* holds a draft nobody sent/, 'not-run'],
+] as const) {
+  test(`a far machine that ${name}`, async (t) => {
+    const space = await room(t);
+    set(space);
+    await space.parent.tool('agent_compact', { child: NAME });
+    await endTurn(space);
+    await until('the request to end', () => child().compactStalled !== undefined);
+    assert.match(child().compactTell?.text ?? '', said, child().compactTell?.text);
+    assert.equal(child().compactStalled?.outcome, outcome);
+  });
+}

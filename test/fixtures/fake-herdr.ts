@@ -29,6 +29,8 @@ export interface FakeHerdrOptions {
   respond?: (request: RecordedRequest) => { result: unknown } | { error: { code: string; message: string } } | undefined;
   /** Wait this long before each answer, as a busy herdr would. */
   delayMs?: number;
+  /** Answer a request only once this promise settles, so a test picks the moment. */
+  wait?: (request: RecordedRequest) => Promise<void> | undefined;
   /** Record a request and never answer it, as a herdr whose caller is killed mid-call would see it. */
   hold?: (request: RecordedRequest) => boolean;
   /** The status herdr reports after it detects a typed start: idle by default, or null for none. */
@@ -357,7 +359,9 @@ export async function startFakeHerdr(options: FakeHerdrOptions = {}): Promise<Fa
           setTimeout(() => emit({ event: 'pane_agent_detected', data: { pane_id: typed.paneId, agent: typed.kind, workspace_id: workspace } }), 20);
           if (options.statusAfterStart !== null) setTimeout(() => emit({ event: 'pane_agent_status_changed', data: { pane_id: typed.paneId, agent: typed.kind, workspace_id: workspace, agent_status: options.statusAfterStart ?? 'idle' } }), 40);
         }
-        if (options.delayMs) setTimeout(() => !socket.destroyed && socket.write(reply), options.delayMs);
+        const waiting = options.wait?.(request);
+        if (waiting) void waiting.then(() => !socket.destroyed && socket.write(reply));
+        else if (options.delayMs) setTimeout(() => !socket.destroyed && socket.write(reply), options.delayMs);
         else socket.write(reply);
       }
     });

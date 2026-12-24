@@ -2,9 +2,10 @@
 // on a hello that claims a child id, the record that speaks for a child id
 // several records claim, and why a message waits for a session that left.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { emptyParent } from '../../src/core/registry.ts';
-import { chooseHolder, heldReason, judgeClaim, mismatchNote, nearestHarnessAncestor, sameHarnessSession, type ClaimFacts } from '../../src/core/child-identity.ts';
+import { chooseHolder, displacedBy, heldReason, judgeClaim, mismatchNote, namesChildFile, nearestHarnessAncestor, placeInPane, refusalNotice, refusedClaimLines, sameHarnessSession, type ClaimFacts } from '../../src/core/child-identity.ts';
 
 const LIVE = 'ec1a2128-0000-4000-8000-000000000001';
 const PROBE = 'ae8ea8a5-0000-4000-8000-000000000002';
@@ -73,4 +74,58 @@ test('a message for a session that left waits, and the reason says when it left 
   assert.equal(heldReason({}), undefined);
   assert.match(heldReason({ disconnectedAt: '2026-12-21T16:07:04.444Z' }) ?? '', /left Bellwether at 2026-12-21T16:07:04.444Z/);
   assert.match(heldReason({ paneEnd: { how: 'closed', pane: 'w1:p1', at: '2026-12-21T16:07:05.000Z' } }) ?? '', /pane w1:p1 closed at 2026-12-21T16:07:05.000Z/);
+});
+
+test('a claimant outside the pane is displaced only by a rival inside it on another session', () => {
+  const parents = new Map([[1, 0], [10, 1], [11, 10], [12, 11], [20, 1], [30, 999]]);
+  assert.equal(placeInPane(12, 10, parents), 'inside');
+  assert.equal(placeInPane(20, 10, parents), 'outside');
+  assert.equal(placeInPane(30, 10, parents), undefined, 'an ancestry that breaks off proves nothing');
+  assert.equal(placeInPane(20, 77, parents), undefined, 'nor does a shell the table lacks');
+  const app = { session: PROBE, harnessPid: 20 };
+  const child = { session: LIVE, harnessPid: 12 };
+  const verdict = displacedBy('c41d', app, [child], 10, parents);
+  assert.equal(verdict?.holder, LIVE);
+  assert.match(verdict?.reason ?? '', /process 20, runs outside the child's pane, where process 12 runs/);
+  const notice = verdict ? refusalNotice(verdict) : '';
+  assert.match(notice, /You are not that child/);
+  assert.match(notice, /resumed the child here by hand, this session gets the id at its next hello/);
+  assert.doesNotMatch(notice, /headless run|nested harness/);
+  assert.equal(displacedBy('c41d', app, [], 10, parents), undefined);
+  assert.equal(displacedBy('c41d', app, [{ ...child, session: PROBE }], 10, parents), undefined);
+  assert.equal(displacedBy('c41d', app, [{ ...child, harnessPid: 20 }], 10, parents), undefined);
+  assert.equal(displacedBy('c41d', { ...app, harnessPid: 12 }, [child], 10, parents), undefined);
+});
+
+test('a launch line names the child\'s file as one argument, or among the values after the flag', () => {
+  const file = '/home/example/.bellwether/mcp/c41d.json';
+  assert.equal(namesChildFile(['claude', `--mcp-config=${file}`], file), true);
+  assert.equal(namesChildFile(['claude', '--mcp-config', '/other.json', file], file), true);
+  assert.equal(namesChildFile(['claude', '--mcp-config=/other.json', '--resume', file], file), false);
+  assert.equal(namesChildFile(['claude', file], file), false);
+  assert.equal(namesChildFile(undefined, file), false);
+});
+
+test('doctor prints one line per connection whose claim was refused', () => {
+  assert.deepEqual(refusedClaimLines([{ parentId: 'claude-code-a' }, { parentId: 'claude-code-b', refusedClaim: { childId: 'c41d', reason: 'it runs elsewhere' } }]), ['warn  identity: connection claude-code-b claims child c41d and does not hold it: it runs elsewhere']);
+});
+
+/** What a verdict after the hello may not do: give a claim, or remember an adapter. Each entry is one line of the source that does. */
+const gives = (body: string): string[] =>
+  body
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => !/^(\*|\/\/|\/\*)/.test(line))
+    .filter((line) => /claimInstances\.(?!get\(|delete\()/.test(line) || /(childId|paneId|harnessPid|session)['\]]*\s*=(?![=>])/.test(line.replace(/^(const|let) [^=]*=/, '')) || (/entry\.parent\s*=(?!=)/.test(line) && line !== 'entry.parent = withoutClaim(entry.parent);') || (/^(record|parentRecord)\b/.test(line) && !/^delete /.test(line)) || /attached\.(set|delete)\(/.test(line));
+
+test('the check after a hello only takes away: it remembers no adapter and gives nobody a child id', () => {
+  const source = fs.readFileSync(new URL('../../src/daemon/server.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('  const judgeAgain = async');
+  const body = source.slice(start, source.indexOf('\n  };\n', start));
+  assert.ok(start > 0 && body.includes('displacedBy('), 'the scan found the function');
+  assert.deepEqual(gives(body), []);
+  // The scan sees each way it could give something.
+  for (const line of ["claimInstances.set(childId, 'x');", 'record.childId = childId;', 'entry.parent.childId = childId;', 'entry.parent = { ...entry.parent, childId };', 'record.session = session;', 'parentRecord.channels = channels;', 'attached.delete(socket);']) assert.deepEqual(gives(line), [line]);
+  assert.equal(source.split('displacedBy(').length, 2, 'nothing else in the daemon applies the rule');
+  assert.equal(source.split('judgeAgain(').length, 2, 'and one place calls it');
 });

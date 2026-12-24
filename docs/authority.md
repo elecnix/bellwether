@@ -129,6 +129,20 @@ Each spawn puts the child id in `BELLWETHER_CHILD` and the pane in `HERDR_PANE_I
 
 Only the daemon can read the process table and knows which connections hold the child now, so it judges each hello that claims a child id. Each adapter's hello gives the pid of its harness's process. The daemon refuses the claim when that process runs under another harness process: one that Claude Code's `sessions/<pid>.json` names, or the harness of another connection.
 
+A desktop app has no harness above it, because init adopts it. The daemon refuses its claim while the child itself holds a connection: the app's process runs outside the shell of the child's pane, and another connection runs inside it with the child's own file on its launch line, `--mcp-config=<home>/mcp/<child id>.json`.
+
+The daemon takes each hello first and gives this verdict just after it, once herdr has named the pane's shell, which it may take 2 seconds to do. Until the verdict, an app that says hello can do what the child can: report, retire, and read the child's unread messages. Its launch line and channels also go on the child's record, where they stay until the child's next hello. The verdict undoes none of this and only takes the claim away. If the app reads a message before then, the sender hears that it arrived, although the child doesn't get it.
+
+After an app that claimed the child's id has left, Bellwether can hold a peer's message to the child, and the child's next hello may not fetch it. `peer_send` then answers `Held for`. Send the message again once the child has reconnected, after all its connections closed or on a new session.
+
+An app keeps its claim in these cases, and [issue #980](https://github.com/elecnix/bellwether/issues/980) tracks what remains:
+
+- The child has no connection. The app can then read its messages too, until the child's next hello.
+- herdr doesn't answer in time. The next hello for the child brings a new verdict.
+- The child runs under tmux, so it is outside its pane's shell itself.
+- The child's parent runs on another machine.
+- The child is of a kind without that file, such as pi.
+
 A session that differs from the one on the child's record, or from the one herdr reports in the pane, doesn't prove a nested run. A `/clear` changes the session inside the same process, and herdr and the record can go on naming the old one, so the daemon keeps that claim and writes the difference to its log ([#893](https://github.com/elecnix/bellwether/issues/893)). Version 0.1.44 refused such a claim on herdr's report alone.
 
 Refused, a session keeps less than it asked for:
@@ -143,6 +157,21 @@ Where the facts are thin, the daemon keeps the claim:
 - After a `/resume` inside the pane, the hello comes again from an adapter process the daemon accepted before, so it keeps the claim while herdr still reports the old session.
 - An adapter older than 0.1.45 leaves the pid out. The daemon then looks it up in the harness's files by the session, and with no answer it takes the claim.
 - When the daemon can't read the process table, it takes the claim and writes the failure to its log.
+- A child under tmux, or behind a launcher that detaches, runs outside the pane's shell too, so that place alone refuses nobody.
+
+When you resume a child by hand outside its pane while Bellwether's own process still runs there on another session, the one in the pane keeps the id. Once that one has left, the session you resumed gets the id at its next hello.
+
+After a `/clear` in the pane, you can resume the child's earlier session by hand outside it. The verdict on that session can leave the child's id without a session record. `peer_send` to the child then fails with `did not get the message: this machine holds no session that goes by` and the id. Bellwether doesn't keep that message, so the peer has to send it again. The parent's `agent_send` still reaches the child, and the child can still report. A hello on a new session, or one after all the child's connections have closed, ends this.
+
+A child that runs outside its pane also loses the id when its adapter doesn't send a launch line while a process in the pane runs on the child's own MCP file.
+
+To keep an app from ever acting as the child, start it without the inherited identity:
+
+```sh
+env $(env | sed -nE 's/^((BELLWETHER|HERDR)_[A-Za-z0-9_]*|CLAUDE_CODE_SESSION_ID)=.*/-u \1/p') my-app
+```
+
+`bellwether doctor` prints one `warn  identity:` line for each connected session whose claim the daemon refused, with the child id and the reason.
 
 `src/core/child-identity.ts` gives the rule, and `model/ChildIdentity.tla` checks it with the routing below.
 

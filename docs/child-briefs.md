@@ -2,6 +2,10 @@
 
 A person who runs Bellwether often briefs a child to open a pull request and see it merged. The child's last mile, from a green pull request to a merged one, is where children stop early: four children ended a turn on a green pull request on the night of 2026-12-01, because nothing in their briefs said the green notice meant merge. These rules say what the last mile takes. Point a brief at this page rather than copying the rules into it, so every child reads the same text and an edit here serves all of them.
 
+## Start a long-lived app without the child's identity
+
+A desktop app or a server that a child starts from its shell inherits the child's id and pane, and a harness inside that app can then pass for the child while the child is away. Start it with every `BELLWETHER_` and `HERDR_` variable and `CLAUDE_CODE_SESSION_ID` unset. [The authority page](authority.md#a-process-that-inherits-a-childs-identity) gives the command.
+
 ## The green notice is the instruction
 
 When the watch reports that the pull request is green, the child's next action is the merge command, in the turn that notice starts. A green pull request left open behind an idle child is a defect, whatever the child reports.

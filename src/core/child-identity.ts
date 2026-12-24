@@ -18,7 +18,7 @@
 // hello it refuses keeps its connection with neither the child id nor the
 // pane: the session runs as one of its own, with no parent.
 //
-// It refuses only on proof that the hello comes from a nested run: the
+// It refuses a nested run on proof: the
 // hello's harness process has another harness process among its ancestors,
 // either a process whose harness files name its session, as Claude Code's
 // `sessions/<pid>.json` does, or the harness of another connection. A session
@@ -27,6 +27,20 @@
 // the same process, and both the record and herdr can go on naming the old
 // one (issue #893). Such a hello keeps the claim, and the daemon logs the
 // difference.
+//
+// It also refuses a displaced claimant (issue #849), such as a desktop app
+// the child started, which init adopted and so has no harness above it. That
+// takes all of: its harness runs outside the shell of the pane on the child's
+// record; its launch line lacks the file Bellwether wrote for the child,
+// `--mcp-config=<home>/mcp/<child id>.json`; and another connection claims the
+// child on another session, with that file on its line and its harness in that
+// pane. Outside alone proves nothing, because a child under tmux is outside
+// too. The daemon applies this rule just after each hello for the child that
+// the nested check accepted, to every claimant, since either can come first.
+// Until that verdict, and while the child isn't connected, such an app still
+// acts as the child. A child of a kind whose line has no such file, such as
+// pi, displaces nobody (issue #980).
+// The rule only ever takes a claim away: a hello runs as if it did not exist.
 //
 // Three more rules follow from one child id having one holder:
 // - `chooseHolder` picks the record that speaks for a child id when several
@@ -73,7 +87,67 @@ export interface ClaimFacts {
   nestedUnder?: HarnessAncestor;
 }
 
-export type ClaimVerdict = { holds: true } | { holds: false; holder: string; reason: string };
+export type ClaimVerdict = { holds: true } | { holds: false; childId: string; holder: string; reason: string; displaced?: true };
+
+/** The harness processes `displacedBy` compares, as the hellos gave them. */
+export interface Claimant {
+  session: string;
+  harnessPid: number;
+}
+
+/**
+ * Whether a harness's launch line has one child's own MCP file on it. Only the
+ * path counts, because the file can be gone. A process that inherits the
+ * child's environment has a line of its own.
+ */
+export function namesChildFile(argv: readonly string[] | undefined, file: string): boolean {
+  const flag = '--mcp-config';
+  const same = (value: string): boolean => path.resolve(value) === path.resolve(file);
+  let listed = false;
+  for (const arg of argv ?? []) {
+    if (arg.startsWith(`${flag}=`)) {
+      if (same(arg.slice(flag.length + 1))) return true;
+      listed = false;
+    } else if (arg.startsWith('-')) listed = arg === flag;
+    else if (listed && same(arg)) return true;
+  }
+  return false;
+}
+
+/**
+ * Where a process runs, by the shell of a pane: `inside` it, or `outside`.
+ * `outside` needs the whole ancestry, up to the root, and a shell the table
+ * lists. Anything less is undefined.
+ */
+export function placeInPane(pid: number, shell: number, parents: ReadonlyMap<number, number>): 'inside' | 'outside' | undefined {
+  const seen = new Set<number>();
+  let at: number | undefined = pid;
+  while (at !== undefined && at > 0 && !seen.has(at)) {
+    if (at === shell) return parents.has(shell) ? 'inside' : undefined;
+    seen.add(at);
+    at = parents.get(at);
+  }
+  return at === 0 && parents.has(shell) ? 'outside' : undefined;
+}
+
+/** The refusal of a claimant outside the child's pane, by the first of `rivals`, each on the child's own launch line, that runs in it. */
+export function displacedBy(childId: string, claimant: Claimant, rivals: readonly Claimant[], shell: number, parents: ReadonlyMap<number, number>): Extract<ClaimVerdict, { holds: false }> | undefined {
+  if (placeInPane(claimant.harnessPid, shell, parents) !== 'outside') return undefined;
+  const child = rivals.find((rival) => !sameHarnessSession(rival.session, claimant.session) && placeInPane(rival.harnessPid, shell, parents) === 'inside');
+  if (!child) return undefined;
+  return {
+    holds: false,
+    childId,
+    displaced: true,
+    holder: child.session,
+    reason: `session ${claimant.session} said hello as Bellwether child ${childId}, and that child is session ${child.session}: its harness, process ${claimant.harnessPid}, runs outside the child's pane, where process ${child.harnessPid} runs the harness Bellwether started for the child. While that one is connected, this session runs as a session of its own, with no parent`,
+  };
+}
+
+/** One line for doctor per connection whose claim on a child id the daemon refused. */
+export function refusedClaimLines(sessions: readonly { parentId: string; refusedClaim?: { childId: string; reason: string } }[]): string[] {
+  return sessions.flatMap((session) => (session.refusedClaim ? [`warn  identity: connection ${session.parentId} claims child ${session.refusedClaim.childId} and does not hold it: ${session.refusedClaim.reason}`] : []));
+}
 
 /**
  * Whether two spellings name one harness session: equal, or one a path whose
@@ -133,6 +207,7 @@ export function mismatchNote(facts: { childId: string; session: string; paneId?:
 function refused(facts: ClaimFacts, holder: string, because: string): ClaimVerdict {
   return {
     holds: false,
+    childId: facts.childId,
     holder,
     reason: `session ${facts.session} said hello as Bellwether child ${facts.childId}${facts.paneId ? ` in pane ${facts.paneId}` : ''}, and that child is session ${holder}: ${because}. The id and the pane came from the environment of a process the child started from its own shell, such as a headless run, so this session runs as a session of its own, with no parent`,
   };
@@ -140,6 +215,7 @@ function refused(facts: ClaimFacts, holder: string, because: string): ClaimVerdi
 
 /** The sentence the refused session reads once, in its own session. */
 export function refusalNotice(verdict: Extract<ClaimVerdict, { holds: false }>): string {
+  if (verdict.displaced) return `Bellwether: ${verdict.reason}. You are not that child: parent_report, request_retirement and the child's messages belong to session ${verdict.holder}. A program started from the child's shell inherits its id, so start one with BELLWETHER_CHILD, BELLWETHER_PARENT and HERDR_PANE_ID unset. If a person resumed the child here by hand, this session gets the id at its next hello after session ${verdict.holder} has left.`;
   return `Bellwether: ${verdict.reason}. You are not that child: parent_report, request_retirement and the child's messages belong to session ${verdict.holder}. Start a nested harness with BELLWETHER_CHILD, BELLWETHER_PARENT and HERDR_PANE_ID unset to keep this from happening.`;
 }
 
@@ -188,10 +264,11 @@ export function recordOfChild(childId: string, records: readonly ParentRecord[] 
  * Move the peer messages a stale claimant's spool kept unread to the
  * holder's spool, and take the child id off each stale claimant. Each moved
  * message says where it waited. Returns how many messages moved, with the
- * records they came from.
+ * records they came from. `only` limits it to one claimant, whose claim the
+ * daemon just refused.
  */
-export function reclaimStranded(childId: string, holderId: string, now: () => Date = () => new Date()): { moved: number; from: string[] } {
-  const stale = listParents().filter((record) => record.childId === childId && record.id !== holderId);
+export function reclaimStranded(childId: string, holderId: string, now: () => Date = () => new Date(), only?: string): { moved: number; from: string[] } {
+  const stale = listParents().filter((record) => record.childId === childId && record.id !== holderId && (only === undefined || record.id === only));
   let moved = 0;
   const from: string[] = [];
   for (const record of stale) {
@@ -200,7 +277,7 @@ export function reclaimStranded(childId: string, holderId: string, now: () => Da
     for (const report of read?.reports ?? []) {
       if (!report.peer) continue;
       const { at, seq: _seq, parentId: _parentId, ...rest } = report;
-      store().appendReport({ ...rest, parentId: holderId, text: `${report.text}\n\n(Bellwether held this message from ${at} in the spool of session ${sessionIfWhole(record)?.session ?? record.id}, a process started inside your pane that took your child id, and moved it to you at ${now().toISOString()}.)` });
+      store().appendReport({ ...rest, parentId: holderId, text: `${report.text}\n\n(Bellwether held this message from ${at} in the spool of session ${sessionIfWhole(record)?.session ?? record.id}, a process that took your child id from its environment, and moved it to you at ${now().toISOString()}.)` });
       moved += 1;
     }
     mutateParent(record.id, (kept) => {

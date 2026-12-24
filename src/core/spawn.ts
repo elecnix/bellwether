@@ -12,7 +12,7 @@ import { missingIntegration, noSessionWarning } from './herdr-integration.ts';
 import { newChildId } from './outbox.ts';
 import { PI_EXTENSION_ENV } from './pi-extension.ts';
 import { writeBrief, writeBriefIn } from './brief.ts';
-import { learnChild } from './knowledge-lineage.ts';
+import { forgetUnranSession, learnChild } from './knowledge-lineage.ts';
 import { store } from './store/index.ts';
 import { CONSULT_DELIVER_ENV, KNOWLEDGE_BRIEF_LINE, consultEnvironment, knowledgeKey } from './knowledge.ts';
 import { briefHoldMs, deliverBrief, deliveryNote } from './brief-delivery.ts';
@@ -614,6 +614,11 @@ async function spawnOnce(client: HerdrClient, parent: ParentRecord, given: Spawn
   let startup: StartupWatch | undefined;
   let registered = false;
   let keptBrief: string | undefined;
+  // Undo this start whole, the knowledge entry a watcher may have made for its chosen session included.
+  const undo = async (keepBrief?: string): Promise<void> => {
+    await abandon(client, parent.id, child, opened, hooks, registered, keepBrief);
+    if (launchSession && 'id' in launchSession) forgetUnranSession(child, launchSession.id);
+  };
   let envNote: string | undefined;
   let started: StartOutcome = { confirmed: true };
   let briefNote: string | undefined;
@@ -713,7 +718,7 @@ async function spawnOnce(client: HerdrClient, parent: ParentRecord, given: Spawn
     }
   } catch (error) {
     startup?.close();
-    await abandon(client, parent.id, child, opened, hooks, registered, keptBrief);
+    await undo(keptBrief);
     throw error;
   }
 
@@ -734,7 +739,7 @@ async function spawnOnce(client: HerdrClient, parent: ParentRecord, given: Spawn
       recordDecisions(parent.id, child.id, startup.decisions, true);
     } catch (error) {
       startup.close();
-      await abandon(client, parent.id, child, opened, hooks, registered);
+      await undo();
       throw error;
     }
     startup.close();
@@ -757,7 +762,7 @@ async function spawnOnce(client: HerdrClient, parent: ParentRecord, given: Spawn
       briefDelivered(first, handed.delivery);
       briefNote = handed.note;
     } catch (error) {
-      await abandon(client, parent.id, child, opened, hooks, registered);
+      await undo();
       throw error;
     }
   }

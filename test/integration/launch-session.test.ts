@@ -9,16 +9,25 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { socketOfClient } from '../../src/core/herdr-link.ts';
+import { runStarts } from '../../src/core/incarnation.ts';
+import { learnChild } from '../../src/core/knowledge-lineage.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
-import { emptyParent, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
+import { addJob } from '../../src/core/schedules.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
+import { openStore, store } from '../../src/core/store/index.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
+import { startWorkflow } from '../../src/core/workflows.ts';
+import { scheduleDeps } from '../../src/daemon/schedule-act.ts';
+import { workflowHost } from '../../src/daemon/workflow-host.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { fakeClaude, type FakeClaudeKind } from '../fixtures/fake-claude.ts';
 import { harnessStart, startFakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld, type FakeWorldOptions } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
+import { until } from '../fixtures/until.ts';
 
 /** Named here rather than imported, so the file also loads against sources from before the choice existed. */
 const LAUNCH_ID_BINARY_ENV = 'BELLWETHER_LAUNCH_ID_BINARY';
@@ -38,6 +47,10 @@ interface Room {
   closedWorkspaces: string[];
   /** herdr refuses the next start, after the line was typed. */
   refuseNext: boolean;
+  /** The record the spawn writes to, when it is not the parent's. */
+  holder?: string;
+  /** Runs as each harness starts, with the record the spawn wrote. */
+  onStart?: (record: ChildRecord) => void;
   /** The claude the tab's shell runs, when it is not the one the daemon finds. */
   inShell?: string;
   /** What the harness prints as it exits at once, whatever its arguments. */
@@ -62,14 +75,16 @@ async function room(t: test.TestContext, kind: FakeClaudeKind, options: FakeWorl
   const starts: Room['starts'] = [];
   const heard: string[] = [];
   const closedWorkspaces: string[] = [];
-  const space: Pick<Room, 'refuseNext' | 'inShell' | 'dies' | 'diesAfterMs' | 'seenFirst'> = { refuseNext: false };
+  const space: Pick<Room, 'refuseNext' | 'holder' | 'onStart' | 'inShell' | 'dies' | 'diesAfterMs' | 'seenFirst'> = { refuseNext: false };
   const fake = await startFakeHerdr({
     respond: (request) => {
       if (request.method === 'workspace.close') closedWorkspaces.push(String(request.params['workspace_id']));
       const start = harnessStart(request);
       if (start !== undefined) {
         const args = start.args as string[];
-        starts.push({ args, record: structuredClone(readParent(parentId)?.children[0]), exit: null });
+        starts.push({ args, record: structuredClone(readParent(space.holder ?? parentId)?.children.find((entry) => entry.name === 'builder')), exit: null });
+        const written = starts.at(-1)?.record;
+        if (written) space.onStart?.(written);
         const ran = spawnSync(space.inShell ?? file, args, { encoding: 'utf8' });
         (starts.at(-1) as Room['starts'][number]).exit = ran.status;
         const printed = space.dies ?? (ran.status ? ran.stderr : undefined);
@@ -109,8 +124,22 @@ async function room(t: test.TestContext, kind: FakeClaudeKind, options: FakeWorl
     parentId,
     watcher: new Watcher({ client, parentId, onEntries: (entries) => heard.push(...entries.map((entry) => `${entry.name} ${entry.event}`)), tickMs: 60_000, screenPollMs: 0 }),
   };
-  return Object.assign(space, { world, parentId, ctx, starts, heard, closedWorkspaces, child: () => readParent(parentId)?.children[0] as ChildRecord });
+  return Object.assign(space, { world, parentId, ctx, starts, heard, closedWorkspaces, child: () => readParent(space.holder ?? parentId)?.children.find((entry) => entry.name === 'builder') as ChildRecord });
 }
+
+/** Another live child, which has the watcher subscribed before the spawn, so it hears the first start end. */
+async function watchedSibling(t: test.TestContext, space: Room, holder = space.parentId): Promise<void> {
+  space.world.add({ pane_id: 'w1:p90', tab_id: 'w1:t90', workspace_id: 'w1', agent: 'claude', agent_status: 'idle' });
+  const sibling = { id: 'child-sibling', name: 'sibling', kind: 'claude', harness: 'claude', depth: 1, origin: 'spawn', host: LOCAL_HOST, startedAt: new Date().toISOString(), lastStatus: 'idle' } as ChildRecord;
+  runStarts(sibling, { paneId: 'w1:p90', tabId: 'w1:t90', status: 'idle' });
+  upsertChild(holder, sibling);
+  space.ctx.watcher.start();
+  t.after(() => space.ctx.watcher.stop());
+  await until('the watcher to subscribe', () => space.ctx.watcher.subscribedPanes(LOCAL_HOST) !== undefined);
+}
+
+/** An older claude that only the tab's shell runs. */
+const olderInShell = (): string => fakeClaude(path.join(process.env['BELLWETHER_HOME'] as string, 'shell-bin', 'claude'), 'lacks').file;
 
 const session = (start: Room['starts'][number] | undefined): string | undefined => (start?.args.includes('--session-id') ? start.args[start.args.indexOf('--session-id') + 1] : undefined);
 
@@ -169,10 +198,9 @@ for (const [kind, why] of [['lacks', /did not list --session-id in its help\./],
 for (const seenFirst of [false, true]) {
   test(`an older claude that only the tab's shell runs is started once more, observed${seenFirst ? ', when herdr detected it before it exited' : ''}`, async (t) => {
     const space = await room(t, 'takes');
-    space.inShell = fakeClaude(path.join(process.env['BELLWETHER_HOME'] as string, 'shell-bin', 'claude'), 'lacks').file;
+    space.inShell = olderInShell();
     space.seenFirst = seenFirst;
-    space.ctx.watcher.start();
-    t.after(() => space.ctx.watcher.stop());
+    await watchedSibling(t, space);
     const { sessionNote } = await spawnChild(space.ctx.client, readParent(space.parentId) as ParentRecord, { kind: 'claude', name: 'builder', startupTimeoutMs: 2_000, redrawMs: 20 }, undefined, { forget: (id) => space.ctx.watcher.forget(id) });
     assert.equal(space.starts.length, 2);
     const [first, second] = space.starts;
@@ -182,7 +210,7 @@ for (const seenFirst of [false, true]) {
     assert.equal(second?.exit, 0);
     assert.equal(second?.record?.session, undefined, 'the chosen id left the record before the second start');
     const child = space.child();
-    assert.equal(readParent(space.parentId)?.children.length, 1, 'nothing is left of the first start');
+    assert.equal(readParent(space.parentId)?.children.length, 2, 'nothing is left of the first start');
     assert.notEqual(second?.record?.id, first?.record?.id);
     assert.ok(!space.world.panes.has(first?.record?.paneId ?? ''), 'its tab is closed');
     assert.equal(child.exitedAt, undefined, 'the running child is not recorded as exited');
@@ -213,7 +241,7 @@ for (const [name, printed, seenFirst] of [
 
 test('the reply names the second start, and a workspace made for the child is made again', async (t) => {
   const space = await room(t, 'takes');
-  space.inShell = fakeClaude(path.join(process.env['BELLWETHER_HOME'] as string, 'shell-bin', 'claude'), 'lacks').file;
+  space.inShell = olderInShell();
   const reply = await runBellwetherTool(space.ctx, 'agent_spawn', { kind: 'claude', name: 'builder', workspace: 'new' });
   const [first, second] = space.starts.map(({ record }) => record);
   const child = space.child();
@@ -223,7 +251,53 @@ test('the reply names the second start, and a workspace made for the child is ma
   assert.ok(first && !reply.includes(first.paneId) && !reply.includes(first.id), reply);
   assert.equal(child.ownsWorkspace, true);
   assert.notEqual(child.workspaceId, first?.workspaceId);
+  const { workspaces } = (await space.ctx.client.request('workspace.list', {})) as { workspaces: { workspace_id: string }[] };
+  const ids = workspaces.map((entry) => entry.workspace_id);
+  assert.ok(ids.includes(child.workspaceId ?? ''), 'the child has its workspace');
+  assert.ok(!ids.includes(first?.workspaceId ?? ''), 'the first one is closed');
   assert.deepEqual(space.closedWorkspaces, [first?.workspaceId], "the first start's workspace closed, and the child's own did not");
+});
+
+test('a start that is undone leaves no knowledge entry for the session that never ran', async (t) => {
+  const space = await room(t, 'takes');
+  space.inShell = olderInShell();
+  // The daemon can learn a child while its start is held, from any status herdr reports meanwhile.
+  space.onStart = (record) => void learnChild(readParent(space.parentId) as ParentRecord, record);
+  await spawnIt(space);
+  const child = space.child();
+  assert.equal(space.starts.length, 2);
+  assert.ok(session(space.starts[0]), 'the first start had a chosen id');
+  assert.deepEqual(store().knowledgeEntries().map((entry) => entry.card.session), [child.session?.value], 'only the session that runs has an entry');
+});
+
+test('a scheduled job and a workflow step start an older claude once more, and drop what the first start left', async (t) => {
+  for (const by of ['job', 'step'] as const) {
+    await t.test(by, async (t) => {
+      const space = await room(t, 'takes');
+      space.inShell = olderInShell();
+      const owner = readParent(space.parentId) as ParentRecord;
+      const held = openStore(process.env['BELLWETHER_HOME'] as string);
+      const dropped: string[] = [];
+      let running: string;
+      if (by === 'job') {
+        const now = Date.now();
+        const job = addJob(held, { name: 'builder', owner: owner.id, schedule: { every: '1h' }, until: new Date(now + 86_400_000).toISOString(), spawn: { kind: 'claude', cwd: owner.cwd }, brief: 'Example work.', retireWhen: 'it is done', tickText: 'Example tick.' }, now);
+        const deps = scheduleDeps({ store: held, log: () => {}, now: () => now, clientFor: async () => space.ctx.client, herdrAt: () => space.ctx.client, liveness: () => ({ connected: [], watched: [] }), forget: (holder, childId) => dropped.push(`${holder} ${childId}`) });
+        running = (await deps.spawn({ job, owner, tick: 1, name: 'builder' })).childId;
+        assert.deepEqual(dropped, [`${owner.id} ${space.starts[0]?.record?.id}`]);
+      } else {
+        const workflow = startWorkflow(held, { ownerId: owner.id, script: 'return 1;', cwd: owner.cwd, budget: { maxSteps: 2, maxConcurrent: 1 }, host: 'local', ownerDepth: 0, herdr: socketOfClient(space.ctx.client), name: 'example' });
+        const holder = readParent(workflow.holderId) as ParentRecord;
+        space.holder = holder.id;
+        const host = workflowHost({ store: held, log: () => {}, now: Date.now, herdrAt: () => space.ctx.client, holderService: (record) => ({ tool: async () => '', forget: (childId: string) => dropped.push(`${record.id} ${childId}`) }) as never, closeHolderService: () => {} });
+        running = (await host.spawnStep(holder, { prompt: 'Example work.', name: 'builder', cwd: owner.cwd, harness: 'claude', place: { call: 0, hash: 'a'.repeat(64), attempt: 1 } }, () => {})).id;
+        assert.deepEqual(dropped, [`${holder.id} ${space.starts[0]?.record?.id}`]);
+      }
+      assert.equal(space.starts.length, 2);
+      assert.equal(running, space.starts[1]?.record?.id);
+      assert.equal(space.child().id, running, 'the record holds the second start alone');
+    });
+  }
 });
 
 test('an older claude that exits the same way twice fails, and is not tried a third time', async (t) => {

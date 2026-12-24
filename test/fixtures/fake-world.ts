@@ -344,6 +344,14 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
         }
         case 'tab.list':
           return { type: 'tab_list', tabs: tabsOf(String(params['workspace_id'])) };
+        case 'workspace.close': {
+          // The workspace goes with its tabs and panes.
+          const id = params['workspace_id'];
+          const held = [...panes.values()].filter((pane) => pane.workspace_id === id);
+          if (!held.length) return { error: { code: 'workspace_not_found', message: `herdr workspace ${id} not found` } };
+          for (const pane of held) panes.delete(pane.pane_id);
+          return { type: 'ok' };
+        }
         case 'workspace.list': {
           const held = [...panes.values()].map((pane) => pane.workspace_id);
           const ids = [...new Set(options.closeEmptyWorkspaces ? held : [workspace, ...held])];

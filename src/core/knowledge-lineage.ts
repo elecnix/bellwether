@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { acquiredBy } from './authority.ts';
 import { LOCAL_HOST } from './machine.ts';
-import { harnessNamed } from './harnesses/index.ts';
+import { harnessNamed, resolveTranscript } from './harnesses/index.ts';
 import { holderOf, requireSession, otherHolder } from './holder.ts';
 import { localMachineId } from './machine-identity.ts';
 import { addRelation, knowledgeKey, newKnowledgeEntry, rememberChildId, rememberHandle, rememberName, type KnowledgeCard, type KnowledgeEntry, type KnowledgeRelation, type KnowledgeRelationKind } from './knowledge.ts';
@@ -189,6 +189,16 @@ export function learnChild(parent: Held & Pick<ParentRecord, 'host' | 'agentName
     if (kept.consulting?.childId === child.id) return;
     addStage(kept, relationOf(kind, who, child.startedAt));
   });
+}
+
+/**
+ * Drop the entry of a session whose start was undone. Its id was chosen for
+ * that start alone, so with no transcript nothing ever ran under it, and a
+ * search would name an agent nobody can resume. The child's record is gone
+ * first, so no watcher writes the entry again.
+ */
+export function forgetUnranSession(child: Pick<ChildRecord, 'kind' | 'harness' | 'cwd'>, session: string): void {
+  if (!resolveTranscript(child.harness, session, child.cwd)) store().removeKnowledge(knowledgeKey(child.kind, session));
 }
 
 /**

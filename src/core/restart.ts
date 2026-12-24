@@ -1612,7 +1612,7 @@ function settleRemoteRestart(parentId: string, child: ChildRecord, host: string,
     });
     hooks.log?.(`restart ${child.name} on machine ${host} failed after closing ${failure.oldPane}: ${failure.error}`);
     logRestart({ outcome: 'failed', target: 'child', host, parent: parentId, child: child.id, name: child.name, oldPane: failure.oldPane, session: sessionValue, error: failure.error, ...learned });
-    throw new RestartRefused(`${child.name} did not come back on machine ${host}: ${failure.error}. Its old pane ${failure.oldPane} there is closed; bring it back with agent_spawn and resume ${sessionValue}.`);
+    throw new RestartRefused(`${child.name} did not come back on machine ${host}: ${failure.error}. The session may still run in a pane there, so look at that machine's panes first. Then bring it back with agent_spawn and resume ${sessionValue}.`);
   }
   const { record, outcome } = answer;
   const settled = settledLaunch(record);
@@ -1998,10 +1998,11 @@ export function restartWaitLines(parents: ParentRecord[]): string[] {
   return lines;
 }
 
-/** The text of the event a child's parent receives about a restart whose start failed. The undo may have left the new pane open, and the error says so, so this never says that the child is gone. */
+/** The text of the event a child's parent receives about a restart whose start failed. The undo may have left the new pane open, and the error says so, so this never says that the child is gone. Without a `pane` value nobody saw what became of the old pane, and the text leaves it out. */
 export function restartFailureText(child: Pick<ChildRecord, 'name' | 'id'>, failure: RestartFailure): string {
-  const left = failure.pane === 'open' ? `Pane ${failure.oldPane || '(none)'} is open with no harness in it` : `Its old pane ${failure.oldPane || '(none)'} is closed`;
-  return `${child.name} (child ${child.id}) did not come back from a restart at ${failure.at}: ${failure.error}. ${left}; bring it back with ${failure.reopen}.`;
+  const pane = failure.oldPane || '(none)';
+  const left = failure.pane === 'open' ? `Pane ${pane} is open with no harness in it; bring` : failure.pane === 'closed' ? `Its old pane ${pane} is closed; bring` : 'Bring';
+  return `${child.name} (child ${child.id}) did not come back from a restart at ${failure.at}: ${failure.error}. ${left} it back with ${failure.reopen}.`;
 }
 
 /** The record's route and model after a start, which a later restart or resume replays. */

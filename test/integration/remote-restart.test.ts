@@ -30,6 +30,7 @@ import { startDaemon, type ParentService, type ServiceFactory } from '../../src/
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
 import { harnessStart, harnessStarts, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -284,7 +285,25 @@ test('a failed restart on another machine whose new pane may still be open names
   assert.ok(left, 'the new pane is still open there');
   assert.doesNotMatch(text, /is gone/, 'the session may still run in the new pane');
   assert.ok(text.includes(`Closing pane ${left} failed, so it may still be open and something may still run in it: `), text);
-  assert.ok(text.includes(`. Look at that pane before you start the session again. Its old pane ${PANE} there is closed; bring it back with agent_spawn and resume ${SESSION}.`), text);
+  assert.ok(text.endsWith(`. Look at that pane before you start the session again. The session may still run in a pane there, so look at that machine's panes first. Then bring it back with agent_spawn and resume ${SESSION}.`), text);
+});
+
+test('a failed restart on another machine that kept the old pane never says that this pane is closed', async (t) => {
+  const space = await room(t);
+  const pane = space.world.panes.get(PANE);
+  assert.ok(pane);
+  // An empty input box lets the harness quit, and its shell keeps the pane.
+  Object.assign(pane, { screen: CLAUDE_EMPTY, foreground: 'program' });
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) => (harnessStart(request) !== undefined ? { error: { code: 'agent_start_failed', message: 'refused the start' } } : answer(request));
+
+  const text = await space.parent.tool('agent_restart', { target: NAME }).then(() => '', (fault: Error) => fault.message);
+  assert.match(text, /first-mate did not come back on machine child-box: .*refused the start/);
+  assert.equal(space.world.panes.has(PANE), true, 'the old pane is still open there');
+  assert.equal(calls(space.far, 'tab.create').length, 0, 'the restart opened no other pane');
+  assert.doesNotMatch(text, /is closed/, 'the old pane is open');
+  assert.ok(text.endsWith(`. The session may still run in a pane there, so look at that machine's panes first. Then bring it back with agent_spawn and resume ${SESSION}.`), text);
+  assert.equal(child().restartFailed?.pane, 'open', 'the record says so too');
 });
 
 test("a child on another machine restarts behind the route that machine defines, and leaving the route starts it bare there", async (t) => {

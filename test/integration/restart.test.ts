@@ -26,7 +26,7 @@ import { hostName } from '../../src/core/spawn.ts';
 import { requireHarness } from '../../src/core/harnesses/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { restartFailureLines, restartNoticeFor, restartNoticeTold, restartWaitLines, armPendingRestarts, type RestartHooks } from '../../src/core/restart.ts';
+import { restartFailureLines, restartFailureText, restartNoticeFor, restartNoticeTold, restartWaitLines, armPendingRestarts, type RestartHooks } from '../../src/core/restart.ts';
 import { restartConnected } from '../../src/core/requests.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { claimPane } from '../../src/core/pane-claims.ts';
@@ -1918,6 +1918,13 @@ for (const row of [
     assert.equal(children(id)[0]?.restartFailed?.pane, row.pane, 'the record says the same');
   });
 }
+
+test('the event about a failed restart leaves the old pane out when nobody saw what became of it', () => {
+  // The daemon on another machine stopped in the middle of the restart, so the record has no `pane` value.
+  const text = restartFailureText({ id: 'child-worker', name: 'worker' }, { at: '2026-12-24T00:00:00.000Z', oldPane: 'w1:p3', session: 'sess-1', error: 'the daemon there stopped', reopen: 'agent_spawn and resume sess-1' });
+  assert.doesNotMatch(text, /is closed/, 'nobody saw the old pane close');
+  assert.ok(text.endsWith(': the daemon there stopped. Bring it back with agent_spawn and resume sess-1.'), text);
+});
 
 test('a failed start after a pane that went to another program says the pane still stands', async (t) => {
   isolate(t, 'bellwether-restart-');

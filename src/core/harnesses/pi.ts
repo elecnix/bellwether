@@ -82,7 +82,8 @@ const piChannels: ChannelForm = {
 
 /** pi's own arguments, which a restart may add or remove (issue #884). */
 const piArguments: HarnessArguments = {
-  values: ['--provider', '--model', '-e', '--extension', '--session', '--thinking', '--tools', '--append-system-prompt', '--mode', '--cwd'],
+  values: ['--provider', '--model', '-e', '--extension', '--session', '--thinking', '--tools', '--append-system-prompt', '--mode', '--cwd', '--skill', '--prompt-template', '--theme'],
+  repeats: ['--append-system-prompt', '--skill', '--prompt-template', '--theme'],
   resume: { '-e': 'apply', '--extension': 'apply' },
   owned: {
     '--provider': 'use provider',

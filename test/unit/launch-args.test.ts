@@ -12,6 +12,44 @@ import { claude } from '../../src/core/harnesses/claude.ts';
 import type { ArgPlan } from '../../src/core/types.ts';
 
 const SELF = { kind: 'self' as const, who: 'itself' };
+const AT = '2026-12-23T00:00:00.000Z';
+
+/** The words that run after a change, from the plan as the record stores it and reads it back, and never from the reply. */
+function lineOf(plan: ArgPlan | undefined): string[] {
+  const stored = plan && (JSON.parse(JSON.stringify(plan)) as ArgPlan);
+  const line = claude.launchArgs({ extra: planTokens('claude', stored), resume: ['--resume', 'abc'], files: {} });
+  return line.slice(line.indexOf('--resume') + 2);
+}
+
+/** The line that runs once a restart made this change to this plan. */
+function restarted(plan: ArgPlan, change: { add?: string[]; remove?: string[] }): string[] {
+  const decided = decideArgs({ kind: 'claude', name: 'worker', plan }, checkArgChange(change.add, change.remove), SELF, AT);
+  assert.deepEqual(decided.extra, planTokens('claude', decided.plan), 'the launch and the record agree');
+  return lineOf(decided.plan);
+}
+
+/** The line that runs once a resume passed these arguments to a child with this plan. */
+function resumed(plan: ArgPlan, args: string[]): string[] {
+  return lineOf(resumedPlan('claude', plan, args, 'worker was not resumed:'));
+}
+
+/** The sentence a change is refused with. */
+function refusal(plan: ArgPlan, change: { add?: string[]; remove?: string[] }): string {
+  try {
+    restarted(plan, change);
+  } catch (error) {
+    assert.equal((error as Error).name, 'ArgRefused');
+    return (error as Error).message;
+  }
+  return assert.fail('the change was not refused');
+}
+
+/** The remove_args list a refusal offers, as the caller would copy it. */
+function offered(message: string): string[] {
+  const said = /remove_args (\[.*?"\])/.exec(message)?.[1];
+  assert.ok(said, `the refusal offers a request: ${message}`);
+  return JSON.parse(said) as string[];
+}
 
 test('the arguments a spawn gave are kept and replayed after a restart', () => {
   const plan = spawnPlan('claude', ['--permission-mode', 'plan', '--verbose', '--model', 'example-model']);
@@ -32,8 +70,8 @@ test('a restart adds a flag once, replacing the value the line already carried',
   const granted = decideArgs({ kind: 'claude', name: 'worker', plan }, { add: ['--permission-mode', 'acceptEdits'] }, SELF, at);
   assert.deepEqual(granted.extra, ['--verbose', '--permission-mode', 'acceptEdits']);
   const second = decideArgs({ kind: 'claude', name: 'worker', plan: granted.plan }, { add: ['--permission-mode=default'] }, SELF, at);
-  assert.deepEqual(second.extra, ['--verbose', '--permission-mode', 'default'], 'the line holds the flag once, with the newest value');
-  assert.deepEqual(second.plan.added, ['--permission-mode', 'default']);
+  assert.deepEqual(second.extra, ['--verbose', '--permission-mode=default'], 'the line holds the flag once, with the newest value');
+  assert.deepEqual(second.plan.added, ['--permission-mode=default']);
 });
 
 test('a removal names a flag and takes its value with it, in both forms', () => {
@@ -97,31 +135,167 @@ test('a removal takes every value of a flag that takes a list, and leaves no bar
   assert.deepEqual(replaced.extra, ['--verbose', '--add-dir', '/work/c']);
 });
 
-test('a change to a flag whose values Bellwether cannot count is refused by name, and takes nothing off', () => {
-  const at = '2026-12-23T00:00:00.000Z';
-  const plan: ArgPlan = { spawn: ['--example-flag', 'word', '--verbose'] };
-  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker', plan }, { remove: ['--example-flag'] }, SELF, at), /^ArgRefused: --example-flag is followed by "word" on worker's launch line, and Bellwether does not know whether that word is its value/);
-  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker', plan }, { add: ['--example-flag'] }, SELF, at), /^ArgRefused: --example-flag is followed by "word"/);
-  // With no word after it, or with its value after =, nothing is in doubt.
+test('a flag with no word in doubt after it comes off by its name alone', () => {
   for (const given of [['--example-flag', '--verbose'], ['--verbose', '--example-flag'], ['--example-flag=word', '--verbose']]) {
-    assert.deepEqual(decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: given } }, { remove: ['--example-flag'] }, SELF, at).extra, ['--verbose'], given.join(' '));
+    assert.deepEqual(restarted({ spawn: given }, { remove: ['--example-flag'] }), ['--verbose'], given.join(' '));
   }
 });
 
-test('a resume that repeats a flag whose values Bellwether cannot count is refused by name', () => {
+test('a resume that replaces a stored flag whose values Bellwether cannot count is refused, and says what works', () => {
   const lead = 'worker was not resumed:';
-  const says = /^ArgRefused: worker was not resumed: --example-flag is followed by "word" in args, and Bellwether does not know whether that word is its value/;
-  assert.throws(() => resumedPlan('claude', { added: ['--example-flag'] }, ['--example-flag', 'word'], lead), says, 'a restart added the flag');
-  assert.throws(() => resumedPlan('claude', { spawn: ['--example-flag', 'word'], removed: ['--example-flag'] }, ['--example-flag=other'], lead), /^ArgRefused: worker was not resumed: --example-flag is followed by "word" in the arguments its spawn gave/, 'a restart removed the flag');
-  // The value after = leaves nothing in doubt, and neither does a flag no restart touched.
-  assert.deepEqual(planTokens('claude', resumedPlan('claude', { added: ['--example-flag'] }, ['--example-flag=word'], lead)), ['--example-flag', '--example-flag=word']);
-  assert.deepEqual(planTokens('claude', resumedPlan('claude', { spawn: ['--verbose'] }, ['--example-flag', 'word'], lead)), ['--verbose', '--example-flag', 'word']);
+  for (const plan of [{ spawn: ['--example-flag', 'word'] }, { added: ['--example-flag', 'word'] }] as ArgPlan[]) {
+    assert.throws(() => resumedPlan('claude', plan, ['--example-flag=other'], lead), /^ArgRefused: worker was not resumed: the record holds --example-flag word, .*Drop --example-flag from args.*remove_args \["--example-flag word"\]/, JSON.stringify(plan));
+  }
+  // What the refusal says works: the resume without the flag, then the restart that names the words.
+  const plan = resumedPlan('claude', { spawn: ['--example-flag', 'word'] }, ['--verbose'], lead) as ArgPlan;
+  assert.deepEqual(restarted(plan, { remove: ['--example-flag word'], add: ['--example-flag=other'] }), ['--verbose', '--example-flag=other']);
+  // The words a resume names need no count: they go on the line as given.
+  assert.deepEqual(resumed({ added: ['--example-flag'] }, ['--example-flag', 'word']), ['--example-flag', 'word']);
+  assert.deepEqual(resumed({ spawn: ['--verbose'] }, ['--example-flag', 'word']), ['--verbose', '--example-flag', 'word']);
 });
 
-test('a resume that repeats an added flag puts every other word on the line once', () => {
-  const plan = resumedPlan('claude', { added: ['--max-turns', '5'] }, ['--max-turns', '6', '--example-flag', 'word', '--', 'hello'], 'worker was not resumed:');
-  assert.deepEqual(plan?.added, ['--max-turns', '5', '--max-turns', '6']);
-  assert.deepEqual(planTokens('claude', plan), ['--example-flag', 'word', '--max-turns', '5', '--max-turns', '6', '--', 'hello']);
+test('a flag a resume repeats runs once, with the later value', () => {
+  assert.deepEqual(resumed({ added: ['--max-turns', '5'] }, ['--max-turns', '6']), ['--max-turns', '6'], 'after a restart added it');
+  assert.deepEqual(resumed({ spawn: ['--max-turns', '5', '--verbose'] }, ['--max-turns=6']), ['--verbose', '--max-turns=6'], 'after the spawn gave it');
+  assert.deepEqual(resumed({ spawn: ['--max-turns', '4'], added: ['--max-turns=5'] }, ['--max-turns', '6']), ['--max-turns', '6'], 'after both');
+  assert.deepEqual(resumed({ added: ['--max-turns', '5'] }, ['--max-turns', '6', '--effort', 'high', '--', 'hello']), ['--max-turns', '6', '--effort', 'high', '--', 'hello'], 'and every other word stays once');
+  assert.deepEqual(resumed({ spawn: ['--verbose'] }, ['--verbose']), ['--verbose'], 'a flag with no value');
+});
+
+test('a repeatable flag keeps every value a resume adds', () => {
+  assert.deepEqual(resumed({ added: ['--add-dir', '/work/a'] }, ['--add-dir', '/work/b', '/work/c']), ['--add-dir', '/work/a', '--add-dir', '/work/b', '/work/c'], 'after a restart added it');
+  assert.deepEqual(resumed({ spawn: ['--add-dir', '/work/a'] }, ['--add-dir', '/work/b']), ['--add-dir', '/work/a', '--add-dir', '/work/b'], 'after the spawn gave it');
+  assert.deepEqual(resumed({ added: ['--plugin-dir', '/work/a'] }, ['--plugin-dir', '/work/b']), ['--plugin-dir', '/work/a', '--plugin-dir', '/work/b']);
+  // Bellwether merges each settings document into the child's own file, so an earlier one still counts.
+  assert.deepEqual(resumed({ added: ['--settings', '{"a":1}'] }, ['--settings={"b":2}']), ['--settings', '{"a":1}', '--settings={"b":2}']);
+});
+
+test('a removal that names the flag with its value takes exactly those words, for a flag Bellwether knows or not', () => {
+  for (const flag of ['--effort', '--example-flag']) {
+    for (const plan of [{ spawn: ['--verbose', flag, 'high', '--max-turns', '5'] }, { spawn: ['--verbose', '--max-turns', '5'], added: [flag, 'high'] }] as ArgPlan[]) {
+      assert.deepEqual(restarted(plan, { remove: [`${flag} high`] }), ['--verbose', '--max-turns', '5'], JSON.stringify(plan));
+    }
+  }
+  assert.deepEqual(restarted({ spawn: ['--example-flag', 'one', 'two', '--verbose'] }, { remove: ['--example-flag one two'] }), ['--verbose'], 'several values');
+  assert.deepEqual(restarted({ spawn: ['--example-flag', 'a word with spaces', '--verbose'] }, { remove: ['--example-flag a word with spaces'] }), ['--verbose'], 'one word that holds spaces');
+  assert.deepEqual(restarted({ spawn: ['--add-dir', '/a', '--add-dir', '/b'] }, { remove: ['--add-dir /a'] }), ['--add-dir', '/b'], 'one of two, and the other stays');
+  assert.deepEqual(restarted({ spawn: ['--example-flag', 'x', '--verbose', '--example-flag', 'x'] }, { remove: ['--example-flag x'] }), ['--verbose'], 'every occurrence');
+  assert.deepEqual(restarted({ spawn: ['--verbose', '--', '--example-flag', 'x'], added: ['--example-flag', 'x'] }, { remove: ['--example-flag x'] }), ['--verbose', '--', '--example-flag', 'x'], 'never a word after --');
+});
+
+test('words a restart removed stay off through later restarts and resumes, and the spawn does not bring its own value back', () => {
+  const replaced = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--effort', 'low', '--verbose'] } }, { add: ['--effort', 'high'] }, SELF, AT).plan;
+  const off = decideArgs({ kind: 'claude', name: 'worker', plan: replaced }, { remove: ['--effort high'] }, SELF, AT);
+  assert.deepEqual(lineOf(off.plan), ['--verbose'], 'neither the added value nor the one it replaced');
+  assert.deepEqual(off.plan.removed, ['--effort high'], 'the record names the words');
+  assert.deepEqual(restarted(off.plan, { add: ['--max-turns', '5'] }), ['--verbose', '--max-turns', '5']);
+  assert.deepEqual(resumed(off.plan, ['--max-turns', '5']), ['--verbose', '--max-turns', '5']);
+  const back = resumedPlan('claude', off.plan, ['--effort', 'high'], 'worker was not resumed:');
+  assert.deepEqual(lineOf(back), ['--verbose', '--effort', 'high'], 'a resume that names it brings it back');
+  assert.equal(back?.removed, undefined);
+  // The other values of a repeatable flag stay through a resume that adds one.
+  const one = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--add-dir', '/a', '--add-dir', '/b'] } }, { remove: ['--add-dir /a'] }, SELF, AT).plan;
+  assert.deepEqual(resumed(one, ['--add-dir', '/c']), ['--add-dir', '/b', '--add-dir', '/c']);
+});
+
+test('a flag named alone with a word in doubt after it is refused, and the request the refusal shows works', () => {
+  for (const [spawn, words] of [
+    [['--example-flag', 'high', '--verbose'], '--example-flag high'],
+    [['--example-flag', 'one', 'two', '--verbose'], '--example-flag one two'],
+    [['--example-flag', '', '--verbose'], '--example-flag ""'],
+    [['--example-flag', 'it costs $5 "now"', '--verbose'], '--example-flag it costs $5 "now"'],
+    [['--debug', 'hooks', '--verbose'], '--debug hooks'],
+    [['--example-flag', '-1', '--verbose'], '--example-flag -1'],
+  ] as const) {
+    const plan: ArgPlan = { spawn: [...spawn] };
+    const message = refusal(plan, { remove: [spawn[0]] });
+    assert.ok(message.includes(`worker's launch line has ${words}`), `it quotes the words on the line: ${message}`);
+    assert.deepEqual(offered(message), [words]);
+    assert.deepEqual(restarted(plan, { remove: offered(message) }), ['--verbose'], 'following the refusal takes every word off');
+    assert.deepEqual(lineOf(plan), [...spawn], 'the refusal took nothing off');
+  }
+  assert.match(refusal({ spawn: ['--example-flag', 'high'] }, { remove: ['--example-flag'] }), /--remove-arg="--example-flag high"/);
+  assert.match(refusal({ spawn: ['--example-flag', "$5 isn't"] }, { remove: ['--example-flag'] }), /--remove-arg='--example-flag \$5 isn'\\''t'/, 'a shell reads the words as they are');
+});
+
+test('a removal that would leave one of the values behind is refused, and the request it shows works', () => {
+  for (const [spawn, asked, words] of [
+    [['--example-flag', 'one', 'two', '--verbose'], '--example-flag one', '--example-flag one two'],
+    [['--add-dir', '/a', '/b', '--verbose'], '--add-dir /a', '--add-dir /a /b'],
+    [['--effort', 'high', '--verbose'], '--effort low', '--effort high'],
+    [['--example-flag', 'one', '--verbose'], '--example-flag one --verbose two', '--example-flag one'],
+    [['--example-flag=high', '--verbose'], '--example-flag low', '--example-flag=high'],
+  ] as const) {
+    const plan: ArgPlan = { spawn: [...spawn] };
+    const message = refusal(plan, { remove: [asked] });
+    assert.deepEqual(offered(message), [words], message);
+    assert.deepEqual(restarted(plan, { remove: offered(message) }), ['--verbose']);
+  }
+  assert.match(refusal({ spawn: ['--verbose'] }, { remove: ['--effort high'] }), /--effort high is not on worker's launch line, so a restart has nothing to remove/);
+});
+
+test('a removal that reaches into the next argument never leaves that argument its value', () => {
+  const plan: ArgPlan = { spawn: ['--example-flag', 'one', '--other-flag', 'two'] };
+  assert.deepEqual(offered(refusal(plan, { remove: ['--example-flag one --other-flag'] })), ['--example-flag one']);
+  assert.deepEqual(restarted(plan, { remove: ['--example-flag one --other-flag two'] }), []);
+});
+
+test('a value named apart from its flag is refused with the one entry that works', () => {
+  const plan: ArgPlan = { spawn: ['--example-flag', 'high', '--verbose'] };
+  const message = refusal(plan, { remove: ['--example-flag', 'high'] });
+  assert.deepEqual(offered(message), ['--example-flag high']);
+  assert.deepEqual(restarted(plan, { remove: offered(message) }), ['--verbose']);
+});
+
+test('a restart replaces a value it cannot count once the caller names the words to take off', () => {
+  const plan: ArgPlan = { spawn: ['--example-flag', 'high', '--verbose'] };
+  const message = refusal(plan, { add: ['--example-flag=low'] });
+  assert.deepEqual(offered(message), ['--example-flag high']);
+  assert.deepEqual(restarted(plan, { add: ['--example-flag=low'], remove: offered(message) }), ['--verbose', '--example-flag=low']);
+  assert.match(refusal(plan, { add: ['--example-flag', 'low'] }), /pass it as one entry, --example-flag=low/, 'a value of a flag Bellwether does not know');
+  assert.match(refusal(plan, { add: ['--example-flag low'] }), /pass it as one entry, --example-flag=low/);
+});
+
+test('a flag=value argument is stored as one word and comes off as one, however the caller names it', () => {
+  for (const flag of ['--effort', '--example-flag']) {
+    const added = decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--verbose'] } }, { add: [`${flag}=high`] }, SELF, AT).plan;
+    assert.deepEqual(added.added, [`${flag}=high`]);
+    assert.deepEqual(lineOf(added), ['--verbose', `${flag}=high`]);
+    for (const named of [`${flag}=high`, `${flag} high`, flag]) assert.deepEqual(restarted(added, { remove: [named] }), ['--verbose'], named);
+    // A record from before 0.1.48 holds the same argument as two words.
+    assert.deepEqual(restarted({ added: [flag, 'high'] }, { remove: [`${flag}=high`] }), [], 'two words, named as one');
+  }
+});
+
+test('a restart removes and replaces --effort by its name, and the value goes with it', () => {
+  const plan: ArgPlan = { spawn: ['--effort', 'high', '--verbose'] };
+  assert.deepEqual(restarted(plan, { remove: ['--effort'] }), ['--verbose']);
+  assert.deepEqual(restarted(plan, { add: ['--effort', 'low'] }), ['--verbose', '--effort', 'low']);
+});
+
+test('the Claude Code entry declares every flag that `claude --help` 2.1.357 prints with a required value', () => {
+  const help = fs.readFileSync(new URL('../fixtures/claude-help-2.1.357.txt', import.meta.url), 'utf8');
+  const printed = [...help.matchAll(/^ {2}(-[^\s,]+(?:, -[^\s,]+)*) (<[^>]+>|\[[^\]]+\])/gm)].map((match) => ({ flags: (match[1] as string).split(', '), value: match[2] as string }));
+  const required = printed.filter((one) => one.value.startsWith('<'));
+  assert.ok(required.length > 30, `the help parses: ${required.length} flags`);
+  const spec = claude.arguments;
+  assert.deepEqual(required.flatMap((one) => one.flags).filter((flag) => !spec?.values.includes(flag)), [], 'flags the entry lacks');
+  assert.deepEqual(required.filter((one) => one.value.endsWith('...>')).flatMap((one) => one.flags).filter((flag) => !spec?.lists?.includes(flag)), [], 'lists the entry lacks');
+  // The word after a flag with an optional value may be a prompt, so the entry leaves it out and the caller names it.
+  const optional = printed.filter((one) => one.value.startsWith('[')).flatMap((one) => one.flags);
+  assert.ok(optional.includes('--debug') && optional.includes('--worktree'));
+  assert.deepEqual(optional.filter((flag) => spec?.values.includes(flag) && !spec.owned[flag]), []);
+});
+
+test('the reply to removing --permission-mode says Claude Code can restore the mode, and names the one to set', () => {
+  const plan: ArgPlan = { spawn: ['--permission-mode', 'acceptEdits', '--verbose'] };
+  for (const named of ['--permission-mode', '--permission-mode acceptEdits']) {
+    const decided = decideArgs({ kind: 'claude', name: 'worker', plan }, { remove: [named] }, SELF, AT);
+    assert.deepEqual(lineOf(decided.plan), ['--verbose']);
+    assert.match(argWords(decided), /removed --permission-mode.*Claude Code can restore accept-edits mode from its own session record.*--permission-mode=default/);
+  }
+  assert.doesNotMatch(argWords(decideArgs({ kind: 'claude', name: 'worker', plan }, { remove: ['--verbose'] }, SELF, AT)), /session record/);
+  assert.doesNotMatch(argWords(decideArgs({ kind: 'claude', name: 'worker', plan }, { add: ['--permission-mode=default'] }, SELF, AT)), /session record/, 'a restart that sets the mode leaves nothing to say');
 });
 
 test('a flag that a restart or a resume adds goes ahead of the -- that ends the flags', () => {
@@ -178,7 +352,7 @@ test('a value flag without its value, a value in a removal, and a flag in both l
   const at = '2026-12-23T00:00:00.000Z';
   assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { add: ['--permission-mode'] }, SELF, at), /--permission-mode takes a value, and add_args names none after it/);
   assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { add: ['bypassPermissions'] }, SELF, at), /add_args takes flags/);
-  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { remove: ['--permission-mode=plan'] }, SELF, at), /remove_args names a flag alone/);
+  assert.throws(() => decideArgs({ kind: 'claude', name: 'worker' }, { remove: ['--model example-model'] }, SELF, at), /use model/);
   assert.throws(() => decideArgs({ kind: 'claude', name: 'worker', plan: { spawn: ['--permission-mode', 'plan'] } }, { add: ['--permission-mode', 'plan'], remove: ['--permission-mode'] }, SELF, at), /named both to add and to remove/);
   // Bellwether doesn't judge a value: the harness reads it, and says so when it takes none such.
   assert.deepEqual(decideArgs({ kind: 'claude', name: 'worker' }, { add: ['--permission-mode', 'example-mode'] }, SELF, at).extra, ['--permission-mode', 'example-mode']);

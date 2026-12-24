@@ -118,6 +118,7 @@ export function workflowHost(options: WorkflowHostOptions): Omit<EngineDeps, 'ru
         spawnerCeiling: depth.spawnerCeiling,
         // A step's own worktree is the workflow's to remove under the usual proofs; any other directory existed before the step (issue #717).
         ownsWorktree,
+        builtWorktree: ownsWorktree,
         ...(call.via === undefined ? {} : { via: call.via }),
         ...(call.model === undefined ? {} : { model: call.model }),
       };

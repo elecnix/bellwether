@@ -812,13 +812,16 @@ test("a spawn on another machine whose working directory is missing there fails 
 
 test("agent_stop of a child on another machine removes its brief, MCP config and relay record there", async (t) => {
   const w = world(t);
-  const cwd = childWorktree(w);
+  const checkout = childWorktree(w);
+  execFileSync('git', ['-C', checkout, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '--allow-empty', '-m', 'first']);
+  const cwd = path.join(w.root, 'child', 'feat');
+  execFileSync('git', ['-C', checkout, 'worktree', 'add', '--quiet', '-b', 'feat', cwd]);
   const parent = saveParent(emptyParent('claude-code', 'stopper', '/work', { workspaceId: 'w1' }));
   const herdr = await idleHerdr(t);
   const client = new HerdrClient({ socketPath: herdr.socketPath });
   const ops = remoteOps(machines);
   // The parent made this worktree for the child, so retirement takes it (issues #341, #328).
-  const { child } = await spawnChild(client, parent, { kind: 'claude', name: 'to-stop', host: 'child-box', cwd, ownsWorktree: true, prompt: 'a task', startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text) });
+  const { child } = await spawnChild(client, parent, { kind: 'claude', name: 'to-stop', host: 'child-box', cwd, ownsWorktree: true, prompt: 'a task', startupTimeoutMs: 2_000, redrawMs: 10 }, undefined, { registerRemote: (entry, text) => ops.register(parent, entry, text), remoteMainWorktree: ops.mainWorktree });
   const there = {
     brief: path.join(cwd, '.bellwether', `brief-${child.id}.md`),
     mcp: inHome(w.childHome, () => mcpConfigPath(child.id)),

@@ -149,7 +149,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
         })
       : undefined;
     const panes = await client.agentList(signal);
-    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, cleanupRemote: request.cleanupRemote, inbox: request.inbox, from: request.from ?? parentId, ...(placement ? { placement } : {}) };
+    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, remoteMainWorktree: request.remoteMainWorktree, cleanupRemote: request.cleanupRemote, inbox: request.inbox, from: request.from ?? parentId, ...(placement ? { placement } : {}) };
 
     if (!known) {
       const wanted = sessionTarget(request.target);

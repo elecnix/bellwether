@@ -19,7 +19,11 @@ import { claudeProjectDir } from '../../src/core/transcript.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import type { ChildRecord, CrossFile, CrossList, ParentRecord } from '../../src/core/types.ts';
 import { archiveChild } from '../../src/core/exited.ts';
+import { HerdrClient } from '../../src/core/herdr-client.ts';
+import { hostName } from '../../src/core/spawn.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { startFakeHerdr } from '../fixtures/fake-herdr.ts';
+import { fakeWorld } from '../fixtures/fake-world.ts';
 
 process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-'));
 const home = process.env['BELLWETHER_HOME'] as string;
@@ -217,6 +221,39 @@ test('a pane that will not close stops before the release, and this machine keep
   assert.equal(after.releasedAt, undefined, 'nothing was released');
   assert.equal(after.crossing, undefined, 'the mark went with the undo');
   assert.deepEqual(far.calls.taken, [], 'the destination never took the tree');
+});
+
+// model: the export after the stop fails, so Abandon starts the session here again.
+test('a crossing that fails after the stop starts the session here again, and its notice says when its model came from the record', async (t) => {
+  process.env['BELLWETHER_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'bw-cross-back-'));
+  writeSession();
+  const world = fakeWorld('w1');
+  const fake = await startFakeHerdr({ respond: (request) => world.respond(request) });
+  world.emit = (frame) => fake.send(frame);
+  t.after(() => fake.stop());
+  world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, cwd: CWD });
+  const record = parentRecord({ host: hostName(), workspaceId: 'w1', bareModel: 'example-model-a' });
+  const far = fakeFar();
+  const base = deps(far, fakeTarget());
+  let exports = 0;
+  const broken: ParentCrossDeps = {
+    ...base,
+    clientFor: async () => new HerdrClient({ socketPath: fake.socketPath }),
+    endpointFor: (host) => {
+      const end = base.endpointFor(host);
+      if (host !== LOCAL_HOST) return end;
+      return { ...end, exportSession: async (ask) => {
+        exports += 1;
+        if (exports > 1) throw new Error('the session could not be read again');
+        return end.exportSession(ask);
+      } };
+    },
+  };
+  await assert.rejects(crossParent(broken, record.id, { machine: 'box', cwd: CWD }), /could not be read again.*Nothing was released/);
+  const after = readParent(record.id) as ParentRecord;
+  assert.notEqual(after.paneId, 'w1:p1', 'the session runs in a new pane here');
+  assert.ok(world.panes.get(after.paneId ?? '')?.agent);
+  assert.match(after.restartNotice?.text ?? '', /^This session started on model example-model-a\. That model came from its Bellwether record/);
 });
 
 // model: HRelease ran, so the source cannot undo; the mark and the failure line are what stays.

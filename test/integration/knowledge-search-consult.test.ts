@@ -175,7 +175,8 @@ test('an entry whose transcript has gone is marked not resumable, and a consulta
 
 test('a consultation starts the harness on the session, records the consulted stage, and leaves the description alone', async (t) => {
   const space = await room(t);
-  const before = entry(space);
+  const plain = entry(space);
+  const before = entry(space, { card: { ...plain.card, model: { provider: 'example-provider', model: 'example-model-a' } } });
   const lead = saveParent(emptyParent('claude-code', 'lead-session', space.root, { host: hostName(), machineId: localMachineId(), paneId: 'w74:p9' })).id;
 
   const consulted = await cli(space.home, ['consult', before.key, '--from', lead], { HERDR_SOCKET_PATH: space.fake.socketPath });
@@ -197,6 +198,7 @@ test('a consultation starts the harness on the session, records the consulted st
 
   assert.match(consulted.stdout, new RegExp(`^Consulted writer \\(${before.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\): started pi on session ${SESSION} in pane ${record.paneId}, tab [^ ]+(, workspace [^,]+)?, with --session `));
   assert.match(consulted.stdout, /The entry records a consulted stage for claude-code session lead-session \(claude-code-lead-session\) on /);
+  assert.match(consulted.stdout, /^.* started on model example-model-a of provider example-provider\. That model came from its Bellwether record/m, 'the reply says which model the consultation runs on');
   assert.match(consulted.stdout, /It is a consultation, not work: its turns leave the last working turn alone, and its report goes to nobody\./);
 
   const after = store().knowledge(before.key);

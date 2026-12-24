@@ -408,7 +408,7 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
   } catch (error) {
     // Nothing is released yet, so this session comes back where it was.
     if (stopped) {
-      await restartParent(client, parentId, {}, { paneGone: true, ...(record.label ? { label: record.label } : {}) }).catch((fault: unknown) => {
+      await restartParent(client, parentId, {}, { paneGone: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) }).catch((fault: unknown) => {
         log(`parent crossing: ${record.id} stopped, and starting it again here failed: ${(fault as Error).message}`);
       });
     }

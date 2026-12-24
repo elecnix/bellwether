@@ -124,7 +124,7 @@ export interface ResumeServiceOptions {
   reading?: () => Reading;
   git?: Git;
   /** Run the resume of a child as its holder's act. A test replaces it. */
-  resumeChild?: (parent: ParentRecord, child: ChildRecord) => Promise<{ paneId?: string; session?: string; text: string }>;
+  resumeChild?: (parent: ParentRecord, child: ChildRecord) => Promise<{ paneId?: string; session?: string; text: string; recordedModel?: string }>;
   /** Run the resume of a session's own record. A test replaces it. */
   resumeSession?: (record: ParentRecord) => Promise<{ paneId?: string; session?: string; text: string }>;
 }
@@ -240,12 +240,12 @@ export class ResumeService {
     const holder = readParent(holderId);
     if (!holder) return refuse('no parent record', `${holderId}, which holds ${held.child.name}, has no record on this machine now`);
     if (holder.id !== held.parent.id && held.archived) adoptArchived(holder, held.parent.id, held.child);
-    const started = await (this.options.resumeChild ?? ((owner, target) => this.resumeChildHere(owner, target)))(holder, held.child);
+    const { recordedModel, ...started } = await (this.options.resumeChild ?? ((owner, target) => this.resumeChildHere(owner, target)))(holder, held.child);
     const now = readParent(holder.id)?.children.find((entry) => entry.id === held.child.id) ?? held.child;
     const at = now.startedAt && now.startedAt >= asked ? now.startedAt : asked;
     if (now.session?.value) learnResumed(cardOfChild(now), parentRelater(holder), at, why, { launch: true });
     // The holder hears it from its spool, so a holder that runs nowhere now reads it when it comes back.
-    writeReport({ parentId: holder.id, childId: now.id, childName: now.name, status: 'progress', text: heldNotice(now.name, why, started.paneId), resumed: { childId: now.id, ...why, at } });
+    writeReport({ parentId: holder.id, childId: now.id, childName: now.name, status: 'progress', text: `${heldNotice(now.name, why, started.paneId)}${recordedModel ? ` ${recordedModel}` : ''}`, resumed: { childId: now.id, ...why, at } });
     this.firstMessage(requester.plugin, resolved.owner, request);
     return { outcome: 'resumed', ...started };
   }
@@ -316,10 +316,11 @@ export class ResumeService {
     return undefined;
   }
 
-  private async resumeChildHere(parent: ParentRecord, child: ChildRecord): Promise<{ paneId?: string; session?: string; text: string }> {
+  private async resumeChildHere(parent: ParentRecord, child: ChildRecord): Promise<{ paneId?: string; session?: string; text: string; recordedModel?: string }> {
     const result = await spawnResume(this.options.clientFor, parent.id, { target: child.id });
     const session = result.action === 'resumed' ? result.session.value : undefined;
-    return { ...(result.child.paneId ? { paneId: result.child.paneId } : {}), ...(session ? { session } : {}), text: `resumed ${result.child.name} under ${parent.id}${result.action === 'resumed' && result.recordedModel ? `. ${result.recordedModel}` : ''}` };
+    const recordedModel = result.action === 'resumed' ? result.recordedModel : undefined;
+    return { ...(recordedModel ? { recordedModel } : {}), ...(result.child.paneId ? { paneId: result.child.paneId } : {}), ...(session ? { session } : {}), text: `resumed ${result.child.name} under ${parent.id}${recordedModel ? `. ${recordedModel}` : ''}` };
   }
 
   private async resumeSessionHere(record: ParentRecord): Promise<{ paneId?: string; session?: string; text: string }> {

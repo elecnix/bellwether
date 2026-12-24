@@ -169,7 +169,7 @@ function landing(panes: { agentSessionId: string }[] = []): { service: ResumeSer
     reading: () => ({ at: 'now', load: 0.1 }),
     resumeChild: async (parent, target) => {
       children.push(`${parent.id}:${target.id}`);
-      return { paneId: 'w1:p9', text: 'resumed' };
+      return { paneId: 'w1:p9', text: 'resumed', recordedModel: 'worker started on model example-model-a.' };
     },
     resumeSession: async (record) => {
       sessions.push(record.id);
@@ -202,6 +202,7 @@ test('a person\'s answer brings a child back under its parent, which has not ret
   assert.equal(told?.childId, `c-live-${t}`);
   assert.deepEqual(told?.resumed, { childId: `c-live-${t}`, by: 'inbox', plugin: 'example-inbox', card: 'card-77', at: told?.resumed?.at });
   assert.match(told?.text ?? '', /came back as your child/);
+  assert.match(told?.text ?? '', /worker started on model example-model-a\.$/, 'the parent did not ask for the resume, so its notice says which model the child runs on');
   const stage = newestStage('claude', `sess-live-${t}`);
   assert.equal(stage?.['kind'], 'resumed');
   assert.equal(stage?.['address'], parentId);

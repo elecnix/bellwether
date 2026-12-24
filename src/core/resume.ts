@@ -477,7 +477,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     try {
       // A notice comes first, so the session reads where it is before the
       // task it did not take; both go as one message, so nothing lands between.
-      // A session that teleported itself has no reply to read, so its notice says when its model came from the record.
+      // A teleport's notice says when the model came from the record, because a session that teleported itself reads no reply.
       const told = options.notice === undefined ? undefined : [options.notice, recordedModelNote('This session', kind, launch)].filter(Boolean).join('\n\n');
       const text = told === undefined ? (next?.text ?? '') : next ? `${told}\n\n---\n\n${next.text}` : told;
       const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, ...(next ? { brief: next.brief } : {}), text, from: options.from ?? parent.id, inbox: options.inbox, fatal: requireHarness(kind).startupFatal, signal, detectWithinMs: options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, ...(options.notice === undefined ? {} : { notice: true as const }) });

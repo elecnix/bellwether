@@ -35,6 +35,9 @@ import { claudeHere, dir, harness, twoMachines, type TwoMachines } from '../fixt
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'crossing-daemon.ts');
 
+/** What each crossing daemon wrote to its log so far. */
+const logs = new Map<ChildProcess, string>();
+
 async function startCrossingDaemon(t: test.TestContext, w: TwoMachines): Promise<ChildProcess> {
   const socketPath = path.join(w.here.home, 'daemon.sock');
   const config = { socketPath, home: w.here.home, hereHerdr: w.here.herdr.socketPath, boxHerdr: w.box.herdr.socketPath };
@@ -42,6 +45,7 @@ async function startCrossingDaemon(t: test.TestContext, w: TwoMachines): Promise
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => {
     stderr += chunk.toString('utf8');
+    logs.set(child, stderr);
   });
   // The tree's removal stops this daemon before it removes anything, so the
   // order of the case's hooks cannot leave it writing under the root (#468).
@@ -165,14 +169,18 @@ test('stage 2: a daemon killed after the source tab closed and before the destin
   claudeHere(w, hereCwd);
   const boxCwd = dir(w.box.user, 'repo');
 
+  updateChild(w.parentId, 'child-worker', (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
   const { left, listed } = await interruptedMove(t, w, { on: 'box', methods: ['tab.create', 'workspace.create'] }, boxCwd);
   assert.ok(['stopped', 'recopied'].includes(left.moving?.stage ?? ''), `the move had stopped the source: ${left.moving?.stage}`);
   assert.equal(w.here.world.panes.has('w1:p3'), false, 'the source tab is closed');
   assert.match(listed, /^worker\t.*\tmoving to box since /m, 'a child that runs nowhere mid-move is moving, not exited');
 
-  await startCrossingDaemon(t, w);
+  const next = await startCrossingDaemon(t, w);
   await connectParent(t, w);
   await until('the next daemon to resume the child on the source', () => moveLog(w).some((line) => line['recovered'] === true));
+  await until('the daemon log to say where the model came from', () => /as the same child\. worker started on model example-model-a\. That model came from its Bellwether record/.test(logs.get(next) ?? ''));
   const after = record(w) as ChildRecord;
   assert.equal(after.moving, undefined);
   assert.equal(after.host, 'local');

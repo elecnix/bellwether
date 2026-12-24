@@ -13,9 +13,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { bellwetherHome, parentId as registryId } from '../../src/core/paths.ts';
-import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, mutateParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
-import { channelWords, restartParent, type RestartHooks } from '../../src/core/restart.ts';
+import { channelWords, restartNoticeTold, restartParent, type RestartHooks } from '../../src/core/restart.ts';
 import { channelMissingLines } from '../../src/core/channel-missing.ts';
 import { claudeMcpLogRoot, mcpLogDir, PLUGIN_FAILURE_WINDOW_MS } from '../../src/core/plugin-cache.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
@@ -106,6 +106,29 @@ test('a start Claude Code skipped Bellwether in goes once more after the window,
   assert.equal(outcome.channel?.connected, true);
   assert.match(channelWords(outcome), /skipped Bellwether's server at the first start, in pane w1:p7 .*recent failure cached.*its adapter said hello/);
   assert.equal(readParent(parentId)?.channelMissing, undefined);
+});
+
+for (const told of [false, true]) test(`a second start keeps what the first one changed, ${told ? 'and says it once to a session that read it between them' : 'and never calls its model a recorded one'}`, async (t) => {
+  const { client, fake, parentId, cwd } = await rig(t);
+  mutateParent(parentId, (record) => {
+    record.route = { name: 'example-router', tier: 'example-deep' };
+  });
+  let hellos = 0;
+  const sessionHello: RestartHooks['sessionHello'] = (_id, signal) => {
+    hellos += 1;
+    if (hellos > 1) return Promise.resolve(true);
+    setTimeout(() => {
+      if (told) restartNoticeTold(parentId);
+      skippedInTranscript(cwd, Date.now() - PLUGIN_FAILURE_WINDOW_MS + 1_500);
+    }, 100);
+    return new Promise((resolve) => signal.addEventListener('abort', () => resolve(false), { once: true }));
+  };
+  await restartParent(client, parentId, hooks(sessionHello), { waitForPlugins: true, tellsSession: true, change: { via: 'none' }, nudge: 'Carry on.' });
+  assert.equal(harnessStarts(fake).length, 2, 'the session started twice');
+  const text = readParent(parentId)?.restartNotice?.text ?? '';
+  assert.doesNotMatch(text, /came from its Bellwether record/, 'the model came from leaving the route');
+  if (told) assert.equal(text, 'Carry on.');
+  else assert.match(text, /it ran on route example-router at tier example-deep[^]*Carry on\.$/);
 });
 
 test('a skip that outlives the second start goes on the record, the reply and doctor', async (t) => {

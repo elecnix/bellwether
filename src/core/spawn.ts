@@ -978,9 +978,10 @@ export function subjectOf(child: ChildRecord): LaunchSubject {
 
 /** Whether a bare start takes its model from the record: the call names none, and the record holds one the start may use. */
 export function replaysModel(child: LaunchSubject, change: RouteChange): boolean {
-  if (change.model || change.provider) return false;
+  if (change.model) return false;
+  if (requireHarness(child.kind).chosenBy === 'pair') return !change.provider && child.model !== undefined;
   // A single model recorded beside a route is from before that route, so no start replays it.
-  return requireHarness(child.kind).chosenBy === 'pair' ? child.model !== undefined : !child.route && child.bareModel !== undefined;
+  return !child.route && child.bareModel !== undefined;
 }
 
 /**

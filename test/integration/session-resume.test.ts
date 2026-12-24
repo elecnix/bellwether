@@ -16,7 +16,7 @@ import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
 import { goneSessionLines, herdrView } from '../../src/core/pane-fate.ts';
 import { parentId as registryId } from '../../src/core/paths.ts';
-import { emptyParent, listParents, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { resumeSession } from '../../src/core/session-resume.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -206,6 +206,9 @@ test('a resume takes the folder the session runs in, when its record names one t
   // A record adopted from another machine keeps that machine's folder.
   const elsewhere = path.join(root, 'linux-folder-that-is-gone');
   const id = saveParent(emptyParent('pi', session, elsewhere, { host: hostName(), paneId: 'w74:p2', workspaceId: 'w74' })).id;
+  mutateParent(id, (record) => {
+    record.model = { provider: 'example-provider', id: 'example-model-a', source: 'caller' };
+  });
   const real = folder(root, 'the-real-folder');
 
   await assert.rejects(resumeSession(rig.client, id, {}, { cwd: path.join(root, 'no-such-folder') }), /--cwd names .*no-such-folder, and this machine has no such folder/);
@@ -213,6 +216,7 @@ test('a resume takes the folder the session runs in, when its record names one t
 
   const text = await resumeSession(rig.client, id, {}, { cwd: real });
   assert.match(text, new RegExp(`Resumed session ${id} in folder ${real.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(text.split('\n')[0] ?? '', /started on model example-model-a of provider example-provider\. That model came from its Bellwether record/, 'on the first line, which is all a plugin gets');
   assert.equal(readParent(id)?.cwd, real, 'the record keeps the folder it was given');
 });
 

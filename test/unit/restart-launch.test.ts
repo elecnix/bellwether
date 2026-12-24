@@ -46,6 +46,7 @@ test('a start says when its model came from the record, and never when the call 
   assert.match(said({ bareModel: BARE_MODEL }, {}) ?? '', new RegExp(`^scout started on model ${BARE_MODEL}, Claude Code's own default\\. That model came from its Bellwether record`));
   assert.match(said({ kind: 'pi', model: { provider: 'example-provider', id: 'example-kept' } }, {}) ?? '', /on model example-kept of provider example-provider\. .* call agent_restart with provider and model\.$/);
   assert.equal(said({ bareModel: 'example-kept' }, { model: 'example-small' }, { ...BARE, harnessModel: 'example-small' }), undefined, 'the call named it');
+  assert.match(said({ bareModel: 'example-kept' }, { provider: 'example-provider' }) ?? '', /on model example-kept\./, 'a provider names no model for a harness that takes none, so the record still picks it');
   assert.equal(said({}, {}), undefined, 'no model on the line');
   assert.equal(said({ route: { name: 'example-router' }, bareModel: 'example-old' }, { via: 'none' }), undefined, 'leaving a route takes the default now, not from the record');
 });

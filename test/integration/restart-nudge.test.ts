@@ -279,7 +279,7 @@ test('a child that restarts itself is nudged once the act brings it back', async
   assert.equal(child.restartNudge, undefined, 'the request is answered, and its nudge with it');
 });
 
-test('a child that restarts itself on the model its record keeps reads that with its nudge', async (t) => {
+for (const nudge of [undefined, false] as const) test(`a child that restarts itself on the model its record keeps reads that ${nudge === false ? 'with nudge false too' : 'with its nudge'}, in one message`, async (t) => {
   isolate(t, 'bellwether-nudge-');
   const rig = await herdr(t);
   const id = parent('nudge-self-model');
@@ -287,14 +287,14 @@ test('a child that restarts itself on the model its record keeps reads that with
   liveWorker(rig.world, 'working');
   const inbox = fakeInbox(DELIVERED);
   const { tool, jobs } = context(id, rig, { inbox });
-  await tool('agent_restart', {}, { childId: 'child-worker', paneId: 'w1:p3' });
+  await tool('agent_restart', nudge === false ? { nudge } : {}, { childId: 'child-worker', paneId: 'w1:p3' });
   await rig.fake.waitFor('events.subscribe');
   setStatus(rig, 'w1:p3', 'idle');
   await until('the deferred act', () => !jobs.has('child:child-worker'));
-  assert.equal(inbox.calls.length, 1, 'one message carries both');
+  assert.equal(inbox.calls.length, 1);
   const text = inbox.calls[0]?.message.text ?? '';
-  assert.match(text, /^worker started on model example-model-a\. That model came from its Bellwether record/);
-  assert.ok(text.endsWith(`\n\n${RESTART_NUDGE}`), text);
+  assert.match(text, /^This session started on model example-model-a\. That model came from its Bellwether record/);
+  assert.equal(text.endsWith(`\n\n${RESTART_NUDGE}`), nudge !== false, text);
 });
 
 test('a self-restart with nudge false keeps that on its request, and a daemon that arms it again sends nothing', async (t) => {

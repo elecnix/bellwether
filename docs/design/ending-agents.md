@@ -18,7 +18,7 @@ Slice 6 is the first to use the proof. With it, the README or a docs page it lin
 
 | Still on today's path | Missing | Slices it waits for |
 |---|---|---|
-| codex, omp, kilo, cline | handshake, detection, SIGTERM, resume. Not installed on the machines measured here. Until then a restart closes the old pane with the session as its proof, and a stop or a move closes the whole tab | 6 to 10 |
+| codex, omp, kilo, cline | handshake, detection, SIGTERM, resume. Not installed on the machines measured here. Until then a restart takes the pane where herdr reports the child's session, or the recorded pane when herdr reports it in none. It closes that pane without checking which agent runs there, and the whole tab as long as [#998](https://github.com/elecnix/bellwether/issues/998) is open. A stop or a move closes the whole tab | 6 to 10 |
 | opencode | SIGTERM in a turn, and what to do with the server that goes on running. Its screen can't use a scripted model | 6 to 10 |
 | macOS, every harness | start time finer than a second, a peer's pid without `ss`, R4's session and tty check, `exec` keeping pid and start time | 2 to 10 |
 | A far machine with an older Bellwether | a daemon there that knows the look of R5. Only the start line keeps today's check, and a signal or a close refuses | an update there |
@@ -408,8 +408,8 @@ In each slice, "Red" lists its test cases ("red" as in red, green, refactor).
 
 | Slice | Done | Next step, or what to settle first |
 |---|---|---|
-| 0 | not merged | its own pull request |
-| 1 | the spec and this page | - |
+| 0 | not merged | its own pull request, then one for [#998](https://github.com/elecnix/bellwether/issues/998) |
+| 1 | the spec and this page, merged | - |
 | 2 | code and tests written, not merged | the related tests, a review |
 | 3 | - | its first red test |
 | 4 | - | the lab run with a restart of herdr, and two rules for older installs |
@@ -424,12 +424,12 @@ In each slice, "Red" lists its test cases ("red" as in red, green, refactor).
 
 | Slice | What it gives you | What to do by hand until then |
 |---|---|---|
-| 0 | A failed start or a restart leaves the other panes in the child's tab open | Keep your own panes out of a child's tab |
+| 0 | A failed start leaves the other panes in the child's tab open | Keep your own panes out of a child's tab |
 | 2 | A start refuses when a program or a busy shell has the pane, and types nothing | Don't run your own programs in a child's pane, above all right before a restart |
 | 3 | A failed start tells you when it left an agent running | After a failed start, look in herdr for an agent it left behind |
 | 4 | A child whose pane you moved stays on the list as running | Don't move a child's pane. If you did, look in herdr whether the child still runs before you resume it |
 | 5 | You can confirm that a process is your child, such as one you resumed by hand. On its own it doesn't make any act safer | Resume a child through Bellwether, not by hand |
-| 6 | Restarting a child no longer ends another agent, and the start line doesn't go to one | Before a restart, look whether the pane still holds your child |
+| 6 | Restarting a child no longer ends another agent, and the start line doesn't go to one | Before a restart, look whether the pane still holds your child. As long as [#998](https://github.com/elecnix/bellwether/issues/998) is open, look at every pane in its tab, because a restart can close all of it |
 | 7 | Stopping a child ends that child alone. Bellwether doesn't close its pane while something else is in it | Before a stop, look at the whole tab, because a stop closes all of it. Wait for a resume, a restart or a move to finish before you stop its child ([#988](https://github.com/elecnix/bellwether/issues/988)) |
 | 8 | The same for a stop of a child on another machine | Look at the child's tab on that machine before you stop it |
 | 9 | Moving a child ends that child alone, and closes its old pane once it is empty, apart from jobs you accepted to lose | Before a move, look at every pane in your child's tab |
@@ -440,7 +440,7 @@ In each slice, "Red" lists its test cases ("red" as in red, green, refactor).
 - A slice that reads a pane, a socket or a process has at least one test through the real daemon entry point. The daemon's own herdr client isn't built like a test's client, so a unit test can pass on code that never works in a daemon.
 - herdr servers reuse the same pane ids. So Bellwether compares the server together with the pane, and never the pane id alone.
 
-0. The undo of a failed start, and a restart, close the pane and not the tab.
+0. The undo of a failed start closes the pane and not the tab. After it, a pull request of its own does the same for a restart of any kind of child ([#998](https://github.com/elecnix/bellwether/issues/998)).
 
 1. The model.
 
@@ -468,7 +468,7 @@ In each slice, "Red" lists its test cases ("red" as in red, green, refactor).
 
    - *To settle first.* A parent restart without a route goes through `agent.start` (`startParentSession` in `restart.ts`), whether it keeps the pane or opens a new tab. So this slice changes parents. Their wait drops from 60 s to 30 s, after the old session has already quit.
 
-3. Handshake and record, plus `abandon`. The failed start also reports its process. When Bellwether can't tell whether the undone pane has closed, the record stays. No act uses the proof yet. Links [#980](https://github.com/elecnix/bellwether/issues/980). Red:
+3. Handshake and record, plus `abandon`. The failed start also reports its process. The record stays when the undo leaves the pane open, or when Bellwether can't tell whether the pane has closed. No act uses the proof yet. Links [#980](https://github.com/elecnix/bellwether/issues/980). Red:
 
    - the line run again
 
@@ -483,6 +483,8 @@ In each slice, "Red" lists its test cases ("red" as in red, green, refactor).
    - a daemon that stops in between
 
    - an agent left behind by a failed start. If this case fails on main, it gets its issue then.
+
+   - a scheduled job whose failed start left its pane open: the record stays, so a later tick finds that child and doesn't start a second agent ([#1002](https://github.com/elecnix/bellwether/issues/1002))
 
 4. Pane identity. One function says for a pane: there, closed or can't tell. It asks `pane.get` for the stored id on the herdr server that ran at the start, and checks that server's identity before and after. A pane missing from a list doesn't count as closed. The record gets the server's identity at every start.
 
@@ -555,9 +557,11 @@ In each slice, "Red" lists its test cases ("red" as in red, green, refactor).
 
    - *To settle first.* When two records join, `pending` counts as no proof.
 
-6. Child restart, and R7 for it. It merges with the scope line in the README or docs, and in the release note. Red:
+6. Child restart, and R7 for it. A restart of an exited child spares the agent that now runs in its old pane ([#992](https://github.com/elecnix/bellwether/issues/992)). It merges with the scope line in the README or docs, and in the release note. Red:
 
    - a stranger that opened the child's session, with and without a fork before
+
+   - an exited child whose pane id herdr has given to another agent's pane, here and on another machine ([#992](https://github.com/elecnix/bellwether/issues/992))
 
    - a child whose pane a person has moved: the restart takes that pane and doesn't refuse
 

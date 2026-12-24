@@ -253,3 +253,33 @@ test('a child on another machine compacts itself: the parent records the request
   assert.equal(child().compactTell, undefined);
   assert.equal(calls(space.far, 'agent.prompt').length, 1, 'the nudge was pushed, never typed');
 });
+
+test('a relay that drops while the far machine compacts leaves the result unknown, and the child still reads a message', async (t) => {
+  const space = await room(t);
+  const cwd = child().cwd ?? '/far/work';
+  const messages: string[] = [];
+  const session = await inHome(space.childHome, () =>
+    DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd, host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, childId: CHILD_ID, reportsTo: PARENT_ID, accepts: ['message'] }, { socketPath: path.join(space.childHome, 'daemon.sock'), home: space.childHome }),
+  );
+  space.closers.push(() => session.close());
+  session.onMessage((message) => {
+    messages.push(message.text);
+    void session.messageAck(message.id, 'read', { via: 'claude-channel' });
+  });
+  // The connection dies as the daemon there types /compact, which the session takes: it compacts, and its answer is lost.
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) => {
+    if (request.method === 'agent.prompt') void space.ssh.drop();
+    return answer(request);
+  };
+  await session.tool('agent_compact', {});
+  space.world.panes.get(PANE)!.agent_status = 'idle';
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'idle' } });
+  const stalled = await until('the request to end', () => child().compactStalled);
+  assert.match(stalled.reason, /connection to machine child-box/, stalled.reason);
+  await until('the message to reach the child once the relay is back', () => (messages.length ? messages : undefined));
+  assert.equal(messages.length, 1);
+  assert.doesNotMatch(messages[0] ?? '', /did not run/, messages[0]);
+  assert.match(messages[0] ?? '', /has an unknown result/, messages[0]);
+  assert.equal(calls(space.far, 'agent.prompt').length, 1, '/compact was typed once');
+});

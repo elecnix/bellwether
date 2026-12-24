@@ -650,10 +650,16 @@ export class RelayLinks {
     // The act there types or asks the extension, and waits for the proof in the transcript.
     const timeoutMs = COMPACT_ACT_BOUND_MS + this.readTimeoutMs;
     const text = await this.ask(host, 'relay-compact', (id) => ({ type: 'relay-compact', id, parentId: ask.parentId, childId: ask.childId, name: ask.name, kind: ask.kind, paneId: ask.paneId, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.session ? { session: ask.session } : {}), ...(ask.instructions ? { instructions: ask.instructions } : {}) }), timeoutMs);
-    const answer = JSON.parse(text) as Partial<RelayCompactAnswer>;
+    let answer: Partial<RelayCompactAnswer> = {};
+    try {
+      answer = (JSON.parse(text) ?? {}) as Partial<RelayCompactAnswer>;
+    } catch {
+      // An answer nobody can read says as little as none, so it takes the throw below.
+    }
     if (answer.compacted === true && typeof answer.at === 'string' && answer.at) return { compacted: true, at: answer.at };
     if (answer.compacted === false && typeof answer.reason === 'string' && answer.reason) return { compacted: false, reason: answer.reason };
-    throw new Error(`machine ${host} answered the compaction without a boundary or a reason`);
+    // The act there ran to some end that this answer does not name.
+    throw new RelayAnswerLost(`machine ${host} answered the compaction without a boundary or a reason`);
   }
 
   /**

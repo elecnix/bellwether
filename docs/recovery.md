@@ -196,6 +196,8 @@ A draft in the box refuses the request, and the draft stays as it was. A pi sess
 
 Bellwether reports a compaction only when a new compaction entry appears in the session's transcript. It waits up to five minutes for one. A parent hears how the compaction of a child ended as an event. A session whose own compaction failed reads why in its next message. After a compaction, the session reads `Your session was compacted. Please continue.` unless the call passes `nudge: false` or other words in `nudge_text`.
 
+Sometimes Bellwether asks a session to compact and never sees the result. The connection to another machine can drop before the answer comes back, for example, or five minutes can pass with no new entry. The session may have compacted, so Bellwether says that the compaction `has an unknown result`, in the event and in `bellwether doctor`. Check the session's context or transcript first, and compact it again only if it did not compact. The session gets a message with the same news and the words `Please continue.`, unless the call passed `nudge: false`. A compaction that Bellwether knows never happened still says `did not run`.
+
 A child on another machine compacts too, through the daemon on that machine. When such a child calls `agent_compact` for itself, the request goes to its parent's daemon, which holds the child's record. `bellwether doctor` shows the request until that daemon takes it.
 
 ## A session that herdr moved

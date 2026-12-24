@@ -19,10 +19,12 @@ import { DAEMON_PROTOCOL } from '../../src/daemon/protocol.ts';
 import { startDaemon, type ParentService } from '../../src/daemon/server.ts';
 import { describeUpgrade, gatherUpgrade } from '../../src/daemon/upgrade-status.ts';
 import { emptyParent, listParents, saveParent } from '../../src/core/registry.ts';
+import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { PI_EXTENSION_ENV, piExtensionEntry, standDown } from '../../src/core/pi-extension.ts';
 import { BELLWETHER_VERSION } from '../../src/core/version.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { daemonsUnder, stopDaemonsUnder } from '../fixtures/daemons.ts';
+import { fakeGit } from '../fixtures/fake-git.ts';
 import { makeInstall } from '../fixtures/installs.ts';
 import { tree } from '../fixtures/tree.ts';
 
@@ -194,6 +196,144 @@ test('a draining daemon answers its calls in flight, takes no new connection, an
   assert.equal(await inFlight, 'the spawn finished');
   await daemon.whenClosed();
   assert.equal(readLock(machine.home), undefined, 'the lock is released for the next daemon');
+});
+
+test("a draining daemon finishes a retirement a parent's daemon on another machine asked for, answers it, and then exits", async (t) => {
+  const machine = space(t);
+  const git = fakeGit();
+  git.add('/far/repo/feat-x', { repo: '/far/repo/main', branch: 'feat-x' });
+  git.merged.add('/far/repo/main:feat-x');
+  let inspecting = false;
+  let release: () => void = () => {};
+  const blocked = new Promise<void>((resolve) => (release = resolve));
+  git.override.inspect = async (dir) => {
+    inspecting = true;
+    await blocked;
+    delete git.override.inspect;
+    return git.inspect(dir);
+  };
+  const daemon = await startDaemon({ socketPath: machine.socket, home: machine.home, retireOps: git });
+  t.after(() => daemon.close());
+  t.after(() => release());
+
+  const net = await import('node:net');
+  let answered = '';
+  const relay = net.createConnection(machine.socket);
+  relay.on('data', (chunk) => (answered += chunk.toString('utf8')));
+  relay.on('error', () => {});
+  t.after(() => void relay.destroy());
+  relay.write(`${JSON.stringify({ type: 'relay-retire', id: 'far-1', parentId: 'p1', childId: 'c1', dir: '/far/repo/feat-x', requestId: 'rq-1' })}\n`);
+  await until(() => (inspecting ? true : undefined), 'the retirement to start');
+
+  await new Promise<void>((resolve) => {
+    const drain = net.createConnection(machine.socket);
+    drain.resume();
+    drain.once('connect', () => drain.end('{"type":"drain"}\n'));
+    drain.once('close', () => resolve());
+  });
+  await until(() => (daemon.draining ? true : undefined), 'the drain to start');
+  // The drain reads its count every 20 ms, so several reads pass here.
+  await delay(200);
+  assert.equal(daemon.closed, false, 'the daemon waits for the retirement in flight');
+  assert.deepEqual(git.calls, [], 'the retirement is still at its first check');
+
+  release();
+  await daemon.whenClosed();
+  await until(() => (answered.includes('\n') ? true : undefined), 'the answer to the retirement');
+  const reply = JSON.parse(answered.trim()) as { type: string; id: string; text: string };
+  assert.deepEqual([reply.type, reply.id, (JSON.parse(reply.text) as { outcome: string }).outcome], ['result', 'far-1', 'removed']);
+  assert.equal(readLock(machine.home), undefined, 'the lock is released for the next daemon');
+});
+
+/** One raw connection to the daemon, as a relay bridge opens it, with the lines it answered. */
+async function rawPeer(t: { after: (fn: () => void) => void }, socketPath: string): Promise<{ send(request: Record<string, unknown>): void; answers(): Record<string, unknown>[] }> {
+  const net = await import('node:net');
+  let heard = '';
+  const peer = net.createConnection(socketPath);
+  peer.on('data', (chunk) => (heard += chunk.toString('utf8')));
+  peer.on('error', () => {});
+  t.after(() => void peer.destroy());
+  return {
+    send: (request) => void peer.write(`${JSON.stringify(request)}\n`),
+    answers: () => heard.split('\n').slice(0, -1).map((line) => JSON.parse(line) as Record<string, unknown>),
+  };
+}
+
+test('a relay message that waits for a session to connect does not hold a drain, because no session can reach a draining daemon', async (t) => {
+  const machine = space(t);
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'c1', name: 'worker', kind: 'claude', parentId: 'p1', cwd: '/work', registeredAt: new Date().toISOString() });
+  const daemon = await startDaemon({ socketPath: machine.socket, home: machine.home, sessionWaitMs: 15_000 });
+  t.after(() => daemon.close());
+  const peer = await rawPeer(t, machine.socket);
+  peer.send({ type: 'relay-message', id: 'm1', parentId: 'p1', childId: 'c1', awaitSession: true, hold: true, message: { id: 'm1', from: 'parent', text: 'the brief', at: new Date().toISOString() } });
+  // The same connection answers a ping after it took the message, so the wait has begun.
+  peer.send({ type: 'relay-ping', id: 'ping' });
+  await until(() => (peer.answers().some((answer) => answer['id'] === 'ping') ? true : undefined), 'the ping behind the message');
+  const drainedAt = Date.now();
+  peer.send({ type: 'drain' });
+  await daemon.whenClosed();
+  assert.ok(Date.now() - drainedAt < 10_000, `the drain closed after ${Date.now() - drainedAt} ms, so it waited for the session`);
+});
+
+test("a draining daemon waits for a connected session to answer a relay message, and hands the answer back", async (t) => {
+  const machine = space(t);
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'c1', name: 'worker', kind: 'pi', parentId: 'p1', cwd: '/work', registeredAt: new Date().toISOString() });
+  const daemon = await startDaemon({ socketPath: machine.socket, home: machine.home, messageAckMs: 30_000 });
+  t.after(() => daemon.close());
+  const session = await rawPeer(t, machine.socket);
+  session.send({ type: 'hello', protocol: DAEMON_PROTOCOL, client: 'test', parent: { ...parent('child-session', machine.herdr), childId: 'c1', depth: 1, accepts: ['message'] } });
+  await until(() => session.answers().find((answer) => answer['type'] === 'hello'), 'the child session to connect');
+  const peer = await rawPeer(t, machine.socket);
+  peer.send({ type: 'relay-message', id: 'm1', parentId: 'p1', childId: 'c1', message: { id: 'm1', from: 'parent', text: 'carry on', at: new Date().toISOString() } });
+  await until(() => session.answers().find((answer) => answer['type'] === 'message'), 'the message to reach the session');
+
+  // A drain ends the connection it came on, so it takes one of its own.
+  (await rawPeer(t, machine.socket)).send({ type: 'drain' });
+  await until(() => (daemon.draining ? true : undefined), 'the drain to start');
+  await delay(200);
+  assert.equal(daemon.closed, false, 'the daemon waits for the session to answer the message');
+
+  session.send({ type: 'message-ack', id: 'm1', outcome: 'queued' });
+  await daemon.whenClosed();
+  const answer = await until(() => peer.answers().find((entry) => entry['id'] === 'm1'), 'the answer to the message');
+  assert.equal((JSON.parse(answer['text'] as string) as { delivered: boolean }).delivered, true);
+});
+
+test('a draining daemon finishes a retirement that a forwarded request started and nobody waits for', async (t) => {
+  const machine = space(t);
+  let release: () => void = () => {};
+  const retired = new Promise<void>((resolve) => (release = resolve));
+  let started = '';
+  const service: ParentService = {
+    tool: async () => 'quick',
+    markRead: () => {},
+    onEvents: () => {},
+    pending: () => [],
+    watchPane: () => () => {},
+    retire: (childId) => {
+      started = childId;
+      return retired;
+    },
+    stop: () => {},
+  };
+  const gone = { ...child('c0ffee0000000002', 'far-job'), host: 'child-box', cwd: '/far/wt', ownsWorktree: true, exitedAt: new Date().toISOString() } as ChildRecord;
+  const record = emptyParent('pi', 'session', '/tmp', { host: 'machine', depth: 0, children: [gone] });
+  saveParent(record);
+  const daemon = await startDaemon({ socketPath: machine.socket, home: machine.home, factory: () => service, retireOps: fakeGit() });
+  t.after(() => daemon.close());
+  t.after(() => release());
+  machine.track(await DaemonClient.connect(parent('session', machine.herdr), { home: machine.home, socketPath: machine.socket, spawn: false }));
+  const peer = await rawPeer(t, machine.socket);
+  peer.send({ type: 'relay-forward', id: 'f1', origin: 'child-box', report: { receipt: 'r1', childId: gone.id, parentId: record.id, status: 'progress', text: '', at: new Date().toISOString(), retire: { reason: 'merged' } } });
+  await until(() => peer.answers().find((answer) => answer['id'] === 'f1'), 'the answer to the forward');
+  assert.equal(started, gone.id, JSON.stringify(peer.answers()));
+
+  peer.send({ type: 'drain' });
+  await until(() => (daemon.draining ? true : undefined), 'the drain to start');
+  await delay(200);
+  assert.equal(daemon.closed, false, 'the daemon waits for the retirement the forward started');
+  release();
+  await daemon.whenClosed();
 });
 
 test('a hand-over goes ahead after a crash on either side', async (t) => {

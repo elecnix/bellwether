@@ -516,6 +516,8 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
     machineId: undefined,
     paneId: undefined,
     workspaceId: undefined,
+    // It names a pane of the machine the session left, and the start here would ask this machine's herdr about it.
+    restartFailed: undefined,
     crossing: { stage: 'taken', from: list.record.host, at: new Date().toISOString(), daemon: DAEMON_INSTANCE, machines: list.machines },
     movedFrom: { host: list.record.host, ...(list.record.machineId ? { machineId: list.record.machineId } : {}), at: new Date().toISOString() },
     updatedAt: new Date().toISOString(),
@@ -523,8 +525,6 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
   delete record.releasedAt;
   delete record.releasedTo;
   delete record.parentCrossingFailed;
-  // It names a pane of the machine the session left, and the start here would ask this machine's herdr about it.
-  delete record.restartFailed;
   // The staged files land where this machine's daemon reads them.
   landCrossFiles(list);
   saveParent(record);

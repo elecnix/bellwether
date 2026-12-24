@@ -304,9 +304,9 @@ export function remoteOps(resolve: MachineResolver = resolveMachine, options: Ss
       const result = await runRemoteBellwether(profile.target, routeFlags(host, request), options);
       return routeFromAnswer(profile.target, host, readRouteAnswer(result.stdout), result.code, describeFailure(profile.target, result));
     },
-    async mainWorktree(host, dir) {
+    async mainWorktree(host, dir, shared = []) {
       const profile = await resolve(host);
-      const result = await runRemoteBellwether(profile.target, ['relay-worktree', '--cwd', dir], options);
+      const result = await runRemoteBellwether(profile.target, ['relay-worktree', '--cwd', dir, ...(shared.length ? ['--shared', JSON.stringify(shared)] : [])], options);
       if (result.code !== 0) throw new Error(describeFailure(profile.target, result));
       return readMainWorktreeAnswer(profile.target, result.stdout);
     },

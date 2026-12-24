@@ -57,7 +57,7 @@ test('a claim covers the worktree it was made for and every folder in it, and no
   // A claimed directory that is gone proves nothing about the repository around it.
   assert.equal(claimCovers({ host: LOCAL_HOST, cwd: path.join(repo, 'gone') }, repo), false);
   assert.equal(claimCovers({ host: LOCAL_HOST }, repo), false);
-  // Another machine's disk is out of sight.
+  // Another machine's disk is out of sight, so a path below the claimed one counts.
   assert.equal(claimCovers({ host: 'box', cwd: '/w/feat' }, '/w/feat/sub'), true);
   assert.equal(claimCovers({ host: 'box', cwd: '/w/feat' }, '/w/main'), false);
 });

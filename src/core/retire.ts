@@ -25,7 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ChildBusyError, withChildLock } from './child-lock.ts';
 import { departuresOf, dropDeparture } from './departures.ts';
-import { LOCAL_HOST, hostOf } from './machine.ts';
+import { LOCAL_HOST, hostOf, machineNames } from './machine.ts';
 import { bellwetherHome } from './paths.ts';
 import { RelayAnswerLost } from './relay-answer.ts';
 import { listRelayRecords } from './relay-records.ts';
@@ -193,17 +193,25 @@ export interface MainWorktree {
   why: string;
 }
 
-/** Ask the machine that holds a directory whether it sits in a main worktree: that machine's own git answers. */
-export type FarMainWorktree = (host: string, dir: string) => Promise<MainWorktree | undefined>;
+/**
+ * Ask the machine that holds a directory whether it sits in a main worktree:
+ * that machine's own git answers. `shared` names directories there the child
+ * may not claim whatever git shows, because it left them as not its own.
+ */
+export type FarMainWorktree = (host: string, dir: string, shared?: readonly string[]) => Promise<MainWorktree | undefined>;
 
 /**
  * The main worktree a directory sits in, by the judgment retirement itself
  * makes, or undefined for a linked worktree and for a directory in no
  * worktree at all. Throws when git gave no answer, because "could not tell"
- * is not "no".
+ * is not "no". A child that switched branches in a shared checkout took away
+ * the one sign git had, so a directory in the worktree of a `shared` one
+ * counts as main too (issue #939).
  */
-export async function mainWorktreeAt(dir: string, ops: Pick<RetireOps, 'inspect'> = realRetireOps()): Promise<MainWorktree | undefined> {
-  const facts = await ops.inspect(dir);
+export async function mainWorktreeAt(dir: string, shared: readonly string[] = []): Promise<MainWorktree | undefined> {
+  const left = shared.find((entry) => sameWorktree(entry, dir));
+  if (left) return { worktree: worktreeRootOf(dir) ?? dir, why: 'the child left it before as a directory that was not its own' };
+  const facts = await realRetireOps().inspect(dir);
   if (!('error' in facts)) return facts.main ? { worktree: facts.worktree, why: facts.main } : undefined;
   if (facts.noWorktree) return undefined;
   throw new Error(`git could not say whether ${dir} is a main worktree: ${facts.error.split('\n')[0]}`);
@@ -243,27 +251,27 @@ export async function refuseMainClaim(claim: { name: string; verb: 'started' | '
  * and so does a directory nobody could check: a claim that is lost leaves a
  * directory behind, and a wrong one can remove a shared checkout. A child that
  * comes back to a place it left as its own takes that claim up again, under
- * the same check. One that comes back to a place it left as not its own never
- * does: it may have switched branches there, so git no longer shows the
- * checkout as shared. A child with no claim to carry asks nothing.
+ * the same check. A worktree it left as not its own never takes a claim: the
+ * child may have switched branches there, so git no longer shows the checkout
+ * as shared. A child with no claim to carry asks nothing.
  */
 export async function crossingClaim(child: Pick<ChildRecord, 'ownsWorktree' | 'departures' | 'movedFrom'>, to: { host: string; dir?: string | undefined }, far?: FarMainWorktree): Promise<CrossingClaim> {
   const left = ownsWorktree(child);
   const { host, dir } = to;
-  const known = dir === undefined ? undefined : departuresOf(child).find((entry) => entry.host === host && entry.cwd !== undefined && path.resolve(entry.cwd) === path.resolve(dir));
-  if (!dir || (!left && known?.owned !== true)) return { left, kept: false };
+  const there = departuresOf(child).filter((entry) => machineNames.same(entry.host, host) && entry.cwd !== undefined);
+  if (!dir || (!left && !there.some((entry) => entry.owned === true && path.resolve(entry.cwd as string) === path.resolve(dir)))) return { left, kept: false };
+  const shared = there.filter((entry) => entry.owned !== true).map((entry) => entry.cwd as string);
   const on = host === LOCAL_HOST ? '' : ` on machine ${host}`;
-  if (known && known.owned !== true) return { left, kept: false, dropped: `the record says ${dir}${on} was not the child's own worktree when the child left it at ${known.at}` };
   let main: MainWorktree | undefined;
   try {
     if (!path.isAbsolute(dir)) throw new Error('it is not an absolute path');
     if (host !== LOCAL_HOST && !far) throw new Error('this session holds no connection to that machine');
-    main = host === LOCAL_HOST ? await mainWorktreeAt(dir) : await far?.(host, dir);
+    main = host === LOCAL_HOST ? await mainWorktreeAt(dir, shared) : await far?.(host, dir, shared);
   } catch (error) {
     return { left, kept: false, dropped: `Bellwether could not check that ${dir}${on} is not a repository's main worktree: ${(error as Error).message.replace(/[.\s]*$/, '')}` };
   }
   if (!main) return { left, kept: true };
-  return { left, kept: false, dropped: `${dir} is in the repository's main worktree ${main.worktree} (${main.why})${on}, which other sessions share` };
+  return { left, kept: false, dropped: `${dir} is in the repository's main worktree ${main.worktree}${on}, which other sessions share (${main.why})` };
 }
 
 /**
@@ -298,6 +306,15 @@ function worktreeRootOf(dir: string): string | undefined {
   }
 }
 
+/** Whether two directories on this machine are one, or sit in one worktree. A linked worktree nested in another is a worktree of its own. */
+export function sameWorktree(a: string, b: string): boolean {
+  if (realpath(a) === realpath(b)) return true;
+  // Without the directory, the walk up from its path would find whichever repository surrounds it.
+  if (!fs.existsSync(a) || !fs.existsSync(b)) return false;
+  const root = worktreeRootOf(a);
+  return root !== undefined && root === worktreeRootOf(b);
+}
+
 /**
  * Whether a claim still holds for the directory a person reopened the child's
  * session in (issue #939). A folder of the claimed worktree is the same place.
@@ -310,10 +327,7 @@ export function claimCovers(child: Pick<ChildRecord, 'host' | 'cwd'>, dir: strin
   if (!claimed) return false;
   if (path.resolve(claimed) === path.resolve(dir)) return true;
   if (hostOf(child) !== LOCAL_HOST) return inside(path.resolve(dir), path.resolve(claimed));
-  // Without the claimed directory, the walk up from its path would find whichever repository surrounds it.
-  if (!fs.existsSync(claimed)) return false;
-  const root = worktreeRootOf(claimed);
-  return root === undefined ? worktreeRootOf(dir) === undefined && inside(realpath(dir), realpath(claimed)) : worktreeRootOf(dir) === root;
+  return sameWorktree(claimed, dir) || (worktreeRootOf(claimed) === undefined && worktreeRootOf(dir) === undefined && fs.existsSync(claimed) && inside(realpath(dir), realpath(claimed)));
 }
 
 /**
@@ -516,7 +530,11 @@ export async function requestRetirementFromAfar(parentId: string, childId: strin
     if (children.kind === 'adopted' && !children.to) throw new RetireRefused(`${RETIRE_TOOL} crossed saying ${child.name}'s children were adopted, but named no parent. Nothing was written.`);
     recordDisposition(parent, child.id, children.kind === 'freed' ? { kind: 'freed', at: new Date().toISOString(), childIds: children.ids } : { kind: 'adopted', to: children.to as string, toName: children.toName ?? (children.to as string), at: new Date().toISOString(), childIds: children.ids });
   }
-  const named = worktree?.trim();
+  const asked = worktree?.trim();
+  // Naming the directory it stands in does not make it the child's, there as here (issues #341, #939).
+  // Its own machine sends a folder of that worktree, or another path to it, as the directory itself.
+  const standsIn = asked !== undefined && child.cwd !== undefined && machineNames.same(hostOf(child), host) && inside(path.resolve(child.cwd), path.resolve(asked));
+  const named = standsIn && !ownsWorktree(child) ? undefined : asked;
   if (named && !path.isAbsolute(named)) throw new RetireRefused(`${RETIRE_TOOL} takes an absolute path, and ${named} is not one. Nothing was written.`);
   // Every place the child left counts, not only the last (issue #241).
   const here = departuresOf(child).filter((entry) => entry.host === LOCAL_HOST && entry.cwd && entry.owned === true);
@@ -698,7 +716,6 @@ async function leftWorktrees(child: ChildRecord, first: string, dirs: string[], 
   const gone: string[] = [];
   const taken = new Set([path.resolve(first)]);
   for (const dir of dirs) {
-    if ([...taken].some((root) => inside(path.resolve(dir), root))) continue;
     if (!ops.dirExists(dir)) {
       gone.push(dir);
       lines.push(`You also left ${dir} on the parent's machine, and it no longer exists, so nothing is left to retire there.`);
@@ -864,7 +881,7 @@ export function retireLine(child: ChildRecord): string | undefined {
   }
   const also = left.length ? `, and the worktree${left.length === 1 ? '' : 's'} it left on this machine by an earlier move, ${left.map((item) => item.worktree).join(', ')},` : '';
   const there = far.length ? ` It then asks ${farAsk(far)}, after the same checks.` : '';
-  if (child.retireRequestedAt && intent.kept) return `Retirement pending: ${intent.kept} Nothing is removed here once herdr no longer lists the pane.${there} agent_list and retire.log show the outcome.`;
+  if (child.retireRequestedAt && intent.kept) return `Retirement pending: ${intent.kept} ${left.length ? `Bellwether removes the worktree${left.length === 1 ? '' : 's'} it left on this machine by an earlier move, ${left.map((item) => item.worktree).join(', ')}, once herdr no longer lists the pane, if it can still prove the work merged.` : 'Nothing is removed here once herdr no longer lists the pane.'}${there} agent_list and retire.log show the outcome.`;
   if (child.retireRequestedAt) return `Retirement pending: Bellwether removes worktree ${intent.worktree} and branch ${intent.branch}${also} once herdr no longer lists the pane, if it can still prove the work merged.${there} agent_list and retire.log show the outcome.`;
   return undefined;
 }
@@ -897,16 +914,34 @@ export async function retireOnStop(parentId: string, child: ChildRecord, ops: Re
     return undefined;
   }
   const subject = runsHere ? `Its working directory ${dir}` : `The worktree ${child.name} left on this machine when it moved away, ${dir},`;
-  if (!ops.dirExists(dir)) return runsHere ? `${child.name}'s working directory ${dir} no longer exists, so retirement had no worktree left to remove.` : `${subject} no longer exists, so retirement had nothing left to remove here.`;
+  const movedAway = runsHere ? {} : { movedAway: hostOf(child) };
+  // This directory stays, and every other worktree on the record is retired all the same (issue #939).
+  const stay = async (line: string, kept?: { why: string; facts: WorktreeFacts }): Promise<string | undefined> => {
+    if (!others.length && !far.length) return line;
+    const earlier = await leftWorktrees(child, kept?.facts.worktree ?? dir, others, ops);
+    const also = { reason: STOP_REASON, ...movedAway, ...(far.length ? { far } : {}) };
+    if (kept) {
+      const { worktree, repo, branch, head, defaultBranch } = kept.facts;
+      writeIntent(parentId, child.id, { worktree, repo, ...(branch ? { branch } : {}), head, ...(defaultBranch ? { defaultBranch } : {}), kept: kept.why, ...(earlier.left.length ? { left: earlier.left } : {}), ...also }, earlier.gone);
+      return undefined;
+    }
+    const [first, ...rest] = earlier.left;
+    if (first || far.length) writeIntent(parentId, child.id, { ...(first ?? {}), ...(rest.length ? { left: rest } : {}), ...also }, earlier.gone);
+    return line;
+  };
+  if (!ops.dirExists(dir)) return stay(runsHere ? `${child.name}'s working directory ${dir} no longer exists, so retirement had no worktree left to remove.` : `${subject} no longer exists, so retirement had nothing left to remove here.`);
   const facts = await ops.inspect(dir);
-  if ('error' in facts) return runsHere ? notWorktreeKept(dir) : `${subject} is not a git worktree, so retirement leaves it in place.`;
-  if (facts.main) return `Retirement leaves ${facts.worktree} in place: it is the repository's main worktree (${facts.main}), and Bellwether never removes a main worktree.`;
+  if ('error' in facts) return stay(runsHere ? notWorktreeKept(dir) : `${subject} is not a git worktree, so retirement leaves it in place.`);
+  if (facts.main) return stay(`Retirement leaves ${facts.worktree} in place: it is the repository's main worktree (${facts.main}), and Bellwether never removes a main worktree.`, { why: mainKeptWhy(facts.worktree, facts.main), facts });
   // The place the child ran in here is the child's only when its spawn said so,
   // or when it moved here from a place that was (issues #341, #328).
-  if (runsHere && !ownsWorktree(child)) return undeclaredLine(facts.worktree, LOCAL_HOST);
-  if (!facts.branch) return `Retirement leaves ${facts.worktree} in place: it has a detached HEAD at ${facts.head.slice(0, 12)}, so Bellwether cannot tell whether its work merged.`;
+  if (runsHere && !ownsWorktree(child)) return stay(undeclaredLine(facts.worktree, LOCAL_HOST), { why: undeclaredKeptWhy(facts.worktree), facts });
+  if (!facts.branch) {
+    const why = `${facts.worktree} has a detached HEAD at ${facts.head.slice(0, 12)}, so Bellwether cannot tell whether its work merged.`;
+    return stay(`Retirement leaves ${facts.worktree} in place: it has a detached HEAD at ${facts.head.slice(0, 12)}, so Bellwether cannot tell whether its work merged.`, { why, facts });
+  }
   const earlier = await leftWorktrees(child, facts.worktree, others, ops);
-  const intent: RetireIntent = { worktree: facts.worktree, repo: facts.repo, branch: facts.branch, head: facts.head, ...(facts.defaultBranch ? { defaultBranch: facts.defaultBranch } : {}), reason: STOP_REASON, ...(runsHere ? {} : { movedAway: hostOf(child) }), ...(earlier.left.length ? { left: earlier.left } : {}), ...(far.length ? { far } : {}) };
+  const intent: RetireIntent = { worktree: facts.worktree, repo: facts.repo, branch: facts.branch, head: facts.head, ...(facts.defaultBranch ? { defaultBranch: facts.defaultBranch } : {}), reason: STOP_REASON, ...movedAway, ...(earlier.left.length ? { left: earlier.left } : {}), ...(far.length ? { far } : {}) };
   writeIntent(parentId, child.id, intent, earlier.gone);
   return undefined;
 }

@@ -962,7 +962,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--channels JSON] [--stuck-ms MS] [--inactive-ms MS] [--brief-stdin yes]' },
   { verb: 'relay-cleanup', text: '  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote' },
   { verb: 'relay-route', text: '  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH' },
-  { verb: 'relay-worktree', text: '  relay-worktree --cwd DIR                 whether DIR sits in its repository\'s main worktree, as one JSON line; a parent\'s daemon asks over SSH before it claims DIR for a child' },
+  { verb: 'relay-worktree', text: '  relay-worktree --cwd DIR [--shared JSON] whether DIR sits in its repository\'s main worktree, as one JSON line; a parent\'s daemon asks over SSH before it claims DIR for a child' },
   { verb: 'relay-bridge', text: '  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH' },
   { verb: 'move-probe', text: '  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH' },
   { verb: 'crossing-copy', text: '  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon|crossing-tree   the machine side of a parent session\'s crossing (issue #383) and of a child\'s own list (issue #817): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH' },
@@ -1695,12 +1695,14 @@ function relayRoute(argv: string[]): number {
  * judgment is the one retirement makes on this machine.
  */
 async function relayWorktree(argv: string[]): Promise<number> {
-  const cwd = exactFlags(argv, ['cwd'])['cwd'];
+  const { cwd, shared } = exactFlags(argv, ['cwd', 'shared']);
   if (!cwd) throw new Error('relay-worktree needs --cwd');
+  const known: unknown = shared === undefined ? [] : JSON.parse(shared);
+  if (!Array.isArray(known) || !known.every((entry): entry is string => typeof entry === 'string')) throw new Error('relay-worktree takes --shared as a JSON list of directories');
   // The daemon here runs the git it found at its start, which ssh's short PATH may lack (issue #551).
   const git = await locateTool('git');
   useMachineTools((name) => (name === 'git' && 'path' in git ? git.path : name));
-  const main = await mainWorktreeAt(cwd);
+  const main = await mainWorktreeAt(cwd, known);
   console.log(JSON.stringify({ ok: true, ...(main ? { main } : {}) }));
   return 0;
 }

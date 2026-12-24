@@ -1223,7 +1223,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     clearTimeout(waited);
     const settled = readParent(ctx.parentId)?.children.find((entry) => entry.id === child.id) ?? child;
     // The line covers each worktree on another machine too, which the daemon there retires on this one's request (issue #242).
-    const line = leftAlone ?? retireLine(settled);
+    const line = [leftAlone, retireLine(settled)].filter(Boolean).join(' ');
     const retireNote = line ? ` ${line}` : '';
     // A child on another machine has its brief, config and relay record there.
     if (hostOf(child) !== LOCAL_HOST && ctx.remote) {
@@ -1742,7 +1742,7 @@ function routeThere(ctx: ToolContext): FarRoute | undefined {
 /** Ask the machine a child will run on whether the worktree its parent claims for it is a main one there (issue #902). */
 function mainWorktreeThere(ctx: ToolContext): FarMainWorktree | undefined {
   const ask = ctx.remote?.mainWorktree;
-  return ask ? (host, dir) => ask(host, dir) : undefined;
+  return ask ? (host, dir, shared) => ask(host, dir, shared) : undefined;
 }
 
 /**

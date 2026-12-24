@@ -26,6 +26,7 @@ import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { harnessStart } from '../fixtures/fake-herdr.ts';
+import { until } from '../fixtures/until.ts';
 import { claudeHere, dir, harness, twoMachines, type Machine, type TwoMachines } from '../fixtures/two-machines.ts';
 
 const GIT = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
@@ -154,7 +155,7 @@ test('a move into the main worktree of another machine drops the claim there, sa
 
   assert.equal(record(w).host, 'box');
   assert.equal(record(w).ownsWorktree, undefined, `the record claims ${record(w).cwd} on ${record(w).host}`);
-  assert.ok(reply.includes(`${box.shared} is in the repository's main worktree ${box.shared} (it has the default branch main checked out)`), reply);
+  assert.ok(reply.includes(`${box.shared} is in the repository's main worktree ${box.shared} on machine box, which other sessions share (it has the default branch main checked out)`), reply);
   assert.deepEqual(left(w), [[LOCAL_HOST, here.feat, true]], 'the place it left keeps the word the record held for it');
 
   // The child switches branches there, and the one sign that marked the checkout as shared is gone.
@@ -176,7 +177,7 @@ test('a linked worktree at the destination keeps the claim, a move from there in
   const back = await moveChild(moveDeps(w), w.parentId, { child: 'worker', machine: 'local', cwd: here.shared });
   assert.equal(record(w).host, LOCAL_HOST);
   assert.equal(record(w).ownsWorktree, undefined, `the record claims ${record(w).cwd} on ${record(w).host}`);
-  assert.ok(back.claimDropped?.includes(`${here.shared} is in the repository's main worktree ${here.shared} (it has the default branch main checked out)`), back.claimDropped);
+  assert.ok(back.claimDropped?.includes(`${here.shared} is in the repository's main worktree ${here.shared}, which other sessions share (it has the default branch main checked out)`), back.claimDropped);
   assert.deepEqual(left(w), [[LOCAL_HOST, here.feat, true], ['box', box.feat, true]]);
 
   const again = await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: box.feat });
@@ -246,14 +247,37 @@ test('a child that comes back to a shared checkout it switched away from the def
   assert.equal(record(w).ownsWorktree, true, 'it is back in its own worktree');
   const reply = await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: box.shared });
   assert.equal(record(w).ownsWorktree, undefined, `the record claims ${record(w).cwd} on ${record(w).host}`);
-  assert.match(reply, /was not the child's own worktree when the child left it/);
+  assert.match(reply, /the child left it before as a directory that was not its own/);
+
+  // A folder of that checkout is the same checkout, and only box can tell.
+  await moveChild(moveDeps(w), w.parentId, { child: 'worker', machine: 'local', cwd: here.feat });
+  await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: dir(box.shared, 'packages') });
+  assert.equal(record(w).ownsWorktree, undefined, `the record claims ${record(w).cwd} on ${record(w).host}`);
+
+  // A linked worktree nested in it is a worktree of its own.
+  await moveChild(moveDeps(w), w.parentId, { child: 'worker', machine: 'local', cwd: here.feat });
+  const nested = path.join(box.shared, 'nested');
+  git(box.shared, 'worktree', 'add', '-q', '-b', 'nested', nested);
+  await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: nested });
+  assert.equal(record(w).ownsWorktree, true, 'a linked worktree keeps the claim, wherever it sits');
+});
+
+test('a stop in the shared checkout still retires each worktree the child left, here and on the other machine', async (t) => {
+  const { w, here, box, ctx } = await bench(t);
+  await runBellwetherTool(ctx, 'agent_move', { child: 'worker', machine: 'box', cwd: box.feat });
+  await moveChild(moveDeps(w), w.parentId, { child: 'worker', machine: 'local', cwd: here.shared });
+  await retire(w);
+  const intent = record(w).retireIntent;
+  assert.deepEqual(intent?.far?.map((entry) => [entry.host, entry.worktree]), [['box', box.feat]], 'the stop asks box for the worktree left there');
+  assert.equal(fs.existsSync(here.feat), false, 'the worktree left here is retired');
+  assert.ok(fs.existsSync(here.shared));
+  assert.match(intent?.kept ?? '', /main worktree/);
 });
 
 /** herdr reports the child's turn over, once the deferred act has subscribed to its pane. */
 async function endTurn(w: TwoMachines): Promise<void> {
   const seen = (): boolean => w.here.herdr.requests.some((request) => request.method === 'events.subscribe' && JSON.stringify(request.params).includes('w1:p3'));
-  for (let tries = 0; !seen() && tries < 400; tries += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.ok(seen(), 'no subscription for the pane reached herdr');
+  await until('a subscription for the pane', seen);
   w.here.world.panes.get('w1:p3')!.agent_status = 'idle';
   w.here.world.emit({ event: 'pane_agent_status_changed', data: { pane_id: 'w1:p3', agent_status: 'idle' } });
 }

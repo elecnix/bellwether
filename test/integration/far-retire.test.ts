@@ -214,6 +214,24 @@ test('a far child names a worktree it made itself, and that machine\'s daemon re
   assert.match(git(w.repo, 'branch', '--list', 'feat-x'), /feat-x/, 'the branch of the directory the record names stays');
 });
 
+test('a far child that names the directory it stands in, which nothing claims, keeps it by whichever path it names it (issue #939)', async (t) => {
+  const w = world(t);
+  const local = fakeGit();
+  farChild(w, 'c-stands', { ownsWorktree: undefined });
+  fs.mkdirSync(path.join(w.far, 'docs'));
+  const alias = path.join(w.root, 'far', 'alias');
+  fs.symlinkSync(w.far, alias);
+  const links = await parentDaemon(w, local);
+  await until(() => links.state('child-box')?.status === 'connected', 'the parent to connect to child-box');
+  const client = await childSession(w, 'c-stands');
+  t.after(() => client.close());
+  for (const named of [w.far, path.join(w.far, 'docs'), alias]) {
+    const answer = await client.tool('request_retirement', { worktree: named });
+    assert.match(answer, /nothing will be/, `naming ${named}: ${answer}`);
+    assert.equal(childOf('c-stands')?.retireIntent?.far, undefined, `naming ${named} asks child-box to remove it`);
+  }
+});
+
 test("a far worktree that fails a proof there is refused by that machine's daemon, with the reason on the parent's record, and stays", async (t) => {
   const w = world(t);
   const local = fakeGit();

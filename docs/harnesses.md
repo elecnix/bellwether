@@ -15,7 +15,7 @@ Each `agent_spawn` kind names the harness a child runs in, and Bellwether's harn
 | `pest` | yes, on pest's own server, with no pane | the session's first prompt, from the brief file | the spawn picks the id, and pest's status reports it | pest's last answer | its own MCP server, named in `--mcp-config` | none | no | no | no | no |
 | `cline` | yes, in Cline's sandbox mode | a sentence that references a file | in the child's own `sessions.db` | the child's `sessions.db` | its own MCP server, named in `CLINE_MCP_SETTINGS_PATH` | the screen | no | no | no | no |
 
-Only a harness whose entry says which keys quit it can keep its pane across a restart, and the `pi` and `claude` entries do. Without those keys, a restart opens a new tab, as [recovery.md](recovery.md#restarting-an-agent) describes.
+Only a harness whose entry says which keys quit it can keep its pane across a restart, and the `pi` and `claude` entries do. A restart of a `codex`, `kilo` or `omp` child that Bellwether started opens a new tab and closes the old one, which discards unsent text in its input box. [recovery.md](recovery.md#restarting-an-agent) gives the details.
 
 Only `claude` and `pi` load a channel beside Bellwether's own, and each entry specifies the form it takes: `server:<name>` or `plugin:<name>@<marketplace>` for Claude Code, and `extension:<source>` for pi. A restart adds or removes an entry for one target, and every session loads the user-level list. Bellwether refuses a change to a kind whose entry does not declare a channel. [channels.md](channels.md) gives the forms, both commands, and the limit that pi's own settings put on a removal.
 

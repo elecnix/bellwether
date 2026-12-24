@@ -23,7 +23,7 @@ import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
-import { harnessStarts, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { harnessStart, harnessStarts, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { tree } from '../fixtures/tree.ts';
@@ -255,4 +255,24 @@ test('an entry whose card names another machine is resumed there: the far daemon
   assert.ok(space.world.panes.has(child.paneId), 'the pane it names runs there');
   assert.match(reply, new RegExp(`as child ${child.id}`));
   assert.equal(store().knowledge(key)?.consulting, undefined, "the parent's own mirror of the entry gained no marker");
+});
+
+test('a consultation on another machine whose start fails on a copy names the pane that may still be open, and says that the copy is gone', async (t) => {
+  const space = await room(t);
+  const key = parentEntry(space);
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) =>
+    harnessStart(request) !== undefined
+      ? { error: { code: 'agent_start_failed', message: 'pi would not start' } }
+      : request.method === 'pane.close' || request.method === 'tab.close'
+        ? { error: { code: 'busy', message: 'refused the close' } }
+        : answer(request);
+  const moved = path.join(path.dirname(space.farCwd), 'elsewhere');
+  fs.mkdirSync(moved, { recursive: true });
+
+  const text = await space.parent.tool('agent_spawn', { resume: key, name: 'consult', cwd: moved }).then(() => '', (fault: Error) => fault.message);
+  assert.match(text, /pi would not start\. Closing pane \S+ failed, so it may still be open and something may still run in it: .*Look at that pane before you start the session again/);
+  assert.ok(text.includes(`. Bellwether removed the copy of its session that it had made for ${moved}`), text);
+  assert.doesNotMatch(text, /nothing stayed|is gone/);
+  assert.deepEqual(fs.readdirSync(path.dirname(space.farFile)), [path.basename(space.farFile)], 'the session itself stays');
 });

@@ -1866,6 +1866,59 @@ test('a child restart that fails to start leaves an event for its parent, a line
   assert.match(lines[0] ?? '', /refused the start/);
 });
 
+test('the event about a failed restart whose new pane may still be open names that pane, and never says that the child is gone', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('restart-event-open');
+  const now = new Date().toISOString();
+  upsertChild(id, worker({ startedAt: now, statusChangedAt: now, lastBusyAt: now }));
+  // The old pane closes with its harness, so the event speaks of a closed pane while the new one may still run the session.
+  liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitLeaves: 'close' });
+  refuseStarts(rig);
+  const opened = refusePaneClose(rig);
+  // Nor does a close of the whole tab go through, so the pane stays whichever close the undo asks for.
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => (request.method === 'tab.close' ? { error: { code: 'busy', message: 'refused the tab close' } } : answer(request));
+  const entries: OutboxEntry[] = [];
+  const watching = new Watcher({ client: rig.client, parentId: id, onEntries: (fresh) => entries.push(...fresh), tickMs: 50, screenPollMs: 0 });
+  watching.start();
+  t.after(() => watching.stop());
+
+  await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker did not come back/);
+  const { text } = await until('the parent\'s event', () => entries.find((entry) => entry.childId === 'child-worker' && entry.event === 'exited'));
+  assert.ok(opened() && rig.world.panes.has(opened()), 'the new pane is still open');
+  assert.doesNotMatch(text, /is gone/, 'the session may still run in the new pane');
+  assert.ok(text.includes(`Closing pane ${opened()} failed, so it may still be open and something may still run in it: `), text);
+  assert.match(text, /\. Look at that pane before you start the session again\. Its old pane w1:p3 is closed; bring it back with agent_spawn and resume sess-1\.$/);
+});
+
+// A restart whose harness left its pane and that then got no new tab. The event says what the record's `pane` field says, and the field says what became of the pane.
+for (const row of [
+  { left: 'program', pane: 'open', says: /refused the tab\. Pane w1:p3 is open with no harness in it; bring it back/ },
+  { left: 'close', pane: 'closed', says: /refused the tab\. Its \w+ pane w1:p3 is closed/ },
+] as const) {
+  test(`the event about a restart that got no new tab says that the old pane is ${row.pane} when it is`, async (t) => {
+    isolate(t, 'bellwether-restart-');
+    const rig = await herdr(t);
+    const id = parent(`restart-no-tab-${row.pane}`);
+    const now = new Date().toISOString();
+    upsertChild(id, worker({ startedAt: now, statusChangedAt: now, lastBusyAt: now }));
+    liveWorkerAt(rig.world, { screen: CLAUDE_EMPTY, quitLeaves: row.left });
+    const answer = rig.world.answer.bind(rig.world);
+    rig.world.answer = (request) => (request.method === 'tab.create' ? { error: { code: 'busy', message: 'refused the tab' } } : answer(request));
+    const entries: OutboxEntry[] = [];
+    const watching = new Watcher({ client: rig.client, parentId: id, onEntries: (fresh) => entries.push(...fresh), tickMs: 50, screenPollMs: 0 });
+    watching.start();
+    t.after(() => watching.stop());
+
+    await assert.rejects(context(id, rig).tool('agent_restart', { target: 'worker' }), /worker left pane w1:p3 and /);
+    const { text } = await until('the parent\'s event', () => entries.find((entry) => entry.childId === 'child-worker' && entry.event === 'exited'));
+    assert.equal(rig.world.panes.has('w1:p3'), row.pane === 'open', 'what herdr shows');
+    assert.match(text, row.says);
+    assert.equal(children(id)[0]?.restartFailed?.pane, row.pane, 'the record says the same');
+  });
+}
+
 test('a failed start after a pane that went to another program says the pane still stands', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);

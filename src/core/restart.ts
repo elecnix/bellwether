@@ -1016,7 +1016,7 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
       // The harness may already have left its pane, in which case the child is
       // gone and the record says so. A pane that was not reusable is untouched.
       if (quit?.ended === 'pane-gone' || quit?.ended === 'no-prompt') {
-        const failure: RestartFailure = { at: new Date().toISOString(), oldPane, ...(workspaceId ? { workspaceId } : {}), session: session.value, error: (error as Error).message, reopen: `agent_spawn and resume ${session.value}` };
+        const failure: RestartFailure = { at: new Date().toISOString(), oldPane, pane: quit.ended === 'pane-gone' ? 'closed' : 'open', ...(workspaceId ? { workspaceId } : {}), session: session.value, error: (error as Error).message, reopen: `agent_spawn and resume ${session.value}` };
         store.update((entry) => markRestartFailed(entry, failure));
         logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: (error as Error).message });
         throw new RestartRefused(`${child.name} left pane ${oldPane} and the restart got no new pane for it, so it is gone: ${(error as Error).message}. Bring it back with agent_spawn and resume ${session.value}.`);
@@ -1612,7 +1612,7 @@ function settleRemoteRestart(parentId: string, child: ChildRecord, host: string,
     });
     hooks.log?.(`restart ${child.name} on machine ${host} failed after closing ${failure.oldPane}: ${failure.error}`);
     logRestart({ outcome: 'failed', target: 'child', host, parent: parentId, child: child.id, name: child.name, oldPane: failure.oldPane, session: sessionValue, error: failure.error, ...learned });
-    throw new RestartRefused(`${child.name} did not come back on machine ${host}: ${failure.error}. Its old pane ${failure.oldPane} there is closed, so it is gone; bring it back with agent_spawn and resume ${sessionValue}.`);
+    throw new RestartRefused(`${child.name} did not come back on machine ${host}: ${failure.error}. Its old pane ${failure.oldPane} there is closed; bring it back with agent_spawn and resume ${sessionValue}.`);
   }
   const { record, outcome } = answer;
   const settled = settledLaunch(record);
@@ -1715,7 +1715,7 @@ export async function restartFromPanes(client: HerdrClient, ask: RelayRestartAga
   const session: ChildSession = { kind: ask.session.kind === 'path' ? 'path' : 'id', value: ask.session.value };
   const holder = agents.find((pane) => sameSession(pane.agentSessionId, ask.session.value));
   if (!holder) {
-    const error = `the daemon there stopped between closing pane ${ask.oldPane} and starting the session again, so it kept no answer, and no pane on that machine holds session ${ask.session.value}`;
+    const error = `the daemon there stopped between closing pane ${ask.oldPane} and starting the session again, so it kept no answer, and no pane on that machine holds session ${ask.session.value}. herdr may just not have reported it there yet, so look at the panes on that machine before you start the session again`;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane: ask.oldPane, ...(ask.workspaceId ? { workspaceId: ask.workspaceId } : {}), session: ask.session.value, error, reopen: `agent_spawn and resume ${ask.session.value}` };
     return { restarted: false, reason: error, failure };
   }
@@ -1998,9 +1998,9 @@ export function restartWaitLines(parents: ParentRecord[]): string[] {
   return lines;
 }
 
-/** The text of the event a child's parent receives about a restart that left the child gone. */
+/** The text of the event a child's parent receives about a restart whose start failed. The undo may have left the new pane open, and the error says so, so this never says that the child is gone. */
 export function restartFailureText(child: Pick<ChildRecord, 'name' | 'id'>, failure: RestartFailure): string {
-  const left = failure.pane === 'open' ? `Pane ${failure.oldPane || '(none)'} is open with no harness in it` : `Its last pane ${failure.oldPane || '(none)'} is closed, so it is gone`;
+  const left = failure.pane === 'open' ? `Pane ${failure.oldPane || '(none)'} is open with no harness in it` : `Its old pane ${failure.oldPane || '(none)'} is closed`;
   return `${child.name} (child ${child.id}) did not come back from a restart at ${failure.at}: ${failure.error}. ${left}; bring it back with ${failure.reopen}.`;
 }
 
@@ -2019,7 +2019,7 @@ function paneAfterFailedStart(quit: QuitResult | undefined, inPlace: boolean, ol
   if (quit?.ended === 'pane-gone') return `Its old pane ${oldPane} closed with its harness, so`;
   if (quit?.ended === 'no-prompt') return `Pane ${oldPane} is open with another program in the foreground and no harness in it, so`;
   if (quit?.ended === 'not-reusable') return `Pane ${oldPane} is open as it was, so`;
-  return oldPane ? `Its old pane ${oldPane} is closed, so it is gone;` : 'It had no pane, so';
+  return oldPane ? `Its old pane ${oldPane} is closed;` : 'It had no pane, so';
 }
 
 /** What the reply names as the command: the harness's resume flag, behind the route's launcher when there is one. */

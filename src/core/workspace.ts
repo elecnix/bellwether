@@ -211,22 +211,25 @@ export async function undoChildTab(client: HerdrClient, opened: ChildTab | undef
   // `noPaneOpened` already names the tab of a start whose pane herdr did not name.
   if (!pane) return undefined;
   const left = 'so Bellwether left it open, and something may still run in it';
-  if (!opened.tabId) return `herdr named no tab for pane ${pane}, ${left}`;
+  // Bringing the session back while the pane still holds it would start a second copy.
+  const look = 'Look at that pane before you start the session again';
+  const after = (sentence: string, error: unknown): string => `${sentence}: ${(error as Error).message.trim().replace(/\.$/, '')}. ${look}`;
+  if (!opened.tabId) return `herdr named no tab for pane ${pane}, ${left}. ${look}`;
   let now: HerdrPane;
   try {
     // A look that fails is asked once more, since a read changes nothing.
     now = await client.paneGet(pane).catch((error) => (paneGone(error) ? Promise.reject(error) : client.paneGet(pane)));
   } catch (error) {
     if (paneGone(error)) return undefined;
-    return `herdr did not say where pane ${pane} is, ${left}: ${(error as Error).message}`;
+    return after(`herdr did not say where pane ${pane} is, ${left}`, error);
   }
-  if (now.tabId !== opened.tabId) return `Pane ${pane} is no longer in tab ${opened.tabId}, which this start opened. Bellwether left it open, now pane ${now.paneId} in tab ${now.tabId}, and something may still run in it`;
+  if (now.tabId !== opened.tabId) return `Pane ${pane} is no longer in tab ${opened.tabId}, which this start opened. Bellwether left it open, now pane ${now.paneId} in tab ${now.tabId}, and something may still run in it. ${look}`;
   try {
     await client.paneClose(pane);
     return undefined;
   } catch (error) {
     if (paneGone(error)) return undefined;
-    return `Closing pane ${pane} failed, so it may still be open and something may still run in it: ${(error as Error).message}`;
+    return after(`Closing pane ${pane} failed, so it may still be open and something may still run in it`, error);
   }
 }
 

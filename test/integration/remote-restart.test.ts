@@ -29,7 +29,7 @@ import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
-import { harnessStarts, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { harnessStart, harnessStarts, startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
 import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
@@ -267,6 +267,26 @@ test("a parent restarts its child on another machine: same child id, a new pane,
   assert.equal(after.exitedAt, undefined);
 });
 
+test('a failed restart on another machine whose new pane may still be open names that pane, and never says that the child is gone', async (t) => {
+  const space = await room(t);
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) =>
+    harnessStart(request) !== undefined
+      ? { error: { code: 'agent_start_failed', message: 'refused the start' } }
+      : request.method === 'pane.close' || (request.method === 'tab.close' && request.params['tab_id'] !== TAB)
+        ? { error: { code: 'busy', message: 'refused the close' } }
+        : answer(request);
+
+  const text = await space.parent.tool('agent_restart', { target: NAME }).then(() => '', (fault: Error) => fault.message);
+  assert.match(text, /first-mate did not come back on machine child-box: .*refused the start/);
+  assert.equal(space.world.panes.has(PANE), false, 'the old pane closed there');
+  const [left] = [...space.world.panes.keys()].filter((pane) => pane !== PANE);
+  assert.ok(left, 'the new pane is still open there');
+  assert.doesNotMatch(text, /is gone/, 'the session may still run in the new pane');
+  assert.ok(text.includes(`Closing pane ${left} failed, so it may still be open and something may still run in it: `), text);
+  assert.ok(text.includes(`. Look at that pane before you start the session again. Its old pane ${PANE} there is closed; bring it back with agent_spawn and resume ${SESSION}.`), text);
+});
+
 test("a child on another machine restarts behind the route that machine defines, and leaving the route starts it bare there", async (t) => {
   // The route's launcher exists on the child's machine and nowhere else, so a resolution made here could not name it.
   const space = await room(t, { routes: { 'example-router': { launcher: ['example-far-router', '--yes'], tierArgs: ['--tier', '{tier}'], tiers: ['example-fast'], defaultTier: 'example-fast' } } });
@@ -494,6 +514,7 @@ test('a doubt the far daemon never kept an answer for settles as a failed restar
   const record = await until('the parent to settle the doubt from child-box', () => (child().restartInDoubt === undefined ? child() : undefined));
   assert.equal(record.restartFailed?.oldPane, PANE, 'the record says the restart closed the old pane and the session did not come back');
   assert.match(record.restartFailed?.error ?? '', new RegExp(`no pane on that machine holds session ${SESSION}`));
+  assert.match(record.restartFailed?.error ?? '', /\. herdr may just not have reported it there yet, so look at the panes on that machine before you start the session again$/);
   assert.equal(parentRestartLog().at(-1)?.['outcome'], 'failed');
   assert.equal(parentRestartLog().at(-1)?.['learned'], true);
 });

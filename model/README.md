@@ -1101,10 +1101,17 @@ The verdicts speak for the commit that adds the spec, on top of `4afd933f`. Each
 
 | Property | Calibration | The design | Verdict |
 | --- | --- | --- | --- |
+| `StrangerSpared` | Breaks with `ProofBySession` (273 states), `BindPending` (37), `BindTwice` (677), `ListenOn` (249), `ProveAnyone` (756), `ProveByArguments` (800), `PidOnly` (407), and with `ProofBySession` and `KeepOldAfterFork` where strangers open only sessions the child has left (`RunEndOldSession`, 2,279) | **Holds** | **A signal reaches only the process Bellwether started or a person confirmed, by pid and start time.** A session id says which conversation runs, not which process. |
 | `ActEnds` | Breaks with `WaitForever` | **Holds** | **Every act ends, also behind a program that never leaves the foreground.** The trace of `WaitForever` waits for another pane that shows the session. This is the one liveness property, under fairness for the daemon's own steps alone. |
+| `EndedHasEnded` | Breaks with `StopUnlocked` (6,203 states), `ProveUnlocked` (5,815) | **Holds** | **A record that says its agent has ended is right about that, as long as every writer takes the child lock.** It guards the state "agent ended, pane still in use". |
+| `SameSession` | Breaks in 1,723 states with `KeepOldAfterFork` | **Holds** | **The record follows what the proven process reports.** Otherwise a restart goes on in the session from before a fork. A resume isn't judged here: a child without proof can come back in that earlier session. |
+| `ProofIsChild` | Breaks with `BindTwice` (157 states), `ListenOn` (43), `ProveAnyone` (185), `KeepProofOnFollow` (443) | **Holds** | **The listener takes one connection and closes with its launch, and a record that follows the child to another pane drops the old proof.** The trace of `KeepProofOnFollow` ends on a proof whose process has ended, so that switch does no further harm here. |
+| `CallerIsAgent` | Breaks in 140 states with `CallerBelow` | **Holds** | **Holds by definition.** The spec takes the walk from the caller to its agent as given, so this row isn't evidence for that walk. |
+
+`RunEndOldSessionFollowed` holds, 597,606 states: with a session as proof, a record that follows a fork spares strangers who open only sessions the child has left.
 
 **The model leaves out** several of the design's rules. Section 7 of the design lists them, and reviews and each slice's tests have to cover them.
 
 A spec that always refuses would keep every rule too. So the 19 configurations `RunEnd-Never*` must break. Each trace shows one thing that can happen: a restart after a fork or after a proof by hand, a stop that closes the pane, a move that closes over listed jobs, a wait that runs out, or a record that says "ended, pane still in use" and settles.
 
-`RunEnd.cfg` runs the invariants with `TypeOK`, and `RunEnd-<Property>.cfg` runs one alone. `RunEnd<Switch>-<Property>.cfg` turns a safeguard off, and `model/run-all.sh` runs them.
+`RunEnd.cfg` runs the invariants with `TypeOK`, and `RunEnd-<Property>.cfg` runs one alone. `RunEnd<Switch>-<Property>.cfg` turns a safeguard off, and `model/run-all.sh` runs them. `OldSession` turns off more than one.

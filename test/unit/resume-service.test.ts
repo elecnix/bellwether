@@ -477,3 +477,122 @@ test('a start the request names for another machine keeps no such agent even whe
   assert.deepEqual(children, []);
   assert.deepEqual(sessions, []);
 });
+
+// A resume that its daemon left halfway: the key keeps a mark, and the next
+// daemon looks for the session before it answers a repeat of that key.
+
+type Pane = { paneId: string; agent?: string; agentSessionId?: string };
+
+/** One daemon's service over the store both share: `cut` leaves a resume where its daemon stopped, before or after the pane is known. */
+function daemonOf(panes: () => Pane[], cut?: 'before-pane' | 'after-pane'): { service: ResumeService; started: string[] } {
+  const started: string[] = [];
+  const service = new ResumeService({
+    watches: { deliver: () => {} } as unknown as WatchService,
+    clientFor: async () => ({ paneList: async () => panes() }) as never,
+    reading: () => ({ at: 'now', load: 0.1 }),
+    resumeChild: async (holder, target, onPane) => {
+      started.push(target.id);
+      if (cut === 'before-pane') return new Promise<never>(() => {});
+      onPane?.('w1:p50');
+      // The record names the pane and shows no exit from here on, as src/core/resume.ts writes it.
+      upsertChild(holder.id, { ...target, paneId: 'w1:p50', exitedAt: undefined });
+      if (cut === 'after-pane') return new Promise<never>(() => {});
+      return { paneId: 'w1:p50', session: String(target.session?.value), text: 'resumed' };
+    },
+    resumeSession: async (record) => {
+      started.push(record.id);
+      if (cut) return new Promise<never>(() => {});
+      return { session: 'example-root', text: 'resumed' };
+    },
+  });
+  return { service, started };
+}
+
+async function cutShort(service: ResumeService, started: string[], request: { key: string; to: string }): Promise<void> {
+  void service.request({ ...request, text: '' }, trusted);
+  while (!started.length) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+const withSession = (id: string) => child(id, { session: { kind: 'id', value: `example-${id}` } });
+
+test('a resume cut off after its harness started is answered as resumed, and nothing starts again', async () => {
+  setup([withSession('c-cut-runs')]);
+  const request = { key: 'cut-runs', to: 'child:c-cut-runs' };
+  const first = daemonOf(() => [], 'after-pane');
+  await cutShort(first.service, first.started, request);
+  const next = daemonOf(() => [{ paneId: 'w1:p50', agent: 'claude', agentSessionId: 'example-c-cut-runs' }]);
+  const answer = await next.service.request({ ...request, text: '' }, trusted);
+  assert.equal(answer.outcome, 'resumed', JSON.stringify(answer));
+  assert.equal((answer as { paneId?: string }).paneId, 'w1:p50');
+  assert.deepEqual(next.started, []);
+  assert.deepEqual(await next.service.request({ ...request, text: '' }, trusted), answer, 'and the key keeps that answer');
+});
+
+test('a resume cut off before any harness could start runs once more', async () => {
+  setup([withSession('c-cut-early'), withSession('c-cut-gone')]);
+  const early = { key: 'cut-early', to: 'child:c-cut-early' };
+  const before = daemonOf(() => [], 'before-pane');
+  await cutShort(before.service, before.started, early);
+  const next = daemonOf(() => []);
+  assert.equal((await next.service.request({ ...early, text: '' }, trusted)).outcome, 'resumed');
+  assert.deepEqual(next.started, ['c-cut-early'], 'no pane was known, so no start command went out');
+
+  const gone = { key: 'cut-gone', to: 'child:c-cut-gone' };
+  const after = daemonOf(() => [], 'after-pane');
+  await cutShort(after.service, after.started, gone);
+  const last = daemonOf(() => [{ paneId: 'w1:p1' }]);
+  const answer = await last.service.request({ ...gone, text: '' }, trusted);
+  assert.equal(answer.outcome, 'resumed', JSON.stringify(answer));
+  assert.deepEqual(last.started, ['c-cut-gone'], 'the pane it opened is gone, and so is what ran there');
+});
+
+test('a resume cut off where nothing shows whether a harness started is refused, and the reason says where to look', async () => {
+  setup([withSession('c-cut-unsure')]);
+  const request = { key: 'cut-unsure', to: 'child:c-cut-unsure' };
+  const first = daemonOf(() => [], 'after-pane');
+  await cutShort(first.service, first.started, request);
+  const next = daemonOf(() => [{ paneId: 'w1:p50' }]);
+  const answer = await next.service.request({ ...request, text: '' }, trusted);
+  assert.deepEqual(answer, { outcome: 'refused', reason: 'cut off: the daemon stopped while it was starting worker-c-cut-unsure, which may or may not run now. Look at herdr pane w1:p50. If the session does not run there, close that pane, then ask again' });
+  assert.deepEqual(next.started, []);
+
+  const deaf = daemonOf(() => { throw new Error('example: herdr is gone'); });
+  setup([withSession('c-cut-deaf')]);
+  const second = daemonOf(() => [], 'after-pane');
+  await cutShort(second.service, second.started, { key: 'cut-deaf', to: 'child:c-cut-deaf' });
+  const unheard = (await deaf.service.request({ key: 'cut-deaf', to: 'child:c-cut-deaf', text: '' }, trusted)) as { reason: string };
+  assert.match(unheard.reason, /^cut off: .*herdr did not list its panes/);
+  assert.deepEqual(deaf.started, []);
+});
+
+test('a root session has no pane on its mark, so a cut resume of one starts again only when a person asks again', async () => {
+  const root = saveParent({ ...emptyParent('claude-code', 'example-root', os.tmpdir(), {}), host: hostName() });
+  const request = { key: 'cut-root', to: `session:${root.id}` };
+  const first = daemonOf(() => [], 'before-pane');
+  await cutShort(first.service, first.started, request);
+  const next = daemonOf(() => []);
+  const answer = (await next.service.request({ ...request, text: '' }, trusted)) as { outcome: string; reason: string };
+  assert.equal(answer.outcome, 'refused');
+  assert.match(answer.reason, /^cut off: .*Look for session example-root in herdr/);
+  assert.deepEqual(next.started, []);
+});
+
+test('a resume whose mark cannot be written does not start', async () => {
+  setup([withSession('c-unmarked')]);
+  const real = store();
+  const started: string[] = [];
+  const service = new ResumeService({
+    store: () => new Proxy(real, { get: (target, key) => (key === 'putMeta' ? () => { throw new Error('example: no space left') } : (Reflect.get(target, key) as unknown)) }),
+    watches: { deliver: () => {} } as unknown as WatchService,
+    clientFor: async () => ({ paneList: async () => [] }) as never,
+    reading: () => ({ at: 'now', load: 0.1 }),
+    resumeChild: async (_holder, target) => {
+      started.push(target.id);
+      return { text: 'resumed' };
+    },
+  });
+  const answer = (await service.request({ key: 'unmarked', to: 'child:c-unmarked', text: '' }, trusted)) as { outcome: string; reason: string };
+  assert.equal(answer.outcome, 'refused');
+  assert.match(answer.reason, /^not started: .*no space left/);
+  assert.deepEqual(started, []);
+});

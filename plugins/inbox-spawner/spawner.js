@@ -23,6 +23,10 @@ export const INBOX_REASONS = ['no such agent', 'already live', 'consulted now', 
 const KEPT_STARTS = 500;
 const DETAIL_MAX = 500;
 const PROTOCOL = 1;
+/** How long a start with no outcome is asked again, which is as long as the inbox holds a queued one. */
+const ASK_AGAIN_MS = 24 * 60 * 60_000;
+/** The fields of a start request the plugin reads, and so the ones it keeps. */
+const START_FIELDS = ['type', 'id', 'key', 'card', 'harness', 'session', 'host', 'machine', 'by'];
 const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
 
 /**
@@ -30,7 +34,7 @@ const FINAL_STEPS = ['start-started', 'start-refused', 'start-failed'];
  * @typedef {{ outcome: 'resumed', paneId?: string, session?: string, text?: string } | { outcome: 'queued', position: number, reason: string } | { outcome: 'refused', reason: string }} ResumeAnswer
  * @typedef {Record<string, any> & { type: string }} Frame
  * @typedef {Record<string, unknown> & { type: string, id: string }} Step
- * @typedef {{ id: string, steps: Step[], at: string }} Kept
+ * @typedef {{ id: string, steps: Step[], at: string, start?: Frame }} Kept A start with no outcome keeps its request, so the next run of the plugin can ask again.
  * @typedef {{ url: string, token: string, id: string, hosts: string[], machines?: { host: string, id: string }[], inbox?: string, askedAgain?: boolean }} Pairing
  */
 
@@ -495,6 +499,7 @@ export class InboxSpawner {
         beat = setInterval(() => send({ type: 'ping' }), this.o.pingMs ?? 20_000);
         this.o.status('ok');
         this.log(`connected to ${pairing.url} for ${hosts.join(', ')}`);
+        this.askAgain();
       });
       ws.addEventListener('message', (event) => {
         /** @type {Frame} */
@@ -524,15 +529,16 @@ export class InboxSpawner {
    * joins it. The daemon's own dedupe by key holds across a restart of this
    * plugin as well.
    * @param {Frame} start
+   * @param {boolean} [again] The plugin asks for a start it kept, whose steps the inbox has already.
    */
-  async handleStart(start) {
+  async handleStart(start, again = false) {
     if (typeof start['id'] !== 'string' || typeof start['key'] !== 'string') return;
     const key = start['key'];
     const kept = this.starts[key];
     if (kept) {
       kept.id = start['id'];
       this.keep();
-      for (const step of kept.steps) this.send?.({ ...step, id: kept.id });
+      if (!again) for (const step of kept.steps) this.send?.({ ...step, id: kept.id });
       if (FINAL_STEPS.includes(String(kept.steps.at(-1)?.type)) || this.inFlight.has(key)) return;
     }
     const request = resumeRequestOf(start);
@@ -540,12 +546,15 @@ export class InboxSpawner {
     this.starts[key] = record;
     const step = (/** @type {Record<string, unknown> & { type: string }} */ frame) => {
       record.steps.push({ ...frame, id: record.id });
+      if (FINAL_STEPS.includes(frame.type)) delete record.start;
       this.keep();
       this.send?.({ ...frame, id: record.id });
     };
     if ('refused' in request) return step({ type: 'start-refused', ...request.refused });
     const byId = typeof start['machine'] === 'string' && this.machineIds.some((one) => one.id === start['machine']);
     if (!byId && start['host'] !== this.self && !this.hosts.includes(String(start['host']))) return step({ type: 'start-refused', reason: 'not allowed', detail: `this spawner does not serve ${cut(String(start['host']), 64)}, and the card carries no machine id it approved` });
+    record.start = /** @type {Frame} */ (Object.fromEntries(START_FIELDS.filter((field) => start[field] !== undefined).map((field) => [field, start[field]])));
+    this.keep();
     if (!record.steps.length) step({ type: 'start-accepted' });
     const work = this.o
       .resume(request, (queued) => {
@@ -553,12 +562,37 @@ export class InboxSpawner {
       })
       .then((answer) => {
         if (answer.outcome === 'resumed') step({ type: 'start-started', host: this.self, place: answer.paneId ? `pane ${answer.paneId}` : `session ${answer.session ?? start['session']}` });
-        else if (answer.outcome === 'refused') step({ type: 'start-refused', ...refusalOf(answer.reason) });
+        else if (answer.outcome === 'refused') {
+          const refusal = refusalOf(answer.reason);
+          // The card gives a refusal a fixed sentence and a failure our own words. A start that was cut
+          // off tells the person where to look, so it goes as a failure.
+          step({ type: refusal.reason === 'cut off' ? 'start-failed' : 'start-refused', ...refusal });
+        }
       })
       .catch((/** @type {Error} */ error) => step({ type: 'start-failed', reason: 'spawner error', detail: cut(error.message, DETAIL_MAX) }))
       .finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, work);
     await work;
+  }
+
+  /**
+   * Ask the daemon again for each start with no outcome, under its own key. The daemon's line ends with
+   * the daemon, and the inbox sends no request again that `start-state` lists (issue #971). The daemon
+   * answers a key it has run with the first outcome, so no start runs twice.
+   */
+  askAgain() {
+    for (const [key, kept] of Object.entries(this.starts)) {
+      if (!kept.start || this.inFlight.has(key)) continue;
+      if (Date.now() - Date.parse(kept.at) > ASK_AGAIN_MS) {
+        delete kept.start;
+        const step = { type: 'start-failed', id: kept.id, reason: 'too old', detail: 'the request waited more than 24 hours, so the spawner dropped it. Ask again to start the session' };
+        kept.steps.push(step);
+        this.keep();
+        this.send?.(step);
+        continue;
+      }
+      void this.handleStart({ ...kept.start, id: kept.id }, true).catch((/** @type {Error} */ error) => this.log(`start ${kept.id}: ${error.message}`));
+    }
   }
 
   /** Keep the newest keys on disk, so a restarted plugin lists them in `start-state` and answers a repeat. */

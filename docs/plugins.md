@@ -120,7 +120,9 @@ const answer = await client.resume({ key: `${card.id}/${reply.id}`, to: `child:$
 
 On this machine, [the inbox spawner](inbox-spawner.md) sends these requests for the person's inbox, with `by: "person"`.
 
-The plugin hears `resumed` with the new pane and session, or `refused` with one of `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now` or `not allowed`. The resumed session reads the answer from its inbox, fenced as data from the plugin, with the card it answers named.
+The plugin hears `resumed` with the new pane and session, or `refused` with one of `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now`, `not allowed`, `cut off` or `not started`. The resumed session reads the answer from its inbox, fenced as data from the plugin, with the card it answers named.
+
+Queued requests end with the daemon that holds them. Keep each request until its outcome comes, and send it again under the same key when a new daemon answers. A key that already ran gets its first outcome. If a daemon stopped halfway through a start, and Bellwether finds nothing that shows whether the session runs, the answer is `cut off`, with the place to look.
 
 ## Doctor
 

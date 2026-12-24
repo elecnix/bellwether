@@ -23,7 +23,8 @@ import { archivedRecord } from '../core/exited.ts';
 import { adoptArchived, dispositionOf } from '../core/disposition.ts';
 import { holdsSession, sessionOf } from '../core/resume.ts';
 import { LOCAL_HOST, hostOf } from '../core/machine.ts';
-import type { HerdrClient } from '../core/herdr-client.ts';
+import type { HerdrClient, HerdrPane } from '../core/herdr-client.ts';
+import { ChildBusyError, withChildLock } from '../core/child-lock.ts';
 import { spawnResume } from '../core/spawn-resume.ts';
 import { resumeSession } from '../core/session-resume.ts';
 import path from 'node:path';
@@ -48,7 +49,7 @@ export type ResumeAnswer =
   | { outcome: 'refused'; reason: string };
 
 /** The reasons a refusal starts with, which a plugin can branch on. */
-export type ResumeRefusal = 'no such agent' | 'worktree unrecoverable' | 'machine busy' | 'no parent record' | 'already live' | 'consulted now' | 'not allowed';
+export type ResumeRefusal = 'no such agent' | 'worktree unrecoverable' | 'machine busy' | 'no parent record' | 'already live' | 'consulted now' | 'not allowed' | 'cut off' | 'not started';
 
 /** A request, as a plugin sends it. */
 export interface ResumeRequest {
@@ -113,6 +114,42 @@ type Resolved = {
 /** An error refusal: `noMatch` when no record answered to the target at all, which the transcript fallback may then try. */
 type Resolution = Resolved | { error: string; refusal: ResumeRefusal; noMatch?: true };
 
+/** Where a started session runs, and what the plugin hears of it. */
+interface Started {
+  paneId?: string;
+  session?: string;
+  text: string;
+  /** What the holder hears about a model that came from the record. */
+  recordedModel?: string;
+}
+
+/** The mark of a resume could not be written, so the resume did not start. */
+class MarkNotKept extends Error {}
+
+/**
+ * What a key holds while its resume runs. A daemon that stops there leaves
+ * the mark, and the next one looks for the session before it answers a repeat
+ * of the key (issue #971). The mark carries the answer a repeat gets from a
+ * daemon that predates it, so no older daemon starts a second copy either.
+ */
+interface ResumeMark {
+  at: string;
+  /** Whether the pane goes on the mark before the harness starts. Only a child's resume tells (`onTab` in src/core/resume.ts). */
+  tellsPane: boolean;
+  /** The pane the resume opened or kept, written before any start command goes out. */
+  paneId?: string;
+}
+
+/** What a key keeps: the outcome of its request, or the mark of a resume under way. */
+interface KeptKey {
+  answer: ResumeAnswer;
+  at: string;
+  began?: ResumeMark;
+}
+
+/** Where a look for a cut resume ended: its session runs, nothing it started can run, or nothing here tells. */
+type CutLook = { runs: string } | 'nothing-started' | { unsure: string };
+
 export interface ResumeServiceOptions {
   watches: WatchService;
   /** The herdr of each machine, by host. */
@@ -123,10 +160,10 @@ export interface ResumeServiceOptions {
   /** This machine's load, which a test replaces. */
   reading?: () => Reading;
   git?: Git;
-  /** Run the resume of a child as its holder's act. A test replaces it. */
-  resumeChild?: (parent: ParentRecord, child: ChildRecord) => Promise<{ paneId?: string; session?: string; text: string; recordedModel?: string }>;
+  /** Run the resume of a child as its holder's act, and name its pane before any start command goes out. A test replaces it. */
+  resumeChild?: (parent: ParentRecord, child: ChildRecord, onPane?: (paneId: string) => void) => Promise<Started>;
   /** Run the resume of a session's own record. A test replaces it. */
-  resumeSession?: (record: ParentRecord) => Promise<{ paneId?: string; session?: string; text: string }>;
+  resumeSession?: (record: ParentRecord) => Promise<Started>;
 }
 
 export class ResumeService {
@@ -135,7 +172,7 @@ export class ResumeService {
   private readonly log: (message: string) => void;
   private readonly now: () => number;
   private running = 0;
-  private readonly queue: { request: ResumeRequest; requester: Requester; resolve: (answer: ResumeAnswer) => void; until: number }[] = [];
+  private readonly queue: { request: ResumeRequest; requester: Requester; began?: ResumeMark; resolve: (answer: ResumeAnswer) => void; until: number }[] = [];
   /** The requests running or queued now, by key, so a repeat joins the first. */
   private readonly inFlight = new Map<string, Promise<ResumeAnswer>>();
 
@@ -162,21 +199,29 @@ export class ResumeService {
    * promise settles when it runs or when the daemon gives up on it.
    */
   request(request: ResumeRequest, requester: Requester, onQueued: (answer: ResumeAnswer) => void = () => {}): Promise<ResumeAnswer> {
-    const remembered = this.storeOf().meta<{ answer: ResumeAnswer; at: string }>('resume', request.key);
-    if (remembered) return Promise.resolve(remembered.answer);
+    // A resume under way here has its mark on the key, so the repeat joins it before the store is read.
     const joining = this.inFlight.get(request.key);
     if (joining) return joining;
-    const work = this.decide(request, requester, onQueued).then((answer) => {
+    const kept = this.storeOf().meta<KeptKey>('resume', request.key);
+    if (kept && !kept.began) return Promise.resolve(kept.answer);
+    const work = this.decide(request, requester, onQueued, kept?.began).then((answer) => {
       this.inFlight.delete(request.key);
       // A queued answer is not an outcome: only what the request came to is kept for its key.
-      if (answer.outcome !== 'queued') this.remember(request.key, answer);
+      if (answer.outcome !== 'queued') {
+        try {
+          this.remember(request.key, answer);
+        } catch (error) {
+          // The mark stays on the key, so a repeat looks for the session instead of starting it again.
+          this.log(`resume: could not keep the outcome of ${request.key}: ${(error as Error).message}`);
+        }
+      }
       return answer;
     });
     this.inFlight.set(request.key, work);
     return work;
   }
 
-  private async decide(request: ResumeRequest, requester: Requester, onQueued: (answer: ResumeAnswer) => void): Promise<ResumeAnswer> {
+  private async decide(request: ResumeRequest, requester: Requester, onQueued: (answer: ResumeAnswer) => void, began?: ResumeMark): Promise<ResumeAnswer> {
     if (!requester.mayResume) return refuse('not allowed', `plugin ${requester.plugin} may not resume an agent: a person grants that to an attached plugin, or to a supervised one with mayResume in its preset`);
     const resolved = this.resolve(request);
     if ('error' in resolved) return refuse(resolved.refusal, resolved.error);
@@ -186,20 +231,27 @@ export class ResumeService {
       const queued: ResumeAnswer = { outcome: 'queued', position, reason: `${RESUME_CAP} resumes run on this machine now; this one is number ${position} in line` };
       onQueued(queued);
       return new Promise<ResumeAnswer>((resolve) => {
-        this.queue.push({ request, requester, resolve, until: this.now() + RESUME_QUEUE_MS });
+        this.queue.push({ request, requester, ...(began ? { began } : {}), resolve, until: this.now() + RESUME_QUEUE_MS });
       });
     }
-    return this.run(request, requester, resolved);
+    return this.run(request, requester, resolved, began);
   }
 
-  private async run(request: ResumeRequest, requester: Requester, resolved: Resolved): Promise<ResumeAnswer> {
+  private async run(request: ResumeRequest, requester: Requester, resolved: Resolved, began?: ResumeMark): Promise<ResumeAnswer> {
     this.running += 1;
     try {
+      // An earlier daemon stopped while it ran this key. The look comes first,
+      // because the record of a resume cut halfway reads as a live child, and
+      // a busy machine changes nothing about a session that already runs.
+      const look = began ? await this.lookForCut(resolved, began) : undefined;
+      if (look && typeof look === 'object' && 'unsure' in look) return refuse('cut off', look.unsure);
+      const runs = look && typeof look === 'object' ? look : undefined;
+      if (runs) return await this.settleCut(request, requester, resolved, runs.runs);
       const band = bandOf((this.options.reading ?? readLocal)());
       if (band.band === 'high') return refuse('machine busy', `this machine's band is high (${band.because.join(', ')})`);
       const held = resolved.held;
       if (held && hostOf(held.child) !== LOCAL_HOST) return refuse('not allowed', `${held.child.name} ran on machine ${hostOf(held.child)}, whose own daemon resumes it there`);
-      if (held && !held.child.exitedAt) return refuse('already live', `${held.child.name} (child ${held.child.id}) still runs in pane ${held.child.paneId ?? 'unknown'}`);
+      if (held && !held.child.exitedAt && look !== 'nothing-started') return refuse('already live', `${held.child.name} (child ${held.child.id}) still runs in pane ${held.child.paneId ?? 'unknown'}`);
       const consulted = await this.runsNow(resolved);
       if (consulted === 'live') return refuse('already live', `herdr shows the session of ${resolved.label} in a pane now`);
       const byPerson = request.by === 'person';
@@ -222,6 +274,7 @@ export class ResumeService {
       if (landing.as === 'child') return await this.resumeAsChild(request, requester, current, landing.holder, why);
       return await this.resumeOwnRecord(request, requester, current, landing, why);
     } catch (error) {
+      if (error instanceof MarkNotKept) return refuse('not started', error.message);
       const message = (error as Error).message;
       if (error instanceof WorktreeUnrecoverable) return refuse('worktree unrecoverable', message.replace(/^worktree unrecoverable: /, ''));
       if (/already runs|is alive|still runs/.test(message)) return refuse('already live', message);
@@ -232,15 +285,82 @@ export class ResumeService {
     }
   }
 
+  /** Mark the key before `start` runs, and again with the pane before any start command goes into it. A mark that cannot be written stops the start. */
+  private marked(key: string, tellsPane: boolean, start: (onPane: (paneId: string) => void) => Promise<Started>): Promise<Started> {
+    const at = new Date(this.now()).toISOString();
+    const mark = (paneId?: string): void => {
+      const began: ResumeMark = { at, tellsPane, ...(paneId ? { paneId } : {}) };
+      const answer = refuse('cut off', 'a daemon stopped while it was starting the session, which may or may not run now. Look for it in herdr. If no pane runs it, ask again');
+      try {
+        this.storeOf().putMeta('resume', key, { answer, at, began } satisfies KeptKey);
+      } catch (error) {
+        throw new MarkNotKept(`the daemon could not record that it starts the session, so it did not start it: ${(error as Error).message}`);
+      }
+    };
+    mark();
+    return start(mark);
+  }
+
+  /**
+   * Look for the session of a resume an earlier daemon left halfway, under the
+   * lock its resume takes. Only a pane that shows the session proves that it
+   * runs. Only a mark that names no pane, or a pane herdr no longer has,
+   * proves that nothing the resume started can run. A pane that is still
+   * there proves neither, because its harness may be about to name the session.
+   */
+  private async lookForCut(resolved: Resolved, began: ResumeMark): Promise<CutLook> {
+    const child = resolved.held?.child;
+    const root = resolved.record ? holderSessionOf(resolved.record)?.session : resolved.facts?.session;
+    const session = child ? sessionOf(child) : root ? { value: root, kind: 'id' as const } : undefined;
+    const where = began.paneId ? `Look at herdr pane ${began.paneId}. If the session does not run there, close that pane, then ask again` : `Look for session ${session?.value ?? resolved.label} in herdr. If no pane runs it, ask again`;
+    const unsure = (because = ''): CutLook => ({ unsure: `the daemon stopped while it was starting ${child?.name ?? resolved.label}, which may or may not run now${because}. ${where}` });
+    const look = async (): Promise<CutLook> => {
+      let panes: HerdrPane[];
+      try {
+        panes = await (await this.options.clientFor(child ? hostOf(child) : LOCAL_HOST)).paneList();
+      } catch {
+        return unsure(', and herdr did not list its panes');
+      }
+      const shown = session ? panes.find((pane) => holdsSession(pane, session)) : undefined;
+      if (shown) {
+        // A consultation reads the session in that pane. The checks every resume passes refuse a second copy beside it, in their own words.
+        const consulted = await this.runsNow(resolved);
+        return consulted === undefined || consulted === 'live' ? { runs: shown.paneId } : 'nothing-started';
+      }
+      if (!began.tellsPane) return unsure();
+      if (!began.paneId) return 'nothing-started';
+      return panes.some((pane) => pane.paneId === began.paneId) ? unsure() : 'nothing-started';
+    };
+    const key = child ? child.id : `parent:${resolved.record?.id ?? resolved.label}`;
+    try {
+      return await withChildLock(key, resolved.label, `look for the cut resume of ${resolved.label}`, look);
+    } catch (error) {
+      if (error instanceof ChildBusyError) return unsure(', and another act holds it');
+      throw error;
+    }
+  }
+
+  /** Finish what a cut resume left undone for a session that runs: its holder's notice, its lineage and its first message. */
+  private async settleCut(request: ResumeRequest, requester: Requester, resolved: Resolved, paneId: string): Promise<ResumeAnswer> {
+    const session = resolved.held ? sessionOf(resolved.held.child)?.value : resolved.record ? holderSessionOf(resolved.record)?.session : resolved.facts?.session;
+    const runs: Started = { paneId, ...(session ? { session } : {}), text: `${resolved.label} runs in pane ${paneId}, where a daemon that stopped since had started it` };
+    const byPerson = request.by === 'person';
+    const landing = resumeLanding(resolved.link, { byPerson });
+    const why = { by: byPerson ? 'inbox' : `plugin ${requester.plugin}`, plugin: requester.plugin, ...(request.card ? { card: request.card } : {}) };
+    if ('refused' in landing) return { outcome: 'resumed', ...runs };
+    if (landing.as === 'child') return this.resumeAsChild(request, requester, resolved, landing.holder, why, runs);
+    return this.resumeOwnRecord(request, requester, resolved, landing, why, runs);
+  }
+
   /** Bring a child back under the parent or adopter that holds it now, and tell that holder. */
-  private async resumeAsChild(request: ResumeRequest, requester: Requester, resolved: Resolved, holderId: string, why: Why): Promise<ResumeAnswer> {
+  private async resumeAsChild(request: ResumeRequest, requester: Requester, resolved: Resolved, holderId: string, why: Why, runs?: Started): Promise<ResumeAnswer> {
     const held = resolved.held as NonNullable<Resolved['held']>;
     const asked = new Date(this.now()).toISOString();
     // A child its retired parent's archive kept moves to the adopter first, so the resume is the adopter's act.
     const holder = readParent(holderId);
     if (!holder) return refuse('no parent record', `${holderId}, which holds ${held.child.name}, has no record on this machine now`);
     if (holder.id !== held.parent.id && held.archived) adoptArchived(holder, held.parent.id, held.child);
-    const { recordedModel, ...started } = await (this.options.resumeChild ?? ((owner, target) => this.resumeChildHere(owner, target)))(holder, held.child);
+    const { recordedModel, ...started } = runs ?? (await this.marked(request.key, true, (onPane) => (this.options.resumeChild ?? ((owner, target, told) => this.resumeChildHere(owner, target, told)))(holder, held.child, onPane)));
     const now = readParent(holder.id)?.children.find((entry) => entry.id === held.child.id) ?? held.child;
     const at = now.startedAt && now.startedAt >= asked ? now.startedAt : asked;
     if (now.session?.value) learnResumed(cardOfChild(now), parentRelater(holder), at, why, { launch: true });
@@ -251,11 +371,11 @@ export class ResumeService {
   }
 
   /** Bring a session back by its own record: a root, or a freed session at its peer address. */
-  private async resumeOwnRecord(request: ResumeRequest, requester: Requester, resolved: Resolved, landing: Exclude<ResumeLanding, { refused: unknown } | { as: 'child' }>, why: Why): Promise<ResumeAnswer> {
+  private async resumeOwnRecord(request: ResumeRequest, requester: Requester, resolved: Resolved, landing: Exclude<ResumeLanding, { refused: unknown } | { as: 'child' }>, why: Why, runs?: Started): Promise<ResumeAnswer> {
     const record = resolved.record ?? ownRecord(resolved.facts);
     if (!record) return refuse('no such agent', `${resolved.label} has no session on record to bring back by itself`);
     const at = new Date(this.now()).toISOString();
-    const started = await (this.options.resumeSession ?? ((own) => this.resumeSessionHere(own)))(record);
+    const started = runs ?? (await this.marked(request.key, false, () => (this.options.resumeSession ?? ((own) => this.resumeSessionHere(own)))(record)));
     const holder: Relater = landing.as === 'freed' ? { address: landing.address, name: `freed at ${landing.address}`, host: record.host } : { address: 'root', name: 'root', host: record.host };
     learnResumed(cardOfSession(record), holder, at, why);
     if (!resolved.fromTranscript) this.firstMessage(requester.plugin, { ownerId: record.id, registryId: record.id }, request);
@@ -273,7 +393,7 @@ export class ResumeService {
       }
       const resolved = this.resolve(waiting.request);
       if ('error' in resolved) waiting.resolve(refuse(resolved.refusal, resolved.error));
-      else void this.run(waiting.request, waiting.requester, resolved).then(waiting.resolve);
+      else void this.run(waiting.request, waiting.requester, resolved, waiting.began).then(waiting.resolve);
     }
   }
 
@@ -316,14 +436,14 @@ export class ResumeService {
     return undefined;
   }
 
-  private async resumeChildHere(parent: ParentRecord, child: ChildRecord): Promise<{ paneId?: string; session?: string; text: string; recordedModel?: string }> {
-    const result = await spawnResume(this.options.clientFor, parent.id, { target: child.id });
+  private async resumeChildHere(parent: ParentRecord, child: ChildRecord, onPane?: (paneId: string) => void): Promise<Started> {
+    const result = await spawnResume(this.options.clientFor, parent.id, { target: child.id, ...(onPane ? { onTab: (tab) => onPane(tab.paneId) } : {}) });
     const session = result.action === 'resumed' ? result.session.value : undefined;
     const recordedModel = result.action === 'resumed' ? result.recordedModel : undefined;
     return { ...(recordedModel ? { recordedModel } : {}), ...(result.child.paneId ? { paneId: result.child.paneId } : {}), ...(session ? { session } : {}), text: `resumed ${result.child.name} under ${parent.id}${recordedModel ? `. ${recordedModel}` : ''}` };
   }
 
-  private async resumeSessionHere(record: ParentRecord): Promise<{ paneId?: string; session?: string; text: string }> {
+  private async resumeSessionHere(record: ParentRecord): Promise<Started> {
     const text = await resumeSession(await this.options.clientFor(LOCAL_HOST), record.id);
     return { session: requireSession(record, 'Resuming a session').session, text: text.split('\n')[0] ?? 'resumed' };
   }

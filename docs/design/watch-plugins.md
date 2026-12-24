@@ -273,7 +273,7 @@ A resume runs on the machine with the agent's record and its worktree, the daemo
 - **Cap.** At most two resumes run at once on one machine (`RESUME_CAP`). A request over the cap queues, and it says where it stands.
 - **One live copy.** A resume never starts a second copy of a session that still runs. The daemon checks the registry, the pane named on the record, and the harness's own session store before it starts anything.
 - **Dedupe.** Each request has a key, which the plugin sets from the card id and the answer's id. The daemon keeps the last 1,000 keys or a day, whichever is longer, and a repeated key returns the first outcome instead of resuming again. When two answers arrive for one card, the agent resumes once.
-- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now` or `not allowed`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it.
+- **Answers.** The plugin hears `resumed`, with the new pane and session. A `queued` reply gives the position and the reason. A `refused` reply gives the reason: `no such agent`, `worktree unrecoverable`, `machine busy`, `no parent record`, `already live`, `consulted now`, `not allowed`, `cut off` or `not started`. A refused request always gets an answer, and a queued one gets its answer when it runs or when the daemon gives up on it. When a daemon ends with a request in line, nobody answers it. So the plugin keeps the request, and sends it to the next daemon under the same key.
 
 ### The resumed message
 

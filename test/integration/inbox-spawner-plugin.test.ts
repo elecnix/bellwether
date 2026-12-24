@@ -285,3 +285,73 @@ test('a machine key that cannot be read leaves the spawner pairing and serving i
   r.inbox.start(start());
   await r.inbox.until('the start', () => steps(r.inbox).at(-1)?.type === 'start-started');
 });
+
+const keptStart = (r: Rig, key = 'c1:1') => (JSON.parse(fs.readFileSync(path.join(r.stateDir, 'starts.json'), 'utf8')) as Record<string, { at: string; start?: Frame; steps: Frame[] }>)[key];
+
+test('a start with no outcome is asked again by the next run of the plugin, under its key, and its request leaves the file once answered', async (t) => {
+  const r = await rig(t);
+  const first = await paired(r);
+  r.answers.push((_request, queued) => {
+    queued({ outcome: 'queued', position: 1, reason: 'example line' });
+    return new Promise<Answer>(() => {});
+  });
+  r.inbox.start(start());
+  await r.inbox.until('start-queued', () => steps(r.inbox).length === 2);
+  assert.equal(keptStart(r)?.start?.['session'], 'example-8d93', 'the request waits on disk');
+  assert.equal(fs.statSync(path.join(r.stateDir, 'starts.json')).mode & 0o777, 0o600);
+  await first.stop();
+
+  r.start();
+  await r.inbox.until('the outcome', () => steps(r.inbox).some((frame) => frame.type === 'start-started'));
+  assert.equal(r.requests.length, 2);
+  assert.deepEqual(r.requests[1], r.requests[0], 'the same request, under the same key');
+  assert.deepEqual(steps(r.inbox).map((frame) => frame.type), ['start-accepted', 'start-queued', 'start-started'], 'no step goes twice');
+  assert.equal(keptStart(r)?.start, undefined, 'an answered request leaves the file');
+
+  r.inbox.closeSockets(1001, 'example restart');
+  await r.inbox.until('the next hello', () => r.inbox.framesOf('start-state').length === 3);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.requests.length, 2, 'a finished start is not asked again');
+});
+
+test('a socket that comes back while the daemon still works on a start asks nothing again', async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  r.answers.push(() => new Promise<Answer>(() => {}));
+  r.inbox.start(start());
+  await r.inbox.until('the request', () => r.requests.length === 1);
+  r.inbox.closeSockets(1001, 'example restart');
+  await r.inbox.until('the next hello', () => r.inbox.framesOf('start-state').length === 2);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.requests.length, 1);
+});
+
+test('a start older than a day is dropped, with a step that says so', async (t) => {
+  const r = await rig(t);
+  const first = await paired(r);
+  r.answers.push(() => new Promise<Answer>(() => {}));
+  r.inbox.start(start());
+  await r.inbox.until('the request', () => r.requests.length === 1);
+  await first.stop();
+  const file = path.join(r.stateDir, 'starts.json');
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, { at: string }>;
+  (kept['c1:1'] as { at: string }).at = new Date(Date.now() - 25 * 3_600_000).toISOString();
+  fs.writeFileSync(file, JSON.stringify(kept));
+
+  r.start();
+  await r.inbox.until('the last step', () => steps(r.inbox).some((frame) => frame.type === 'start-failed'));
+  assert.deepEqual(steps(r.inbox).at(-1), { type: 'start-failed', id: 's_example1', reason: 'too old', detail: 'the request waited more than 24 hours, so the spawner dropped it. Ask again to start the session' });
+  assert.equal(r.requests.length, 1, 'the daemon never hears of it');
+  assert.equal(keptStart(r)?.start, undefined);
+});
+
+test('a resume that was cut off reaches the card as a failure, in the words the daemon gave', async (t) => {
+  const r = await rig(t);
+  await paired(r);
+  const said = 'the daemon stopped while it was starting writer, which may or may not run now. Look at herdr pane w1:p50. If the session does not run there, close that pane, then ask again';
+  r.answers.push(async () => ({ outcome: 'refused', reason: `cut off: ${said}` }));
+  r.inbox.start(start());
+  await r.inbox.until('the last step', () => steps(r.inbox).length === 2);
+  // The inbox prints a failure's detail as it stands (your-attention, web/start-line.js, `case 'failed'`), and only a fixed sentence for a refusal it lists.
+  assert.deepEqual(steps(r.inbox)[1], { type: 'start-failed', id: 's_example1', reason: 'cut off', detail: said });
+});

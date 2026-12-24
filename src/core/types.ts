@@ -434,7 +434,7 @@ export interface RestartFailure {
    * because a person can see that pane (issue #516).
    */
   pane?: 'open' | 'closed';
-  /** The pane where the harness of a root session's failed start may still run: the one the start kept, or the new one its undo left open (issue #1024). */
+  /** The pane where the harness of a failed start may still run: the one the start kept, or the new one its undo left open (issue #1024). */
   readonly mayStillRun?: string;
   /** The workspace that pane was in. */
   workspaceId?: string;
@@ -444,6 +444,8 @@ export interface RestartFailure {
   reopen: string;
   /** Set once the parent has received the event about it. */
   told?: boolean;
+  /** Set when `agent_spawn` with `resume` or a consultation failed, so no reader calls it a restart. */
+  start?: true;
 }
 
 /**

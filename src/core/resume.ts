@@ -22,14 +22,15 @@ import { newChildId } from './outbox.ts';
 import { childById, readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
 import { clearRetirement, declaredWorktree, refuseMainClaim, removedWorktree, type FarMainWorktree } from './retire.ts';
 import { keepCrossing } from './requests.ts';
-import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
+import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runFailedToStart, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { learnTranscript } from './knowledge-lineage.ts';
 import { noPaneOpened, openNamedTab, openReturnTab, returnPlacement, undoFailedStart, type ChildTab, type WorkspacePlacement } from './workspace.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, recordedModelNote, routeSource, startHarness, subjectOf, tabStart, type LaunchSubject, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
-import { ownRecordRefusal } from './pane-agent.ts';
+import { childPaneRefusal, lookAtOwnRecords, type LookedRecord } from './pane-agent.ts';
+import { childStartLeftPane } from './failed-start.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { routeLaunch, routedArgsRefusal, routeSettings, type FarRoute } from './routes.ts';
@@ -111,6 +112,12 @@ export interface ResumeOptions {
    * (issue #450). Without it, the child returns where returnPlacement says.
    */
   placement?: WorkspacePlacement;
+  /**
+   * For a known child that comes back by name: `ask` looks at the pane it last
+   * ran in, and `free` says the caller just did. A move or a teleport leaves
+   * it out, since its record can name a pane of another machine.
+   */
+  lastPane?: 'ask' | 'free';
   /** How long the startup dialogs may take. Tests shorten it. */
   startupTimeoutMs?: number;
   /** How long a screen takes to redraw after a key. Tests shorten it. */
@@ -260,10 +267,14 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     if (running) throw new Error(`${lead} ${running}`);
   }
   // A session this parent never ran may have a record of its own, whose pane can hold it before herdr names it (issue #1024).
+  let looked: readonly LookedRecord[] = [];
   if (!existing && (target.host ?? LOCAL_HOST) === LOCAL_HOST) {
-    const refused = await ownRecordRefusal(client, requireHarness(kind).harness, session.value, signal);
-    if (refused) throw new Error(refused);
+    const own = await lookAtOwnRecords(client, requireHarness(kind).harness, session.value, signal);
+    if (own.refused) throw new Error(own.refused);
+    looked = own.looked;
   }
+  const inPane = existing && options.lastPane === 'ask' ? await childPaneRefusal(client, existing, session.value, signal) : undefined;
+  if (inPane) throw new Error(`${lead} ${inPane}`);
 
   const child: ChildRecord = existing
     ? { ...existing }
@@ -328,7 +339,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   upsertChild(parent.id, child);
 
   let registered = false;
-  const restore = (): void => {
+  // The pane where the harness of a failed start may still run, for the next start to look at.
+  const restore = (failure: unknown, leftPane: string | undefined): void => {
+    const left = { at: new Date().toISOString(), session: session.value, error: (failure as Error).message };
     // A failed resume removes only the brief it wrote: the earlier ones stay
     // for the next resume and for a person, and a record it made takes all.
     removeChildFiles(child.id, undefined, { briefs: !previous });
@@ -339,6 +352,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     // it, as a failed spawn does: the parent hears nothing of a child that never ran.
     if (!previous) {
       removeChild(parent.id, child.id);
+      if (leftPane) childStartLeftPane(looked, left, leftPane);
       return;
     }
     updateChild(parent.id, child.id, (entry) => {
@@ -353,6 +367,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       if (previous.argPlan) entry.argPlan = previous.argPlan;
       else delete entry.argPlan;
       briefsRestored(entry, previousBriefs);
+      if (leftPane && options.lastPane) runFailedToStart(entry, { ...left, oldPane: entry.paneId, reopen: `agent_spawn and resume ${session.value}` }, leftPane);
     });
   };
 
@@ -368,7 +383,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   // A pane the resume keeps belongs to the child already, so a failed resume
   // has no pane of its own to undo there (issue #420).
   let keptPane = false;
-  const undo = (failure: unknown): Promise<unknown> => (keptPane ? Promise.resolve() : undoFailedStart(client, opened, failure));
+  const undo = async (failure: unknown): Promise<string | undefined> => (keptPane ? existing?.paneId : (await undoFailedStart(client, opened, failure)) ? opened?.paneId : undefined);
   try {
     // The same child id as before, so the server resolves to the same record.
     // A child on another machine gets its brief there, or the resume fails.
@@ -453,9 +468,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     await startHarness(client, { name: child.name, kind, paneId: child.paneId, args: harnessArgs, ...place, ...(launch.route && launch.config ? { launch: routeLaunch(launch.config, launch.route, kind, harnessArgs), start: tabStart(child.cwd, env) } : {}) }, signal);
   } catch (error) {
     startup?.close();
-    await undo(error);
+    const left = await undo(error);
     releaseEvents(child);
-    restore();
+    restore(error, left);
     throw error;
   }
 
@@ -468,8 +483,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       recordDecisions(parent.id, child.id, startup.decisions);
     } catch (error) {
       startup.close();
-      await undo(error);
-      restore();
+      restore(error, await undo(error));
       throw error;
     }
     startup.close();
@@ -498,8 +512,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       }
       if (options.notice !== undefined) notice = { delivery: handed.delivery, ...(handed.notTaken ? { notTaken: handed.notTaken } : {}) };
     } catch (error) {
-      await undo(error);
-      restore();
+      restore(error, await undo(error));
       throw error;
     }
   }

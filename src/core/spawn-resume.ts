@@ -5,6 +5,7 @@
 // flag, under the same child id. herdr decides which, not the registry, because
 // the registry can be stale. One lock per child covers the decision and the
 // resume, so two callers bring a child back once.
+import { childPaneRefusal } from './pane-agent.ts';
 import { runningRefusal } from './running-session.ts';
 import { requireAuthority } from './authority.ts';
 import path from 'node:path';
@@ -221,10 +222,14 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
     // herdr has no pane for the session: the child is retired.
     resumeArgs(child.kind, session);
     let corrected: string | undefined;
-    if (!child.exitedAt) {
+    const ended = Boolean(child.exitedAt);
+    if (!ended) {
       // Asked before the record says the run ended, because a refusal must leave a running child as it was (issue #1023).
       const running = host === LOCAL_HOST ? await runningRefusal(client, { kind: child.kind, session: session.value, connections: request.connections }) : undefined;
       if (running) throw new Error(`${child.name} was not resumed: ${running}`);
+      // Its harness can run there under no session name or under another one, as after a /clear.
+      const inPane = await childPaneRefusal(client, child, session.value, signal);
+      if (inPane) throw new Error(`${child.name} was not resumed: ${inPane}`);
       corrected = `The registry still listed ${child.name} as running in pane ${child.paneId}, but herdr shows no pane holding its session ${session.value}, so Bellwether treated it as retired and resumed it.`;
       const at = new Date().toISOString();
       updateChild(parentId, child.id, (entry) => {
@@ -232,7 +237,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
       });
       runEnds(child, { at });
     }
-    const resumed = await resumeChild(client, record, { child }, options, signal);
+    const resumed = await resumeChild(client, record, { child }, { ...options, lastPane: ended ? 'ask' : 'free' }, signal);
     return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, corrected, ...(resumed.recordedModel ? { recordedModel: resumed.recordedModel } : {}), ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}), ...(resumed.channelNote ? { channelNote: resumed.channelNote } : {}) };
   }));
 }

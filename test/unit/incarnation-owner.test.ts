@@ -38,6 +38,7 @@ const NOT_A_CHILD: Record<string, string> = {
   'src/daemon/server.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/daemon/service.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/restart.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
+  'src/core/failed-start.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/session-resume.ts parentRecord': 'a parent record, whose folder a resume was told (2026-12-07)',
   'src/core/parent-pane.ts parentRecord': 'a parent record, which follows the pane herdr reports for its session and says when that pane closed (issue #479)',
 };
@@ -98,11 +99,11 @@ test('the family covers the fields the design matrix names', () => {
   assert.ok(Object.keys(LIFETIMES).length > INCARNATION_FIELDS.length, 'the table lists every field of ChildRecord, owned or not');
 });
 
-test('only the restart, the look and the type name the pane a failed start of a root session may still run in', () => {
-  // A root session has no ChildRecord, so its failure is written where its restart fails (issue #1024).
+test('one module writes the pane a failed start may still run in for a root session, and one for a child', () => {
+  // A root session has no ChildRecord, so `failed-start.ts` writes its failure for every kind of start (issue #1024).
   const files = fs.readdirSync(path.join(ROOT, 'src'), { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.ts'));
   const named = files.filter((file) => fs.readFileSync(path.join(ROOT, 'src', file), 'utf8').includes('mayStillRun')).map((file) => file.split(path.sep).join('/'));
-  assert.deepEqual(named.sort(), ['core/pane-agent.ts', 'core/restart.ts', 'core/types.ts'], 'the restart writes it, the look reads it, and the type declares it');
+  assert.deepEqual(named.sort(), ['core/failed-start.ts', 'core/incarnation.ts', 'core/pane-agent.ts', 'core/types.ts'], 'two write it, the look reads it, and the type declares it');
   const reader = fs.readFileSync(path.join(ROOT, 'src/core/pane-agent.ts'), 'utf8');
   assert.doesNotMatch(reader, /mayStillRun\s*(:|=[^=])/);
 });

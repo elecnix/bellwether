@@ -155,6 +155,7 @@ function endedReason(record: ParentRecord): string | undefined {
   if (record.releasedAt) return `it moved to machine ${record.releasedTo ?? 'another machine'} at ${record.releasedAt}`;
   if (record.paneEnd) return `its ${describePaneEnd(record.paneEnd)}`;
   const failure = record.restartFailed;
+  if (failure?.start) return `a start of it at ${failure.at} failed`;
   if (failure) return `a restart at ${failure.at} closed its pane ${failure.oldPane} and did not start it again`;
   return undefined;
 }

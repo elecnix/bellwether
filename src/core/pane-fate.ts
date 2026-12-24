@@ -96,7 +96,7 @@ export function sessionPane(record: ParentRecord, view: HerdrView): SessionPane 
   }
   if (!lastPane) return { running: false, text: 'no pane on its record' };
   const left = record.disconnectedAt ? `; its Bellwether connection closed at ${record.disconnectedAt}` : '';
-  const failed = record.restartFailed ? ` by a restart at ${record.restartFailed.at} that did not start it again` : '';
+  const failed = !record.restartFailed ? '' : record.restartFailed.start ? `; a start at ${record.restartFailed.at} failed` : ` by a restart at ${record.restartFailed.at} that did not start it again`;
   const now = view.panes.get(lastPane);
   if (now) {
     const what = now.agent ? `${now.agent}${now.agentSessionId ? ` session ${now.agentSessionId}` : ''}` : 'a shell';

@@ -77,6 +77,7 @@ import { withSessionCause } from './herdr-integration.ts';
 import { claimantOf, decideClaim } from './pane-claims.ts';
 import { joinDuplicate } from './duplicates.ts';
 import { sameSession } from './pane-fate.ts';
+import { rootStartFailed } from './failed-start.ts';
 import { lastPaneOf, lastPaneRefusal } from './pane-agent.ts';
 import { readRelayRecord, removeRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
@@ -1982,10 +1983,10 @@ export function restartFailureLines(parents: ParentRecord[]): string[] {
   const where = (failure: RestartFailure): string => `last pane ${failure.oldPane || '(none)'}${failure.workspaceId ? ` in workspace ${failure.workspaceId}` : ''}`;
   for (const parent of parents) {
     const own = parent.restartFailed;
-    if (own) found.push({ at: own.at, line: `fail  restart: session ${parent.id} (${holderOf(parent).kind === 'session' ? sessionToRestart(parent).harness : 'workflow'}, ${where(own)}) did not come back at ${own.at}: ${own.error}. Bring it back with ${own.reopen}.` });
+    if (own) found.push({ at: own.at, line: `fail  ${own.start ? 'start' : 'restart'}: session ${parent.id} (${holderOf(parent).kind === 'session' ? sessionToRestart(parent).harness : 'workflow'}, ${where(own)}) did not come back at ${own.at}: ${own.error}. Bring it back with ${own.reopen}.` });
     for (const child of parent.children) {
       const failure = child.restartFailed;
-      if (failure) found.push({ at: failure.at, line: `fail  restart: ${child.name} (child ${child.id} of ${parent.id}, ${where(failure)}) did not come back at ${failure.at}: ${failure.error}. Bring it back with ${failure.reopen}.` });
+      if (failure) found.push({ at: failure.at, line: `fail  ${failure.start ? 'start' : 'restart'}: ${child.name} (child ${child.id} of ${parent.id}, ${where(failure)}) did not come back at ${failure.at}: ${failure.error}. Bring it back with ${failure.reopen}.` });
     }
   }
   return found.sort((a, b) => b.at.localeCompare(a.at)).map((entry) => entry.line);
@@ -2614,12 +2615,11 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     startup?.close();
     helloWatch.abort();
     const left = opened ? await undoFailedStart(client, opened, error) : undefined;
-    const mayStillRun = inPlace || left ? newPane : undefined;
+    const leftPane = inPlace || left ? newPane : undefined;
     const message = (error as Error).message;
-    const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(mayStillRun ? { mayStillRun } : {}), ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: plan.session, error: message, reopen: bringBack };
+    const failure: RestartFailure = { at: new Date().toISOString(), oldPane: oldPane || record.paneId || record.restartFailed?.oldPane || '', ...(workspaceNow ? { workspaceId: workspaceNow } : {}), session: plan.session, error: message, reopen: bringBack };
     mutateParent(record.id, (parentRecord) => {
-      delete parentRecord.paneId;
-      parentRecord.restartFailed = failure;
+      rootStartFailed(parentRecord, failure, leftPane);
       // A self-restart answers its caller before the act runs, so a failure has
       // nobody left to tell there. The notice waits on the record and reaches
       // the session at its next connection (2026-12-07).
@@ -3128,7 +3128,7 @@ export async function acceptRestartFromAfar(parentId: string, childId: string, r
     if (phase === 'acted') return `The restart of ${child.name} (child ${child.id}) you asked for is under way: this daemon took the request once its turn ended, and the answer its record gets says what became of the child.`;
     if (phase === 'waiting' || phase === 'requested') return child.restartRequestedAt && child.restartWait ? restartWaitText(`${child.name} (child ${child.id})`, child.restartRequestedAt, child.restartWait, { messages: messagesSince(child, child.restartRequestedAt), working: [] }) : `The daemon of parent ${parentId} already took the restart of ${child.name} (child ${child.id}) this request asked for, and records nothing again.`;
     if (child.restartStalled) return `The restart of ${child.name} (child ${child.id}) you asked for${askedAt ? ` at ${askedAt}` : ''} did not run: ${child.restartStalled.reason}`;
-    if (child.restartFailed) return `The restart of ${child.name} (child ${child.id}) did not bring it back: ${child.restartFailed.error}`;
+    if (child.restartFailed && !child.restartFailed.start) return `The restart of ${child.name} (child ${child.id}) did not bring it back: ${child.restartFailed.error}`;
     if (child.restartedAt) return `The restart of ${child.name} (child ${child.id}) you asked for already ran at ${child.restartedAt}; nothing restarted it again.`;
     // The request ended, and a resume cleared the failure it left: the record keeps the receipt and nothing asks again.
     return `The daemon of parent ${parentId} already took the restart of ${child.name} (child ${child.id}) this request asked for, and records nothing again.`;

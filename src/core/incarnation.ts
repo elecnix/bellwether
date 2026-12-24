@@ -50,7 +50,7 @@
 //   harnessEnded     end       runEnds                                  every start, runContinues
 //   tabClosedAt      end       tabClosed                                every start, runContinues
 //   awaitsResume     end       runEnds                                  stopAwaiting, every start, runContinues
-//   restartFailed    end       runFailedToRestart                       every start, runContinues
+//   restartFailed    end       runFailedToRestart, runFailedToStart     every start, runContinues
 //   crossingFailed   end       crossingFailed                           every start, runContinues
 //
 // The five ways a child comes back, and the transition each calls:
@@ -325,6 +325,15 @@ export function runEnds(record: ChildRecord, end: RunEnd): void {
   if (end.paneEnd) entry.paneEnd = end.paneEnd;
   if (end.harnessEnded) entry.harnessEnded = end.harnessEnded;
   if (end.awaitsResume) entry.awaitsResume = end.at;
+}
+
+/**
+ * A resume of an ended child failed and its harness may still run in a pane, so
+ * the next start looks there (issue #1024). The run before stays as it was
+ * restored. The caller got the error, so no event tells the parent again.
+ */
+export function runFailedToStart(record: ChildRecord, failure: RestartFailure, leftPane: string): void {
+  writable(record).restartFailed = { ...failure, mayStillRun: leftPane, start: true, told: true };
 }
 
 /** A restart closed the child's pane and could not start it again (issue #185). The record names the pane it last ran in. */

@@ -9,7 +9,7 @@ import { sameMachine } from './machine-identity.ts';
 import { sameSession } from './pane-fate.ts';
 import { listParents } from './registry.ts';
 import { foregroundProgramOf, processInfoOf } from './start-check.ts';
-import type { ParentRecord } from './types.ts';
+import type { ChildRecord, ParentRecord } from './types.ts';
 
 /** Where the pane with a recorded id is: there, under the id it has now, or gone, or unknown when herdr's answer settles neither. */
 export type PanePlace = { at: 'there'; paneId: string } | { at: 'gone' } | { at: 'unknown'; why: string };
@@ -33,7 +33,7 @@ export async function panePlace(client: HerdrClient, paneId: string, signal?: Ab
 
 /** What a start finds in the pane its session last ran in. */
 export type LastPane =
-  | { finds: 'free' }
+  | { finds: 'free'; holds?: { paneId: string; session: string } }
   | { finds: 'session'; paneId: string }
   | { finds: 'unnamed'; paneId: string; program: string }
   | { finds: 'unknown'; why: string };
@@ -79,7 +79,7 @@ export async function lookAtLastPane(client: HerdrClient, recordedPane: string, 
     if (commandPid !== undefined && info.foregroundGroup === commandPid) return { finds: 'free' };
     const shown = (await askTwice(() => client.agentList(signal))).find((pane) => pane.paneId === place.paneId)?.agentSessionId;
     if (!shown) return { finds: 'unnamed', paneId: place.paneId, program: programWords(foregroundProgramOf(answer)) };
-    return sameSession(shown, session) ? { finds: 'session', paneId: place.paneId } : { finds: 'free' };
+    return sameSession(shown, session) ? { finds: 'session', paneId: place.paneId } : { finds: 'free', holds: { paneId: place.paneId, session: shown } };
   } catch (error) {
     // The pane can close between the questions, and herdr then has nothing left to say about it.
     if (paneGone(error)) return { finds: 'free' };
@@ -114,13 +114,47 @@ export function lastPaneOf(record: ParentRecord): string | undefined {
   return record.paneId ?? record.restartFailed?.mayStillRun;
 }
 
+/** What a session's own record said when a start looked at its pane, so a failure writes only on a record nothing changed since. */
+export interface LookedRecord {
+  id: string;
+  paneId?: string | undefined;
+  disconnectedAt?: string | undefined;
+  failedAt?: string | undefined;
+}
+
 /** `lastPaneRefusal` for a start that holds no record of the session: it reads the session's own records on this machine. */
-export async function ownRecordRefusal(client: HerdrClient, harness: string, session: string, signal?: AbortSignal): Promise<string | undefined> {
+export async function lookAtOwnRecords(client: HerdrClient, harness: string, session: string, signal?: AbortSignal): Promise<{ refused?: string; looked: LookedRecord[] }> {
+  const looked: LookedRecord[] = [];
   for (const record of listParents()) {
     const holder = sessionIfWhole(record);
     if (holder?.harness !== harness || !sameSession(session, holder.session) || !sameMachine(record)) continue;
     const refused = await lastPaneRefusal(client, lastPaneOf(record), holder.session, { signal });
-    if (refused) return refused;
+    if (refused) return { refused, looked };
+    looked.push({ id: record.id, paneId: record.paneId, disconnectedAt: record.disconnectedAt, failedAt: record.restartFailed?.at });
   }
-  return undefined;
+  return { looked };
+}
+
+/**
+ * Why a child must not start again now, or undefined when its last pane is
+ * free. After a failed start that is the pane the failure names. A child whose
+ * record has it running also stays as it is while its pane holds another named
+ * session, because Bellwether can't tell which of the two the child is.
+ */
+export async function childPaneRefusal(client: HerdrClient, child: ChildRecord, session: string, signal?: AbortSignal): Promise<string | undefined> {
+  const recorded = child.restartFailed?.mayStillRun || child.paneId;
+  if (!recorded) return undefined;
+  const look = await lookAtLastPane(client, recorded, session, { signal });
+  const now = 'paneId' in look && look.paneId !== recorded ? ` (now ${look.paneId})` : '';
+  switch (look.finds) {
+    case 'free':
+      if (child.exitedAt || !look.holds) return undefined;
+      return `herdr names session ${look.holds.session} in pane ${look.holds.paneId}, and the record of ${child.name} has it running there with session ${session}. Bellwether can't tell which of the two is this child, so it started nothing and left the record as it was.`;
+    case 'session':
+      return `session ${session} already runs in pane ${look.paneId}, so Bellwether started nothing: a second copy would share its session.`;
+    case 'unnamed':
+      return `${look.program} runs in pane ${recorded}${now}, where ${child.name} last ran, and herdr names no session there. It may be this child, so Bellwether started nothing. A resume goes through once that program has quit or the pane has closed.`;
+    case 'unknown':
+      return `herdr could not say what runs in pane ${recorded}, where ${child.name} last ran, so Bellwether started nothing: ${look.why.replace(/[.\s]+$/, '')}. Try again once herdr answers.`;
+  }
 }

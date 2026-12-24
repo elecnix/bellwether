@@ -247,11 +247,13 @@ Name the session by registry id, session id or pi session file, or by the last p
 - a program runs in the pane where the session last ran, and herdr hasn't named its session yet ([#1024](https://github.com/elecnix/bellwether/issues/1024)). It may be this session, still waiting at a startup question. The refusal gives the program and the pane to look at. The next start goes through once the program quits, the pane closes or herdr names another session there. When you type `bellwether resume` in that pane, Bellwether ignores the command itself. The session of a child whose record says it ended gets the same refusal while a program still runs in that pane
 - herdr doesn't say what runs in that pane
 
-A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. After a failed `bellwether resume`, restart or consultation they look at the pane where its harness may still run.
+A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. After a failed start they look at the pane where its harness may still run.
+
+A resume of a child by its name looks at the pane on the child's record too. It refuses for the same two reasons. While the record has the child running, it also refuses when herdr names another session in that pane, as after a `/clear`, and the refusal gives both sessions. The record stays as it was.
 
 A harness can run without a name in herdr, a process file or a connection to the daemon. A start can then open a second copy in these cases:
 
-- A failed `agent_spawn` with `resume` left its pane open. No record keeps that pane, so read the error for it.
+- A failed `agent_spawn` with `resume` left its pane open, and the session has no record on this machine. Read the error for that pane.
 - `agent_spawn` with `resume` is still starting the session as a new child.
 - A parent on another machine asks for a consultation, which starts without a look at the pane.
 - A running child's record names the session, and the start is neither `bellwether resume` nor one from the inbox.

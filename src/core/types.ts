@@ -223,7 +223,7 @@ export interface Crossing {
   target?: { cwd: string; session?: { kind: string; value: string }; paneId?: string; tabId?: string };
   /** The session file on the source, which the crossing never changes. */
   sourceFile?: string;
-  /** What becomes of the child's worktree claim, so a daemon that finishes or undoes the crossing asks no machine again. Absent on a mark from before 0.1.48. */
+  /** What becomes of the child's worktree claim, so a daemon that finishes or undoes the crossing asks no machine again. Absent on a mark from a daemon that predates the check. */
   claim?: CrossingClaim;
   reason?: string;
   by?: string;

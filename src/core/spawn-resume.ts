@@ -13,7 +13,7 @@ import { withSessionCause } from './herdr-integration.ts';
 import { LOCAL_HOST, hostOf } from './machine.ts';
 import { readParent, updateChild } from './registry.ts';
 import type { NextBrief } from './brief-history.ts';
-import { holdsSession, resumableChild, resumeArgs, resumeChild, sessionOf, type HarnessSession, type ResumeOptions } from './resume.ts';
+import { holdsSession, lookupResumable, resumableChild, resumeArgs, resumeChild, sessionOf, type HarnessSession, type ResumeOptions } from './resume.ts';
 import { herdrLink, nextLaunch } from './spawn.ts';
 import { agentKinds, harnessFor, panelessRefusal } from './harnesses/index.ts';
 import { BARE, routeLabel } from './routes.ts';
@@ -118,6 +118,9 @@ function refuseLiveMove(child: ChildRecord, placement: WorkspacePlacement | unde
 export async function spawnResume(clientFor: (host: string) => Promise<HerdrClient>, parentId: string, request: SpawnResumeRequest, signal?: AbortSignal): Promise<SpawnResumeResult> {
   const first = readParent(parentId);
   if (!first) throw new Error(`No Bellwether registry for ${parentId}.`);
+  // Only a child that starts now takes the claim. The refusal reads the archive without bringing the child back (issue #940).
+  const claimed = request.ownsWorktree === undefined ? undefined : lookupResumable(first, request.target);
+  if (claimed) throw new Error(`owns_worktree applies to a child that starts now: ${claimed.name} keeps the claim its spawn gave it, and its record already says whether retirement may remove its worktree.`);
   const known = resumableChild(first, request.target);
   const host = known ? hostOf(known) : (request.host ?? LOCAL_HOST);
   const client = await clientFor(host);
@@ -149,7 +152,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
         })
       : undefined;
     const panes = await client.agentList(signal);
-    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, cleanupRemote: request.cleanupRemote, inbox: request.inbox, from: request.from ?? parentId, ...(placement ? { placement } : {}) };
+    const options: ResumeOptions = { prompt: request.prompt, model: request.model, via: request.via, keyFile: request.keyFile, provider: request.provider, args: request.args, focus: request.focus, startupTimeoutMs: request.startupTimeoutMs, redrawMs: request.redrawMs, registerRemote: request.registerRemote, resolveRemoteRoute: request.resolveRemoteRoute, remoteMainWorktree: request.remoteMainWorktree, cleanupRemote: request.cleanupRemote, inbox: request.inbox, from: request.from ?? parentId, ...(placement ? { placement } : {}) };
 
     if (!known) {
       const wanted = sessionTarget(request.target);

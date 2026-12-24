@@ -423,13 +423,32 @@ export interface ChannelForm {
  * that adds some or removes some (issue #884).
  */
 export interface HarnessArguments {
-  /** Flags that take the next argument as their value, in the `--flag value` form. */
+  /**
+   * Flags that take the next argument as their value, in the `--flag value`
+   * form. This is a convenience, so a removal can name such a flag alone. A
+   * flag it lacks comes off when the caller names it with its value.
+   */
   values: readonly string[];
   /**
    * The flags among `values` that take every word up to the next flag, in the
    * `--flag one two` form. The `--flag=value` form holds one value.
    */
   lists?: readonly string[];
+  /**
+   * Whether the harness reads `--flag=value` as a flag with its value. Where
+   * it doesn't, every launch line and record holds a flag from `values` and its
+   * value as two words. Absent means nobody checked, and Bellwether keeps the form the
+   * caller gave.
+   */
+  readsEquals?: boolean;
+  /**
+   * The flags among `values`, beyond `lists`, that a line can carry more than
+   * once with each value in effect. A resume that names any other flag again
+   * replaces the earlier value.
+   */
+  repeats?: readonly string[];
+  /** What the harness itself does once a removal took this flag off, as a sentence for the reply. */
+  removalNotes?: Readonly<Record<string, string>>;
   /**
    * Flags Bellwether puts on the line itself or reads by another parameter, in
    * every spelling the harness takes, each with the sentence a refusal ends
@@ -664,6 +683,13 @@ export interface HarnessEntry extends HarnessDescriptor {
     boundary: RegExp;
     /** The command a typed harness takes, with the caller's instructions after it. */
     command?(instructions?: string): string;
+    /**
+     * The longest line the harness takes as a command, `command` included, in
+     * UTF-16 units as `String.length` counts. A longer one arrives as a paste,
+     * which the model reads as a message, so Bellwether refuses it untyped
+     * (issue #926). Measured, never guessed: the entry says how.
+     */
+    typedMax?: number;
   };
   /**
    * Set when the harness's launch takes the child's read set, as Claude Code's

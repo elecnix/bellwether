@@ -3,8 +3,11 @@
 // the order the caller gave them, and the command builds the `agent_spawn`
 // input the tool call takes with the same array (issue #624).
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { harnessArgs, parseArgs, restartToolInput, spawnToolInput } from '../../src/cli/flags.ts';
+import { checkArgChange, decideArgs } from '../../src/core/launch-args.ts';
+import type { ArgPlan } from '../../src/core/types.ts';
 
 test('a repeated --args accumulates in the order the caller gave it', () => {
   const { flags } = parseArgs(['spawn', '--name', 'probe', '--args', '-e', '--args', '/opt/ext.ts', '--args', '--no-approve']);
@@ -77,4 +80,27 @@ test('--args, --add-arg and --remove-arg take their value after = as well as in 
   }
   assert.deepEqual(harnessArgs(parseArgs(['--args=--dangerously-skip-permissions']).flags), ['--dangerously-skip-permissions']);
   assert.throws(() => parseArgs(['--args=']), /--args needs a value/);
+});
+
+/** What `bellwether restart worker` asks the tool for, from the words a shell makes of the rest of the command. */
+function typed(words: string): Record<string, unknown> {
+  const argv = execFileSync('sh', ['-c', `printf '%s\\0' restart worker ${words}`], { encoding: 'utf8' }).split('\0').slice(0, -1);
+  const { positional, flags } = parseArgs(argv);
+  return restartToolInput(positional.slice(1), flags);
+}
+
+test('the shell request a refusal prints goes through the command and takes the words off', () => {
+  for (const spawn of [['--example-flag', 'high'], ['--example-flag', "$5 isn't `free`"], ['--example-flag', 'one', 'two'], ['--example-flag', '']]) {
+    const plan: ArgPlan = { spawn: [...spawn, '--verbose'] };
+    const change = (input: Record<string, unknown>) => decideArgs({ kind: 'claude', name: 'worker', plan }, checkArgChange(input['add_args'], input['remove_args']), { kind: 'parent', who: 'its parent' }, '2026-12-24T00:00:00.000Z');
+    let message = '';
+    assert.throws(() => change(typed('--remove-arg=--example-flag')), (error: Error) => Boolean((message = error.message)));
+    const request = /or from a shell (--remove-arg=.*)\.$/s.exec(message)?.[1];
+    assert.ok(request, message);
+    assert.deepEqual(change(typed(request)).extra, ['--verbose'], request);
+  }
+});
+
+test('--add-arg still refuses a flag and its value joined by a space', () => {
+  assert.throws(() => typed('--add-arg="--effort high"'), /--add-arg takes one argument per flag, and "--effort high" holds several/);
 });

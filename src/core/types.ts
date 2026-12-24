@@ -135,7 +135,8 @@ export interface ChannelPlan {
  * What a restart asked to add to a session's launch line and what it asked to
  * take off. `add` holds arguments as the harness reads them: a flag that takes
  * a value comes as two entries, the flag and its value, or as one entry in the
- * `--flag=value` form. `remove` holds flags alone.
+ * `--flag=value` form. `remove` holds flags alone, or a flag and its value in
+ * one entry, such as `--effort high`.
  */
 export interface ArgChange {
   add?: string[];
@@ -159,11 +160,11 @@ export interface ArgChangeRecord {
  * by `src/core/launch-args.ts`.
  */
 export interface ArgPlan {
-  /** The arguments the spawn or the resume was given, less each one another field of the record carries. */
+  /** The arguments the spawn or the resume was given, less each one another field of the record carries and the words a restart took off by name. */
   spawn?: string[];
   /** What restarts added. A flag appears once. */
   added?: string[];
-  /** The flags restarts removed. */
+  /** What restarts removed. A flag alone also hides that flag in `spawn`, and a flag with its value is already off `spawn` and `added`. */
   removed?: string[];
   /** Each change a restart made, oldest first. */
   changes?: ArgChangeRecord[];
@@ -185,6 +186,8 @@ export interface RestartInDoubt {
    * decided for that launch, absent from a doubt an older daemon wrote.
    */
   launch: { route?: ChildRoute; harnessModel?: string; provider?: string; channels?: { plan?: ChannelPlan } };
+  /** The launch arguments this machine decided for that launch, which cross as one line. Absent from a doubt an older daemon wrote. */
+  argPlan?: ArgPlan;
 }
 
 /**
@@ -220,8 +223,21 @@ export interface Crossing {
   target?: { cwd: string; session?: { kind: string; value: string }; paneId?: string; tabId?: string };
   /** The session file on the source, which the crossing never changes. */
   sourceFile?: string;
+  /** What becomes of the child's worktree claim, so a daemon that finishes or undoes the crossing asks no machine again. Absent on a mark from a daemon that predates the check. */
+  claim?: CrossingClaim;
   reason?: string;
   by?: string;
+}
+
+/**
+ * What a crossing decided about a child's `ownsWorktree` before it changed
+ * anything (issue #939): whether the record claimed the place the child leaves,
+ * whether it claims the destination, and why a claim did not cross.
+ */
+export interface CrossingClaim {
+  left: boolean;
+  kept: boolean;
+  dropped?: string;
 }
 
 /** The stages a parent crossing passes, in order (issue #383). */
@@ -357,6 +373,20 @@ export interface CompactRequestRecord {
   readonly wait?: RestartWait;
   /** When the turn ended and the act took the request. From here nothing asks the session to compact again: the act waits for its proof. */
   readonly takenAt?: string;
+}
+
+/**
+ * What Bellwether knows of a compaction that gave up. `not-run`: nothing asked
+ * the session to compact, or its harness said it could not. `unknown`: the
+ * session was asked, or the request to its machine went out, and no proof came
+ * back either way, so the session may have compacted.
+ */
+export type CompactOutcome = 'not-run' | 'unknown';
+
+/** Why a compaction gave up, as the record keeps it. Written only by `src/core/requests.ts`. */
+export interface CompactStall extends RestartStall {
+  /** Absent on a record an older daemon wrote, which told every one as not run. Read it through `compactEnding` in requests.ts. */
+  outcome?: CompactOutcome;
 }
 
 /** How a compaction its parent asked for on a child ended, until the watcher told the parent. Written only by `src/core/requests.ts`. */
@@ -952,8 +982,8 @@ export interface ChildRecord {
   readonly teleportTell?: TeleportTell;
   /** A compaction that waits for this child's turn to end: its own, or its parent's. Written only by `src/core/requests.ts`. */
   readonly compactRequest?: CompactRequestRecord;
-  /** Why the last compaction this child asked for, or its parent asked for it, did not run, until the next request. Written only by `src/core/requests.ts`. */
-  readonly compactStalled?: RestartStall;
+  /** Why the last compaction this child asked for, or its parent asked for it, did not run or has an unknown result, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: CompactStall;
   /** When the daemon last proved this child's session compacted. Written only by `src/core/requests.ts`. */
   readonly compactedAt?: string;
   /** The receipt of the last compaction this child asked for from another machine, kept after it ends so a second delivery is taken once. Written only by `src/core/requests.ts`. */
@@ -1314,8 +1344,8 @@ export interface Departure {
   verb?: 'move' | 'teleport';
   /**
    * Whether the record that made this place said it was the child's to retire,
-   * as `ownsWorktree` does (issues #341, #328). A move keeps the claim, and a
-   * departure from a record without one is not the child's to remove.
+   * as `ownsWorktree` does (issues #341, #328). A departure from a place the
+   * record did not claim is not the child's to remove.
    */
   owned?: boolean;
   /** Why, in the caller's words. */
@@ -1520,8 +1550,8 @@ export interface ParentRecord {
   readonly restartReceipt?: string;
   /** A compaction this session asked for itself, which waits for its turn to end. Written only by `src/core/requests.ts`. */
   readonly compactRequest?: CompactRequestRecord;
-  /** Why the last compaction this session asked for did not run, until the next request. Written only by `src/core/requests.ts`. */
-  readonly compactStalled?: RestartStall;
+  /** Why the last compaction this session asked for did not run or has an unknown result, until the next request. Written only by `src/core/requests.ts`. */
+  readonly compactStalled?: CompactStall;
   /** When the daemon last proved this session compacted. Written only by `src/core/requests.ts`. */
   readonly compactedAt?: string;
   /**

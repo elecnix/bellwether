@@ -21,7 +21,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, namedRequestId, parseRequest, type DaemonReply, type ParentHello, type SessionInfo } from './protocol.ts';
+import { DAEMON_PROTOCOL, MAX_DAEMON_FRAME_BYTES, MIN_CLIENT_PROTOCOL, ProtocolError, acceptsClientProtocol, formatReply, namedRequestId, parseRequest, type DaemonReply, type DaemonRequest, type ParentHello, type SessionInfo } from './protocol.ts';
+import { ActCount, REQUEST_DUTY } from './acts.ts';
 import { DRAIN_GRACE_MS, drainDecision } from './handover.ts';
 import { BELLWETHER_BUILD_ID, BELLWETHER_VERSION } from '../core/version.ts';
 import { listParents, mutateParent, readParent } from '../core/registry.ts';
@@ -49,7 +50,8 @@ import { watchStartup } from '../core/startup-dialogs.ts';
 import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
-import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, COMPACT_TOOL, type CompactAck, type CompactDoor } from '../core/compact.ts';
+import { typedMessage } from '../core/message-text.ts';
+import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, requireTypedFits, COMPACT_TOOL, type CompactAck, type CompactDoor } from '../core/compact.ts';
 import type { SelfCompactAsk } from './protocol.ts';
 import { COMPACT_ACT_BOUND_MS } from '../core/requests.ts';
 import { checkChannelChange } from '../core/channels.ts';
@@ -74,7 +76,7 @@ import { TeleportRefusedError, acceptTeleportFromAfar } from '../core/teleport.t
 import { crossingFar } from '../core/parent-crossing-far.ts';
 import { serveTreeOp } from '../core/child-tree.ts';
 import { takeParentCross, writeCrossList } from '../core/parent-crossing.ts';
-import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
+import { RETIRE_TOOL, RetireRefused, learnRelayRetire, realRetireOps, requestRetirementFromAfar, retireForRelay, retirementPending, sameWorktree, type RelayRetireAnswer, type RetireOps } from '../core/retire.ts';
 import { disposeNow, type DispositionAsk } from '../core/disposition.ts';
 import type { RosterChild } from '../core/roster.ts';
 import type { InboxMessage, MessageAckRequest, RelayForwardAnswer, RelayFreeAnswer, RelayHostState, RelayMessageAnswer, RelayMessageRequest, RelayReport, ServedTool } from './protocol.ts';
@@ -302,6 +304,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const servedRange = { protocol: ownProtocol, minProtocol: MIN_CLIENT_PROTOCOL, version: BELLWETHER_VERSION };
   const idleMs = options.idleMs ?? 5 * 60_000;
   const idleCheckMs = options.idleCheckMs ?? 30_000;
+  // What a drain waits for: the requests REQUEST_DUTY calls an act, counted
+  // around the dispatch, and the work one of them starts and does not await.
+  // A deferred restart is not among them: `liveActs` covers its wait for the
+  // caller's turn as well as the act, that wait can outlast the grace, and the
+  // next daemon arms a waiting request again. An act a drain cuts there is
+  // settled by the next daemon, as answered or as stalled.
+  const acts = new ActCount();
   // A new entry may take a link this machine already holds to the parent's machine (issue #310).
   let handOverWaiting: () => void = () => {};
   const outbox = options.relayOutbox ?? new RelayOutbox({
@@ -314,11 +323,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       depthAnsweredFor(entry.childId);
     },
   });
-  /** Settle the forwarded depth requests of each session here that runs as child `childId` of a parent on another machine (issue #843). */
+  /** Settle the forwarded depth requests of each session here that runs as child `childId` of a parent on another machine (issue #843). No caller waits for it, so it counts as an act of its own. */
   const depthAnsweredFor = (childId: string): void => {
     for (const session of listParents()) {
       if (session.childId !== childId) continue;
-      void services.get(session.id)?.depthAnswered?.().catch((error: Error) => log(`depth: settling forwarded requests of ${session.id} failed: ${error.message}`));
+      void acts.acting(() => services.get(session.id)?.depthAnswered?.()).catch((error: Error) => log(`depth: settling forwarded requests of ${session.id} failed: ${error.message}`));
     }
   };
   // Each child here whose parent runs on another machine is judged here, where its turn is (issue #693).
@@ -506,7 +515,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   const drainGraceMs = options.drainGraceMs ?? DRAIN_GRACE_MS;
   let lastActivity = now();
   let closed = false;
-  let inFlight = 0;
   let drainingSince: number | undefined;
   let drainTimer: NodeJS.Timeout | undefined;
   let closing: Promise<void> | undefined;
@@ -1041,8 +1049,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
    */
   const sessionInbox = async (child: { id: string; name: string; kind: string }, message: InboxMessage, waitMs = 0, hold = false): Promise<InboxAnswer> => {
     await awaitSession(child.id, waitMs);
+    return pushToSession(child, message, waitMs, hold);
+  };
+
+  /** Put a message in the session of a child connected now. `waitedMs` is how long the caller waited for it, for the reason of a miss. */
+  const pushToSession = async (child: { id: string; name: string; kind: string }, message: InboxMessage, waitedMs: number, hold: boolean): Promise<InboxAnswer> => {
     const socket = inboxSocket(child.id);
-    if (!socket) return { delivered: false, reason: noInboxReason(child, waitMs), ...(hold ? { held: true as const } : {}) };
+    if (!socket) return { delivered: false, reason: noInboxReason(child, waitedMs), ...(hold ? { held: true as const } : {}) };
     return new Promise<InboxAnswer>((resolve) => {
       const timer = setTimeout(() => {
         inboxWaits.delete(message.id);
@@ -1285,7 +1298,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       // session message API reached from the daemon.
       // Pane feature: the parent sent a message for a child at rest, and this
       // machine types it into the pane its own herdr just read.
-      await client.agentPrompt(paneId, request.message.text);
+      await client.agentPrompt(paneId, typedMessage(request.message));
       return { delivered: true, via: 'keystrokes', typed: true, reason: sessionReason };
     } catch (error) {
       // The gate passed, so herdr may have typed the text before this failed.
@@ -1350,15 +1363,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     }
     // The book's own name stands in for a record the prune took.
     const recipient = record ? { id: record.childId, name: record.name, kind: record.kind } : { id: request.childId, name: book?.freed?.name ?? request.childId, kind: book?.freed?.kind ?? 'agent' };
-    const answering = (async (): Promise<RelayMessageAnswer> => {
-      // A start's brief waits for the child's session first. It is kept on
-      // the relay record only once that session is here, so the hello's
-      // replay cannot hand the session a second copy.
-      if (request.awaitSession) await awaitSession(request.childId, sessionWaitMs);
-      // Kept before the push, so a read that comes back at once finds it. A
-      // peer's message is not kept: its read has no parent's record to land on.
-      if (!request.peer) keepRelayMessage(request.childId, request.message);
-      const answer = await sessionInbox(recipient, request.message, request.awaitSession ? sessionWaitMs : 0, request.hold === true);
+    const handOver = async (waitMs: number): Promise<RelayMessageAnswer> => {
+      const answer = await pushToSession(recipient, request.message, waitMs, request.hold === true);
       if (answer.delivered) notePushed(request.childId, id, answer.via);
       // A held message stays on the record above, for the session's next hello.
       else if (!answer.held && !request.peer) keepRelayMessage(request.childId, undefined, id);
@@ -1371,6 +1377,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return typed;
       }
       return answer;
+    };
+    const answering = (async (): Promise<RelayMessageAnswer> => {
+      // A start's brief waits for the child's session first. It is kept on
+      // the relay record only once that session is here, so the hello's
+      // replay cannot hand the session a second copy.
+      if (request.awaitSession) await awaitSession(request.childId, sessionWaitMs);
+      // Kept before the push, so a read that comes back at once finds it. A
+      // peer's message is not kept: its read has no parent's record to land on.
+      if (!request.peer) keepRelayMessage(request.childId, request.message);
+      const waitMs = request.awaitSession ? sessionWaitMs : 0;
+      await awaitSession(request.childId, waitMs);
+      // Only the hand-over counts as an act. No session can connect to a daemon
+      // that drains, so a drain that sat through the waits above would run out
+      // its grace for nothing. A drain in the first wait leaves nothing here,
+      // and one in the second leaves the message on the relay record.
+      return acts.acting(() => handOver(waitMs));
     })();
     relayMessagesInFlight.set(id, answering);
     void answering.finally(() => relayMessagesInFlight.delete(id)).catch(() => {});
@@ -1416,7 +1438,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           askingAgain.add(message.id);
           const ask: InboxMessage = { id: message.id, from: message.from ?? 'your parent', text: message.text ?? '', at: message.at };
           void links
-            .message(place, parent.id, child.id, ask, { again: true })
+            // The child's adapter may come back after the relay does, as when the daemon there restarted, so that machine waits for it.
+            .message(place, parent.id, child.id, ask, { again: true, awaitSession: true })
             .then(
               (answer) => {
                 updateChild(parent.id, child.id, (entry) => {
@@ -2083,17 +2106,18 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 
   /**
    * Start a drain: stop taking connections at once, so the next daemon can
-   * start as soon as this one lets go of the lock, and close once the calls
-   * in flight have answered. A connected session keeps its socket until then,
-   * so a spawn halfway through still gets its reply.
+   * start as soon as this one lets go of the lock, and close once the acts
+   * in flight have answered, a tool call or a relay act alike (acts.ts). A
+   * connected session keeps its socket until then, so a spawn halfway through
+   * still gets its reply.
    */
   const drain = (): void => {
     if (closed || drainingSince !== undefined) return;
     drainingSince = now();
-    log(`drain: ${inFlight} call(s) in flight; closing once they answer, or after ${Math.round(drainGraceMs / 1000)} s`);
+    log(`drain: ${acts.running} call(s) in flight; closing once they answer, or after ${Math.round(drainGraceMs / 1000)} s`);
     server.close();
     const check = (): void => {
-      if (drainDecision({ inFlight, drainingSince: drainingSince ?? now(), now: now(), graceMs: drainGraceMs }) === 'close') void close();
+      if (drainDecision({ inFlight: acts.running, drainingSince: drainingSince ?? now(), now: now(), graceMs: drainGraceMs }) === 'close') void close();
     };
     drainTimer = setInterval(check, 20);
     drainTimer.unref?.();
@@ -2174,7 +2198,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const release = workflowTools.depart(ownerIdsOfSession(record.session, [childId]));
     try {
       const reason = typeof args['reason'] === 'string' && (args['reason'] as string).trim() ? (args['reason'] as string).trim() : undefined;
-      const worktree = typeof args['worktree'] === 'string' && (args['worktree'] as string).trim() ? (args['worktree'] as string).trim() : undefined;
+      const asked = typeof args['worktree'] === 'string' && (args['worktree'] as string).trim() ? (args['worktree'] as string).trim() : undefined;
+      // Only this machine can tell that a path is another name for the worktree the child runs in, so it crosses as the directory the record holds (issue #939).
+      const worktree = asked && record.cwd && path.isAbsolute(asked) && sameWorktree(asked, record.cwd) ? record.cwd : asked;
       // The child's own children live on this machine, in its own registry: a
       // retirement names what becomes of them here, before the request crosses
       // to the daemon that holds the child's record (the orphan rule). That
@@ -2306,6 +2332,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     if (!record || record.retiredAt) return undefined;
     const instructions = checkInstructions(args['instructions']);
     const nudge = checkCompactNudge(args['nudge'], args['nudge_text']);
+    requireTypedFits(record.kind, instructions);
     return outbox.compact(record, { ...(instructions ? { instructions } : {}), nudge });
   };
 
@@ -2584,7 +2611,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const answer = await requestRetirementFromAfar(parentId, childId, host, retireOps, reason, worktree, children);
       log(`retirement of child ${childId} requested from machine ${host} for parent ${parentId}`);
       const child = readParent(parentId)?.children.find((entry) => entry.id === childId);
-      if (child?.exitedAt && retirementPending(child)) services.get(parentId)?.retire?.(childId);
+      if (child?.exitedAt && retirementPending(child)) void acts.acting(() => services.get(parentId)?.retire?.(childId)).catch((error: Error) => log(`retirement of child ${childId} failed: ${error.message}`));
       return { answer };
     } catch (error) {
       if (!(error instanceof RetireRefused)) throw error;
@@ -2786,6 +2813,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         reply({ type: 'error', ...(id ? { id } : {}), code: fault.code, message, ...(fault.code === 'protocol_mismatch' ? servedRange : {}) });
         return;
       }
+      const parsed = request;
+      if (REQUEST_DUTY[parsed.type] === 'act') await acts.acting(() => serve(parsed));
+      else await serve(parsed);
+    };
+
+    /** Answer one request. An act is counted until this returns, so a branch awaits the work it starts and writes its answer before it returns. */
+    const serve = async (request: DaemonRequest): Promise<void> => {
       // An observer reads the fleet and never drives it (issue #332). The
       // refusal comes before every branch below, so no request that acts can
       // reach a tool, a relay, a report or a resume from this connection. The
@@ -2829,7 +2863,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const grant = homeStore().plugin(attachedHere.name);
           const requester: Requester = { plugin: attachedHere.name, mayResume: Boolean(grant), sees: (owner) => Boolean(grant && visibleTo(grant, owner)) };
           const answer = (result: ResumeAnswer): void => reply({ type: 'resume-result', key: request.key, ...result });
-          void (resumeService as ResumeService).request(request, requester, answer).then(answer);
+          answer(await (resumeService as ResumeService).request(request, requester, answer));
           return;
         }
         if (request.type === 'message') {
@@ -2988,15 +3022,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; run the resume again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           const text = await resumeSession(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request.target, { log }, { ...(request.label ? { label: request.label } : {}), ...(request.cwd ? { cwd: request.cwd } : {}) });
           log(`resume ${request.target}: ${text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
@@ -3018,7 +3049,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; ask again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           const answer = await takeParentCross({ clientFor: machineClients(machineHerdrClient()), endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), far: crossingFar(), log }, request.parentId);
           log(`crossing-take: ${request.parentId} taken, pane ${answer.paneId}, told ${answer.told.length}, untold ${answer.untold.length}`);
@@ -3026,14 +3056,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         } catch (error) {
           log(`crossing-take of ${request.parentId} failed: ${(error as Error).message}`);
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
       if (request.type === 'crossing-tree') {
         // A child that crosses machines brings its own child list (issue #817).
-        inFlight += 1;
         try {
           const answer = await serveTreeOp({ far: crossingFar(), log }, request.request);
           if (request.request.op === 'join' && answer.parentId) {
@@ -3046,8 +3073,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         } catch (error) {
           log(`crossing-tree ${request.request.op} failed: ${(error as Error).message}`);
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
@@ -3071,14 +3096,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; write the knowledge entry again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           const { childId, workedOn, canAnswer, wouldReread, doNotResume } = request.knowledge;
           reply({ type: 'result', id: request.id, text: writeKnowledgeByChildId(childId, { workedOn, canAnswer, wouldReread, doNotResume }) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
@@ -3088,7 +3110,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; push the knowledge entries again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           const outcomes = request.entries.map((entry) => {
             const parsed = parseKnowledgePut(entry);
@@ -3098,8 +3119,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, text: JSON.stringify(outcomes.flat()) });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
@@ -3109,15 +3128,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; run the consultation again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           const answer = await consultKnowledge(new HerdrClient({ socketPath: ownPaneHerdr(request) }), request, { log });
           log(`knowledge-consult ${request.target}: ${answer.text.split('\n')[0]}`);
           reply({ type: 'result', id: request.id, text: answer.text });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
@@ -3126,14 +3142,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; send the report again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           const outcome = await postReport(request.report);
           reply({ type: 'result', id: request.id, text: outcome.text, duplicate: outcome.duplicate });
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
@@ -3143,7 +3156,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; run the adopt again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           const text = await adoptFromShell(new HerdrClient({ socketPath: ownPaneHerdr(request.adopt) }), request.adopt, {
             sessionReach,
@@ -3158,8 +3170,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         } catch (error) {
           log(`adopt from child ${request.adopt.childId} refused: ${(error as Error).message}`);
           reply({ type: 'result', id: request.id, error: (error as Error).message });
-        } finally {
-          inFlight -= 1;
         }
         return;
       }
@@ -3869,7 +3879,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, error: 'the daemon is handing over to a newer one; call the tool again in a moment', retry: true });
           return;
         }
-        inFlight += 1;
         try {
           // The daemon resolves the child id, so an adopted session that was freed still answers to its peer address.
           const hello = attached.get(socket)?.parent;
@@ -3896,8 +3905,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           if (request.tool === 'agent_adopt' || request.tool === 'agent_stop' || request.tool === FREE_TOOL || request.tool.startsWith('watch_')) pushTools();
         } catch (error) {
           reply({ type: 'result', id: request.id, error: (error as Error).message, ...(error instanceof UnknownTool ? { code: 'unknown_tool' } : {}) });
-        } finally {
-          inFlight -= 1;
         }
       }
     };

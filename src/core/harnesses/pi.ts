@@ -82,7 +82,11 @@ const piChannels: ChannelForm = {
 
 /** pi's own arguments, which a restart may add or remove (issue #884). */
 const piArguments: HarnessArguments = {
-  values: ['--provider', '--model', '-e', '--extension', '--session', '--thinking', '--tools', '--append-system-prompt', '--mode', '--cwd'],
+  values: ['--provider', '--model', '-e', '--extension', '--session', '--thinking', '--tools', '-t', '--exclude-tools', '-xt', '--system-prompt', '--append-system-prompt', '--mode', '--cwd', '--skill', '--prompt-template', '--theme', '--use-theme', '--tui-mode', '--models', '--name', '-n', '--api-key', '--session-id', '--session-dir', '--agent-dir', '--fork', '--export'],
+  // pi 1.7.0 hands any --name=value to its extensions, so it exits on one of
+  // its own flags in that form: `Unknown option: --thinking` (issue #933).
+  readsEquals: false,
+  repeats: ['--append-system-prompt', '--skill', '--prompt-template', '--theme'],
   resume: { '-e': 'apply', '--extension': 'apply' },
   owned: {
     '--provider': 'use provider',

@@ -24,7 +24,7 @@ import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { serversRefusal } from './tool-source.ts';
-import { joinArgs, asksLate, auditArgs, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
+import { joinArgs, asksLate, auditArgs, harnessWords, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
 import { writeDaemonLog } from './daemon-record.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
@@ -38,7 +38,7 @@ import { FarChannelRefused, undecidedFlagsNote, type FarChannelAsk } from './far
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { BARE, bareLaunch, inPlaceLine, launchLine, pairNeedsRoute, placedConfig, resolveRouteHere, resolveRouteOn, routeEnvironment, routeHere, routeLabel, routeLaunch, routedArgsRefusal, routeSettings, routesFor, sessionRoute, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, type FarRoute, type InPlaceStart, type PlacedRoute, type RouteChange, type RouteConfig, type RouteLaunch } from './routes.ts';
 import { openChildTab, parseWorkspaces, placeChild, undoChildTab, type ChildTab, type WorkspaceEntry } from './workspace.ts';
-import { declaredWorktree } from './retire.ts';
+import { declaredWorktree, refuseMainClaim, type FarMainWorktree } from './retire.ts';
 import type { ChannelChange, ChannelPlan, ChildRecord, ChildRoute, DialogDecision, ModelPair, ParentRecord } from './types.ts';
 import { firstRun, harnessSeen, holdEvents, paneOpened, releaseEvents, sessionSeen, statusSeen } from './incarnation.ts';
 import { agentNamed, firstPlacement, tabLanded } from './placement.ts';
@@ -108,6 +108,8 @@ export interface SpawnOptions {
    * (issues #341, #328). Without it, retirement leaves that directory alone.
    */
   ownsWorktree?: boolean;
+  /** Bellwether built the claimed worktree itself, linked and on a branch of its own, as a workflow does for a step, so there is no claim of a parent's to check. */
+  builtWorktree?: boolean;
   /** The new child's ceiling: the deepest generation its own descendants may reach. */
   maxDepth?: number;
   /** The spawning session's own ceiling, which the new child's depth may not pass. Defaults to maxDepth. */
@@ -167,7 +169,7 @@ export const STARTUP_TIMEOUT_MS = 30_000;
 export function childArgs(kind: string, options: Pick<SpawnOptions, 'model' | 'provider' | 'args'>, files: ChildFiles = {}, extra: { session?: ChildRecord['session']; resume?: string[]; origin?: ChildRecord['origin']; channels?: readonly string[]; admitted?: readonly string[] } = {}): string[] {
   const entry = requireHarness(kind);
   const { briefFile: _brief, ...withoutBrief } = files;
-  return entry.launchArgs({ model: options.model, provider: options.provider, extra: options.args, files: entry.brief.launch ? files : withoutBrief, ...extra });
+  return entry.launchArgs({ model: options.model, provider: options.provider, extra: options.args && harnessWords(kind, options.args), files: entry.brief.launch ? files : withoutBrief, ...extra });
 }
 
 /**
@@ -251,6 +253,8 @@ export interface SpawnHooks {
   registerRemote?: RegisterRemote;
   /** Ask another machine what its routes file says, for a child that starts there. Without it, such a route cannot resolve. */
   resolveRemoteRoute?: FarRoute;
+  /** Ask another machine whether a directory there sits in a main worktree. Without it, a claim on one there is refused as unchecked. */
+  remoteMainWorktree?: FarMainWorktree;
   /** Remove what the registration wrote on the child's machine, for a spawn that failed after it. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   /** Where this package's pi extension is. Tests point it at a missing file. */
@@ -501,6 +505,7 @@ export async function spawnPreflight(client: HerdrClient, parent: ParentRecord, 
   const harnessHooks = hooks.harness ?? {};
   // On a route the tier picks the model, so the check sees the model the harness itself gets.
   await checkHarness(entry, options, harnessOptions.model, harnessHooks, client);
+  if (options.ownsWorktree && !options.builtWorktree) await refuseMainClaim({ name: options.name, verb: 'started', host, dir: options.cwd }, hooks.remoteMainWorktree);
   // A warning, not a refusal: the child runs and reports, but without the
   // integration herdr reports no session, so nothing can reopen it later.
   const unseen = entry.runs ? undefined : await missingIntegration(client, entry);

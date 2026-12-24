@@ -88,7 +88,7 @@
 // one waiter. Only such a request can be cancelled: the child asked for its
 // own, and its parent ends that by asking the child.
 import type { RelayRecord } from './relay-records.ts';
-import type { ChildRecord, CompactRequestRecord, Crossing, FarDepthGrant, ParentRecord, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
+import type { ChildRecord, CompactOutcome, CompactRequestRecord, Crossing, FarDepthGrant, ParentRecord, RestartStall, RestartWait, TeleportRequestRecord, TeleportTell } from './types.ts';
 
 /** How long a self-restart or a self-teleport waits for its session's turn to end (issue #188). */
 export const RESTART_DEFER_MS = 5 * 60_000;
@@ -586,14 +586,43 @@ export function compactAnswered(holder: CompactHolder, at: string, tell?: string
   });
 }
 
-/** The compaction gave up: its bound passed, the act refused, or no proof came. A parent that asked reads it as one line, offered once. */
-export function compactStalled(holder: CompactHolder, reason: string, tell?: string, at = new Date().toISOString()): boolean {
+/** Why a compaction gave up, and what that says about the session. */
+export interface CompactGaveUp {
+  outcome: CompactOutcome;
+  reason: string;
+}
+
+/** What each outcome says to the session that asked (`session`), or to its parent or a person (`other`). */
+const COMPACT_ENDINGS: Record<CompactOutcome, (subject: string, reason: string, reader: 'session' | 'other') => string> = {
+  'not-run': (subject, reason) => `${subject} did not run: ${reason}`,
+  unknown: (subject, reason, reader) =>
+    `${subject} has an unknown result: ${reason.replace(/\.$/, '')}. ${
+      reader === 'session'
+        ? 'This session may have compacted all the same: check whether a summary replaced your context, and call agent_compact again only if none did.'
+        : 'The session may have compacted all the same: check its context or transcript first, and ask for another compaction only if it did not compact.'
+    }`,
+};
+
+/**
+ * How a compaction that gave up reads, in the one place that words it. A stall
+ * an older daemon wrote has no outcome, and reads as that daemon told it.
+ */
+export function compactEnding(subject: string, stall: { outcome?: CompactOutcome; reason: string }, reader: 'session' | 'other'): string {
+  return COMPACT_ENDINGS[stall.outcome ?? 'not-run'](subject, stall.reason, reader);
+}
+
+/**
+ * The compaction gave up: its bound passed, the act refused, or no proof came.
+ * The caller says whether the session may have compacted, and a parent that
+ * asked reads it as one line, offered once.
+ */
+export function compactStalled(holder: CompactHolder, { outcome, reason }: CompactGaveUp, tell?: string, at = new Date().toISOString()): boolean {
   const asked = holder.compactRequest;
   return move(compactPhase(holder), 'stall', () => {
     const entry = writable(holder);
-    entry.compactStalled = { at, ...(asked?.at ? { requestedAt: asked.at } : {}), ...(asked?.wait?.paneId ? { paneId: asked.wait.paneId } : {}), reason };
+    entry.compactStalled = { at, ...(asked?.at ? { requestedAt: asked.at } : {}), ...(asked?.wait?.paneId ? { paneId: asked.wait.paneId } : {}), reason, outcome };
     delete entry.compactRequest;
-    if (asked?.by === 'parent' && asked.at) entry.compactTell = { at, requestedAt: asked.at, text: tell ?? `The compaction you asked for at ${asked.at} did not run: ${reason}` };
+    if (asked?.by === 'parent' && asked.at) entry.compactTell = { at, requestedAt: asked.at, text: tell ?? compactEnding(`The compaction you asked for at ${asked.at}`, { outcome, reason }, 'other') };
   });
 }
 

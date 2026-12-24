@@ -15,7 +15,7 @@ import type { ChildRecord, OutboxEntry } from '../../src/core/types.ts';
 import type { RemoteOps } from '../../src/core/remote.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { holderLife, type HolderCheck } from '../../src/core/dead-holder.ts';
-import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart, typedBody } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -120,7 +120,7 @@ test('a resumed child comes back with the same session and id, and takes a promp
   const briefFile = resumed?.briefs?.at(-1)?.file ?? '';
   assert.equal(fs.readFileSync(briefFile, 'utf8'), prompt);
   // This context carries no daemon, so the start typed the brief into the new pane, once.
-  const typed = local.fake.requests.filter((request) => request.method === 'agent.prompt').map((request) => [request.params['target'], request.params['text']]);
+  const typed = local.fake.requests.filter((request) => request.method === 'agent.prompt').map((request) => [request.params['target'], typedBody(request.params['text'])]);
   assert.deepEqual(typed, [[resumed?.paneId, prompt]]);
   assert.equal(fs.statSync(briefFile).mode & 0o777, 0o600);
 

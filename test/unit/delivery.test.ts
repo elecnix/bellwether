@@ -5,9 +5,13 @@
 // new rule for when a message counts as delivered changes one row here and
 // one entry in TRANSITIONS.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { briefState, childExited, deliveryState, messageRead, messageResent, messageSending, next, phaseOf, PHASES, relayAnswerLost, relayAnswered, toReplay, TRANSITIONS, type MessageEvent, type MessagePhase } from '../../src/core/delivery.ts';
+import { briefState, childExited, deliveryState, messageRead, messageResent, messageSending, next, phaseOf, PHASES, preview, relayAnswerLost, relayAnswered, toReplay, TRANSITIONS, type MessageEvent, type MessagePhase } from '../../src/core/delivery.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
+import { parentsDir } from '../../src/core/paths.ts';
+import { emptyParent, saveParent } from '../../src/core/registry.ts';
 import type { BriefDelivery, ChildMessage, ChildRecord } from '../../src/core/types.ts';
 
 const PHASE_LIST = Object.keys(PHASES) as MessagePhase[];
@@ -116,4 +120,18 @@ test('a brief is taken only on both signs, a read alone reads as read, and a lat
   const late = { messages: [{ id: 'm-1', at: 't', path: 'session' as const, preview: 'x', readAt: 't9' }] };
   assert.equal(briefState(late, { delivery: pushed }), 'read');
   assert.equal(briefState({}, { delivery: pushed }), 'pushed');
+});
+
+test('an emoji on the limit of a preview leaves no half of it in the registry file', () => {
+  // The preview keeps 79 characters, and the emoji takes the 79th and the 80th.
+  const text = `${'a'.repeat(78)}😀 and more words after it`;
+  const child = { id: 'child-emoji', name: 'worker' } as ChildRecord;
+  messageSending(child, { id: 'm-emoji', at: '2026-12-24T00:00:00.000Z', text, from: 'your parent' });
+  const record = saveParent({ ...emptyParent('claude-code', 'preview-emoji', '/work', { host: LOCAL_HOST }), children: [child] });
+  const written = fs.readdirSync(parentsDir()).filter((name) => name.endsWith('.json')).map((name) => fs.readFileSync(path.join(parentsDir(), name), 'utf8')).find((body) => body.includes(record.id) && body.includes('m-emoji'));
+  assert.ok(written, 'the registry file holds the message');
+  // JSON.stringify writes a whole emoji as it is, and only half of one as an escape.
+  assert.doesNotMatch(written, /\\ud[89a-f][0-9a-f]{2}/i);
+  assert.equal(preview(text), `${'a'.repeat(78)}…`);
+  assert.equal(preview(`${'a'.repeat(77)}😀 and more`), `${'a'.repeat(77)}😀…`, 'an emoji that fits stays');
 });

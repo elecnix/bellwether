@@ -203,7 +203,8 @@ test('drain --socket describes the lock beside that socket, not the one in BELLW
   const result = await run(['drain', '--socket', socket], { ...process.env });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(`drained the daemon 0\\.1\\.5 on protocol 4 \\(pid ${process.pid}\\), as its lock ${lock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} records`));
-  assert.doesNotMatch(result.stdout, /before 0\.1\.5|unknown/);
+  // The two phrases drain prints for a version it cannot name. The output also prints paths, which may hold either word alone.
+  assert.doesNotMatch(result.stdout, /from a release before 0\.1\.5|whose version is unknown/);
 });
 
 test('bellwether daemon in the foreground writes its entry point, version and build into its lock, and doctor names that install', async (t) => {

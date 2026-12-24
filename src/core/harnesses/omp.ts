@@ -83,6 +83,8 @@ export async function requireOmpIntegration(herdr: HerdrRequester | undefined, n
 
 const ompArguments: HarnessArguments = {
   values: ['--model', '-e', '--extension', '--session', '--provider'],
+  // omp's own parser (packages/coding-agent/src/cli/args.ts) splits --flag=value itself.
+  readsEquals: true,
   resume: { '-e': 'apply', '--extension': 'apply' },
   owned: {
     '--model': 'use model',

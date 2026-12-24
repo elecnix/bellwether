@@ -81,6 +81,12 @@ test('a command the far bellwether lacks names the release that brought it', () 
   assert.match(message, /relay-cleanup came with Bellwether 0\.1\.5/);
 });
 
+test('a release that says there is no such command names the one that brought it too', () => {
+  const stderr = 'bellwether relay-worktree: no such command; `bellwether help` lists the ones this release has\nRun it again with --debug, or with BELLWETHER_DEBUG=1, for the stack trace.\n';
+  const message = describeFailure('child-box', { code: 1, stdout: '', stderr, command: ['relay-worktree', '--cwd', '/work/x'] });
+  assert.match(message, /relay-worktree came with Bellwether 0\.1\.48/);
+});
+
 test('a machine with no bellwether is told to install it', () => {
   const message = describeFailure('child-box', { code: 78, stdout: '', stderr: 'no bellwether command on this machine; install @elecnix/bellwether there\n', command: ['relay-cleanup'] });
   assert.match(message, /no bellwether command on this machine/);

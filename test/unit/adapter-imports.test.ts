@@ -43,6 +43,7 @@ const ADAPTER_MODULES: readonly string[] = [
   'src/daemon/lock.ts',
   'src/daemon/starter.ts',
   // Leaves of src/core/ that hold no state.
+  'src/core/cut-text.ts',
   'src/core/daemon-record.ts',
   'src/core/depth-env.ts',
   'src/core/harnesses/kinds.ts',
@@ -55,6 +56,8 @@ const ADAPTER_MODULES: readonly string[] = [
   'src/core/host-name.ts',
   'src/core/label.ts',
   'src/core/layout.ts',
+  // The header a message carries into a session, which the daemon also puts before a message herdr types (issue #927). It loads nothing.
+  'src/core/message-text.ts',
   'src/core/modal.ts',
   'src/core/notice.ts',
   'src/core/paths.ts',

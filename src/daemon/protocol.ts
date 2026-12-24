@@ -2103,6 +2103,12 @@ function stringList(value: unknown): string[] | undefined {
   return out.length ? [...new Set(out)] : undefined;
 }
 
+/** The words of a launch line, each as it is: an order, a repeat, an empty value and a leading space all count there. */
+function wordList(value: unknown): string[] | undefined {
+  const out = Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+  return out.length ? out : undefined;
+}
+
 /** What a launch decided about a session's channels, from the record that keeps it (issue #561). */
 function parseChannelPlan(value: unknown): { added?: string[]; removed?: string[]; listed?: string[] } | undefined {
   if (!isRecord(value)) return undefined;
@@ -2116,8 +2122,8 @@ function parseChannelPlan(value: unknown): { added?: string[]; removed?: string[
 /** What a restart made of a session's launch arguments, from the record that keeps it (issue #884). */
 function parseArgPlan(value: unknown): { spawn?: string[]; added?: string[]; removed?: string[]; changes?: { at: string; by: 'self' | 'parent' | 'other'; who: string; add?: string[]; remove?: string[] }[] } | undefined {
   if (!isRecord(value)) return undefined;
-  const spawn = Array.isArray(value['spawn']) ? (value['spawn'] as unknown[]).filter((entry): entry is string => typeof entry === 'string') : undefined;
-  const added = stringList(value['added']);
+  const spawn = wordList(value['spawn']);
+  const added = wordList(value['added']);
   const removed = stringList(value['removed']);
   const changes = Array.isArray(value['changes'])
     ? (value['changes'] as unknown[]).flatMap((raw) => {
@@ -2126,7 +2132,7 @@ function parseArgPlan(value: unknown): { spawn?: string[]; added?: string[]; rem
         const who = text(raw['who']);
         const by: 'self' | 'parent' | 'other' | undefined = raw['by'] === 'self' || raw['by'] === 'parent' || raw['by'] === 'other' ? raw['by'] : undefined;
         if (!at || !who || !by) return [];
-        const add = stringList(raw['add']);
+        const add = wordList(raw['add']);
         const drop = stringList(raw['remove']);
         return [{ at, by, who, ...(add ? { add } : {}), ...(drop ? { remove: drop } : {}) }];
       })

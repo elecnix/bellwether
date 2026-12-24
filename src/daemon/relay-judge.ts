@@ -25,6 +25,7 @@
 // refuses its subscription or the relay record is gone, it hands judging back
 // with a `released` entry under its epoch, and the parent judges the child
 // again (FarJudge.tla, OneJudge).
+import { cutText } from '../core/cut-text.ts';
 import { DEFAULT_LIMITS, advance, initialState, isReady, type ClassifierState, type SettleLimits } from '../core/classifier.ts';
 import type { HerdrClient, HerdrEvent, Subscription } from '../core/herdr-client.ts';
 import { harnessFor } from '../core/harnesses/index.ts';
@@ -413,7 +414,7 @@ export class RelayJudge {
     if (this.judged.get(judged.childId) !== judged) return;
     const line = read?.line ?? (screen ? detectModal(screen) : undefined);
     const plain = read?.screen ?? screen?.plain ?? '';
-    const tail = plain.split('\n').slice(-30).map((entry) => entry.slice(0, 200)).join('\n').trim();
+    const tail = plain.split('\n').slice(-30).map((entry) => cutText(entry, 200)).join('\n').trim();
     const key = `blocked:${judged.paneId}:${judged.stateSeq ?? state.statusSince ?? now}`;
     this.send(record, key, { event: 'blocked', epoch, status: judged.status, paneId: judged.paneId, ...(line ? { line } : {}), ...(tail ? { screen: tail } : {}) });
     updateRelayRecord(record.childId, (entry) => void (entry.blockedTold = judged.paneId));

@@ -31,7 +31,7 @@ import type { ParentHello, RelayReport } from '../../src/daemon/protocol.ts';
 import { RelayLinks, relayInbox } from '../../src/daemon/relay-links.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
 import { stopDaemonsUnder } from '../fixtures/daemons.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type RecordedRequest, typedBody } from '../fixtures/fake-herdr.ts';
 import { installFakeSsh, type FakeSsh } from '../fixtures/fake-ssh.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { CLAUDE_EMPTY, paneReadAnswer } from '../fixtures/ghost-screens.ts';
@@ -457,7 +457,7 @@ test('a message to an adopted session on another machine enters that session ove
 
 /** What herdr on child-box was asked to type into the adopted pane. */
 function typedFar(w: World): string[] {
-  return w.far.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === PANE).map((request) => String(request.params['text']));
+  return w.far.requests.filter((request) => request.method === 'agent.prompt' && request.params['target'] === PANE).map((request) => typedBody(request.params['text']));
 }
 
 /** The hello of a Claude Code server in the adopted pane on child-box that Claude Code loaded as a channel, with no child id. */

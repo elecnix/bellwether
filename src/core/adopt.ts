@@ -23,7 +23,7 @@ import { listParents, readParent, updateChild, upsertChild } from './registry.ts
 import { learnChild } from './knowledge-lineage.ts';
 import { withChildLock } from './child-lock.ts';
 import { isMoving } from './move-plan.ts';
-import { clearRetirement } from './retire.ts';
+import { claimCovers, claimPlace, clearRetirement, ownsWorktree } from './retire.ts';
 import { herdrLink } from './spawn.ts';
 import { harnessFor, type HarnessEntry } from './harnesses/index.ts';
 import { takeFromDeadHolder, type HolderCheck, type TakenFrom } from './dead-holder.ts';
@@ -129,6 +129,8 @@ export interface AdoptResult {
   nextStart?: NextStart;
   /** True when the pane's harness resumed the session of a child this parent already had, which comes back under its own id (issue #191). */
   revived?: boolean;
+  /** The directory the revived child's worktree claim covered, when its session came back somewhere else and the claim ended (issue #939). */
+  claimEnded?: string;
   /** The pane that ran the revived child's session before, when it is another pane. */
   from?: string;
   /** For a pane on another machine: the relay lost that machine's answer, so whether it recorded the claim is unknown, and why. */
@@ -172,17 +174,24 @@ export function resumableAdoption(parent: Pick<ParentRecord, 'children'>, host: 
 }
 
 /**
- * Bring an exited adopted child back, as its harness now runs in its pane
- * again. The turns the pane finished while nobody watched are not news, so
+ * Bring an exited child back, as its harness now runs in a pane again. The
+ * child may be one Bellwether spawned with a worktree claim, whose session a
+ * person reopened by hand. The turns the pane finished while nobody watched are not news, so
  * the next event is the end of the next turn, as at the adoption.
  */
 export function backInPane(entry: ChildRecord, pane: Pick<HerdrPane, 'paneId' | 'agentStatus' | 'completionSeq' | 'tabId' | 'workspaceId' | 'cwd'>, now = new Date().toISOString(), gateway?: GatewayReport): void {
+  // The claim was made for the directory on the record, which the pane's own replaces (issue #939).
+  const claims = ownsWorktree(entry) && (!pane.cwd || claimCovers(entry, pane.cwd));
   // Every field of the run before goes. herdr sees the harness run now, so
   // the start-window check has nothing left to find.
   runStarts(entry, { paneId: pane.paneId, ...(pane.tabId ? { tabId: pane.tabId } : {}), ...(pane.cwd ? { cwd: pane.cwd } : {}), status: pane.agentStatus, resumedAt: now, seenAt: now, gateway });
   clearRetirement(entry);
-  // The process in the pane is not one Bellwether started, so runStarts, given no
-  // launchedAt, leaves the parent holding the child by adoption again (issue #256).
+  claimPlace(entry, claims);
+  // The process in the pane is not one Bellwether started, so runStarts gets no
+  // launchedAt, and a child of origin `adopt` is held by adoption again (issue
+  // #256); `adoptPane` gives a spawned child that origin with takenUp. That
+  // standing lasts only until a resume, after which retirement acts on the
+  // claim, so the claim is settled here and not left to the adoption (issue #939).
   statusChanged(entry, now);
   busyAt(entry, now);
   if (pane.workspaceId) workspaceSeen(entry, pane.workspaceId);
@@ -464,7 +473,7 @@ async function takePane(client: HerdrClient, parent: ParentRecord, options: Adop
     });
     const child = readParent(parent.id)?.children.find((entry) => entry.id === earlier.id) ?? earlier;
     learnChild(parent, child);
-    return { child, link: herdrLink('pane', child.paneId), already: false, revived: true, ...(from ? { from } : {}), ...extra, ...doubtful };
+    return { child, link: herdrLink('pane', child.paneId), already: false, revived: true, ...(ownsWorktree(earlier) && !ownsWorktree(child) && earlier.cwd ? { claimEnded: earlier.cwd } : {}), ...(from ? { from } : {}), ...extra, ...doubtful };
   }
   // The pane's machine holds the session under an id of its own, which stands for it from now on.
   const replaced = earlier?.id;

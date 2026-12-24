@@ -18,7 +18,7 @@ import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import { FEATURES, kindFeatures, missingFeatureMessage, unservedArgument } from '../../src/daemon/features.ts';
 import { parentTools, runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart, prompted } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, harnessStarts, harnessStart, messagesTyped } from '../fixtures/fake-herdr.ts';
 import { FAKE_KIND, fakeHarness } from '../fixtures/fake-harness.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -71,7 +71,7 @@ test('the fourth entry spawns with its own launch line and MCP config, gets its 
   assert.equal(child.harness, 'fake-agent');
   assert.deepEqual(startArgs(space.fake), ['--model', 'example-model', `--mcp-config=${mcpConfigPath(child.id)}`]);
   // The entry has no launch prompt and no inbox, so the brief is typed once the harness runs.
-  assert.deepEqual(prompted(space.fake, child.paneId), [spawnBrief('report back')]);
+  assert.deepEqual(messagesTyped(space.fake, child.paneId), [spawnBrief('report back')]);
   const start = harnessStarts(space.fake)[0];
   assert.equal(start?.kind, FAKE_KIND);
   // The child's own server carries its child id, so its parent_report reaches this parent.

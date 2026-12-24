@@ -22,11 +22,12 @@ import { type Inbox } from '../../src/core/send.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { Watcher } from '../../src/core/watcher.ts';
+import { parseArgs, restartToolInput } from '../../src/cli/flags.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { startDaemon, type ParentService, type ServiceFactory } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { armPendingRestarts, armRestartFromAfar, type RestartHooks } from '../../src/core/restart.ts';
+import { armPendingRestarts, armRestartFromAfar, learnRelayRestart, type RestartHooks } from '../../src/core/restart.ts';
 import { restartPhase } from '../../src/core/requests.ts';
 import { spawnChild } from '../../src/core/spawn.ts';
 import { harnessStarts, harnessStart, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
@@ -154,6 +155,39 @@ test('the arguments an agent_spawn gave survive a restart, and a restart adds an
   // The list names it.
   const list = await ctx.tool('agent_list', {});
   assert.match(list, /worker: launch args: added --permission-mode default; removed --add-dir\./);
+});
+
+test('a restart takes off exactly the words the caller names, and no word of them reaches the line', async (t) => {
+  isolate(t, 'bellwether-restart-words-');
+  const rig = await herdr(t);
+  const id = parent('restart-words');
+  upsertChild(id, worker({ argPlan: { spawn: ['--example-flag', 'high', '--permission-mode', 'acceptEdits', '--verbose'] } }));
+  live(rig.world);
+  const { tool } = context(id, rig);
+  await assert.rejects(tool('agent_restart', { target: 'worker', remove_args: ['--example-flag'] }), /worker's launch line has --example-flag high.*remove_args \["--example-flag high"\]/);
+  assert.equal(harnessStarts(rig.fake).length, 0, 'the refusal restarted nothing');
+  const reply = await tool('agent_restart', { target: 'worker', remove_args: ['--example-flag high', '--permission-mode'] });
+  const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+  assert.ok(line.includes('--verbose'), line.join(' '));
+  for (const word of ['--example-flag', 'high', '--permission-mode', 'acceptEdits']) assert.ok(!line.includes(word), `${word} is off the line: ${line.join(' ')}`);
+  assert.match(reply, /removed --example-flag high, --permission-mode\. Claude Code can restore accept-edits mode/, reply);
+});
+
+test('the command and the tool answer the same removal the same way', async (t) => {
+  isolate(t, 'bellwether-restart-entry-points-');
+  const { positional, flags } = parseArgs(['restart', 'worker', '--remove-arg=--effort high']);
+  const answers: { line: string[]; removed: string[] | undefined }[] = [];
+  for (const [session, input] of [['entry-tool', { target: 'worker', remove_args: ['--effort high'] }], ['entry-command', restartToolInput(positional.slice(1), flags)]] as const) {
+    const rig = await herdr(t);
+    const id = parent(session);
+    upsertChild(id, worker({ argPlan: { spawn: ['--effort', 'high', '--verbose'] } }));
+    live(rig.world);
+    assert.match(await context(id, rig).tool('agent_restart', { ...input }), /removed --effort high\./, session);
+    const line = harnessStarts(rig.fake).at(-1)?.args ?? [];
+    answers.push({ line: line.slice(line.indexOf('--resume')), removed: readParent(id)?.children[0]?.argPlan?.removed });
+  }
+  assert.deepEqual(answers[0], { line: ['--resume', 'sess-1', '--verbose'], removed: ['--effort high'] });
+  assert.deepEqual(answers[1], answers[0]);
 });
 
 /** The one settings document a Claude Code line names, read back, and how many --settings the line carries. */
@@ -526,4 +560,29 @@ test('a parent that runs with bypass gives it to its far child, and the launch l
   assert.ok(start, 'restarted there');
   assert.ok(start.args.includes('--dangerously-skip-permissions'), start.args.join(' '));
   assert.ok(start.args.includes('--verbose'));
+});
+
+test('two flags with one value each keep both values on the launch line of a far child', async (t) => {
+  const space = await room(t, { argPlan: { spawn: ['--verbose'] }, status: 'idle' });
+  const add = ['--append-system-prompt', ' be brief', '--name', 'high', '--effort', 'high'];
+  await space.parent.tool('agent_restart', { child: NAME, add_args: ['--append-system-prompt= be brief', ...add.slice(2)], nudge: false });
+  const start = harnessStarts(space.far).at(-1);
+  assert.deepEqual(start?.args.slice(-5), ['--append-system-prompt= be brief', ...add.slice(2)], start?.args.join(' '));
+  assert.deepEqual(child().argPlan?.added, start?.args.slice(-5), 'the record here keeps what this restart added');
+  assert.deepEqual(child().argPlan?.spawn, ['--verbose']);
+});
+
+test('an answer that comes late from the other machine leaves what the restart added and removed on the record', (t) => {
+  isolate(t, 'bellwether-restart-late-answer-');
+  const id = parent('late-answer');
+  const argPlan = { spawn: ['--name', 'work', '--verbose'], added: ['--effort', 'high'], removed: ['--name'] };
+  const at = new Date().toISOString();
+  upsertChild(id, worker({ host: 'child-box', argPlan: { spawn: argPlan.spawn }, restartInDoubt: { host: 'child-box', requestId: 'rs-late', at, oldPane: 'w1:p3', error: 'the connection ended', launch: {}, argPlan } }));
+  const said = learnRelayRestart(id, 'child-worker', 'child-box', 'rs-late', {
+    restarted: true,
+    outcome: { target: 'child', id: 'child-worker', name: 'worker', oldPane: 'w1:p3', newPane: 'w1:p4', session: 'sess-1', kind: 'claude', command: 'claude' },
+    record: { paneId: 'w1:p4', argPlan: { spawn: ['--verbose', '--effort', 'high'] } },
+  } as unknown as Parameters<typeof learnRelayRestart>[4]);
+  assert.match(said, /came back on machine child-box in pane w1:p4/);
+  assert.deepEqual(readParent(id)?.children[0]?.argPlan, argPlan);
 });

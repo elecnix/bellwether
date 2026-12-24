@@ -39,7 +39,7 @@ import { describeBrief } from '../core/brief-delivery.ts';
 import { describeMessages, messageChild, type Inbox } from '../core/send.ts';
 import { RESTART_DEFER_MS, RESTART_TOOL, checkNudge, restartNamed, runAgentRestart, type RestartHooks } from '../core/restart.ts';
 import { COMPACT_TOOL, checkCompactNudge, checkInstructions, compactNamed, runAgentCompact, type CompactHooks } from '../core/compact.ts';
-import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type RetireOps } from '../core/retire.ts';
+import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type FarMainWorktree, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { moveChild } from '../core/move.ts';
@@ -734,9 +734,6 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     }
     const target = optionalString(args['resume']) ?? '';
     const held = record.children.find((entry) => entry.id === target || entry.name === target || entry.session?.value === target);
-    if (held && args['owns_worktree'] !== undefined) {
-      throw new Error(`owns_worktree applies to a child that starts now: ${held.name} keeps the claim its spawn gave it, and its record already says whether retirement may remove its worktree.`);
-    }
     if (args['add_channels'] !== undefined) {
       throw new Error(`add_channels starts a channel on a launch that builds a line now, and a resume continues one: call agent_restart on ${held?.name ?? target} with add_channels, which keeps the same session and names the entry on its next launch.`);
     }
@@ -747,6 +744,9 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     // names, which may be another one, and it is a child of this session rather
     // than a message to an earlier one (issue #501).
     if (!held && knowledgeTarget(target)) {
+      if (args['owns_worktree'] !== undefined) {
+        throw new Error(`owns_worktree applies to a child that starts now in a worktree made for it, and ${target} resumes as a consultation, which answers questions in a directory it didn't make, so it takes no claim. Nothing was started: omit owns_worktree.`);
+      }
       return resumeKnowledge(ctx, record, caller, target, args);
     }
     const result = await spawnResume((host) => clientFor(ctx, host), ctx.parentId, {
@@ -756,7 +756,8 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       name: optionalString(args['name']),
       cwd: optionalString(args['cwd']),
       host: optionalString(args['machine']),
-      ownsWorktree: args['owns_worktree'] === true,
+      // Left out and false differ: a child Bellwether knows refuses either value.
+      ownsWorktree: args['owns_worktree'] === undefined ? undefined : args['owns_worktree'] === true,
       model: optionalString(args['model']),
       via: optionalString(args['via']),
       keyFile: optionalString(args['key_file']),
@@ -765,6 +766,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       focus: args['focus'] === true,
       registerRemote: registrar(ctx, record),
       resolveRemoteRoute: routeThere(ctx),
+      remoteMainWorktree: mainWorktreeThere(ctx),
       cleanupRemote: remoteCleanup(ctx),
       inbox: ctx.inbox,
       from: senderName(record),
@@ -829,6 +831,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       forget: (childId) => ctx.watcher.forget(childId),
       registerRemote: registrar(ctx, record),
       resolveRemoteRoute: routeThere(ctx),
+      remoteMainWorktree: mainWorktreeThere(ctx),
       cleanupRemote: remoteCleanup(ctx),
       localWorkspaces: async () => parseWorkspaces(await ctx.client.workspaceList()),
       inbox: ctx.inbox,
@@ -878,7 +881,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const claim = ctx.remote?.claim?.bind(ctx.remote);
     // A freed peer comes back as the child it was, under the id the freeing kept (issue #801).
     const freed = freedEntry(record, given) ?? (target === given ? undefined : freedEntry(record, target));
-    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), ...(freed ? { readopt: { id: freed.id, name: freed.name, ...(freed.session ? { session: freed.session } : {}) } } : {}), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.sessionGateway ? { sessionGateway: ctx.sessionGateway } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
+    const { child, link, already, revived, claimEnded, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), ...(freed ? { readopt: { id: freed.id, name: freed.name, ...(freed.session ? { session: freed.session } : {}) } } : {}), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.sessionGateway ? { sessionGateway: ctx.sessionGateway } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
       throw await ambiguousTarget(ctx, given, parsed, error as Error);
     });
     if (already) {
@@ -915,7 +918,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const first = readopted && freed
       ? `Adopted ${child.name} back, as the same child ${child.id}: this session freed it at ${freed.freedAt}, and it is its child again${where}.${filesNote} Its history stays its own, since the knowledge entry keeps its id, its names and its stages.`
       : revived
-      ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${outage}`
+      ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${claimEnded ? ` It runs in ${child.cwd}, and its worktree claim was for ${claimEnded}, so that claim ended and retirement leaves both directories in place.` : ''}${outage}`
       : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}.${takenFrom ? ` It was held by session ${takenFrom.parentId}, which no longer runs: ${takenFrom.why}. Its record moved to this session under the same child id, so the reports its adapter already sends reach this one, and Bellwether watches it from now on.` : ' Bellwether watches it from now on.'}${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
     // A record moved from a parent that ended: subscribe to its pane now, not at the watcher's next pass.
     if (takenFrom) ctx.adopted?.(ctx.parentId, child.id);
@@ -1020,6 +1023,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
           knownHosts: ctx.knownHosts ?? (() => knownHosts()),
           registerRemote: registrar(ctx, record),
           resolveRemoteRoute: routeThere(ctx),
+          remoteMainWorktree: mainWorktreeThere(ctx),
           cleanupRemote: remoteCleanup(ctx),
           log: ctx.log,
           tree: { far: crossingFar(), log: ctx.log },
@@ -1032,6 +1036,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         `${result.child.name} moved from ${place(result.from)} to ${place(result.to)}, as the same child ${result.child.id}, and resumed its session in pane ${result.child.paneId}.`,
         `Its session crossed as ${result.bytes} bytes and was verified at ${result.sessionFile}. Bellwether watches it there, and collects its reports from that machine.`,
         ...(result.leftBehind.length ? [`Left behind, as accept_loss allowed:`, ...result.leftBehind.map((line) => `- ${line}`)] : []),
+        ...(result.claimDropped ? [result.claimDropped] : []),
         `herdr link: ${result.link}`,
       ].join('\n');
     } finally {
@@ -1053,6 +1058,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       endpointFor: ctx.endpointFor ?? moveEndpoints(),
       knownHosts: ctx.knownHosts ?? (() => knownHosts()),
       ...(remote ? { registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), resolveRemoteRoute: (host: string, ask: Parameters<typeof remote.route>[1]) => remote.route(host, ask) } : {}),
+      remoteMainWorktree: mainWorktreeThere(ctx),
       log: ctx.log,
       tree: { far: crossingFar(), log: ctx.log },
       ...(ctx.inbox ? { inbox: ctx.inbox } : {}),
@@ -1217,7 +1223,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     clearTimeout(waited);
     const settled = readParent(ctx.parentId)?.children.find((entry) => entry.id === child.id) ?? child;
     // The line covers each worktree on another machine too, which the daemon there retires on this one's request (issue #242).
-    const line = leftAlone ?? retireLine(settled);
+    const line = [leftAlone, retireLine(settled)].filter(Boolean).join(' ');
     const retireNote = line ? ` ${line}` : '';
     // A child on another machine has its brief, config and relay record there.
     if (hostOf(child) !== LOCAL_HOST && ctx.remote) {
@@ -1731,6 +1737,12 @@ function remoteCleanup(ctx: ToolContext): ((child: ChildRecord) => Promise<void>
 function routeThere(ctx: ToolContext): FarRoute | undefined {
   const remote = ctx.remote;
   return remote ? (host, request) => remote.route(host, request) : undefined;
+}
+
+/** Ask the machine a child will run on whether the worktree its parent claims for it is a main one there (issue #902). */
+function mainWorktreeThere(ctx: ToolContext): FarMainWorktree | undefined {
+  const ask = ctx.remote?.mainWorktree;
+  return ask ? (host, dir, shared) => ask(host, dir, shared) : undefined;
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   compactAnswered,
   compactArmed,
   compactDisarmed,
+  compactEnding,
   compactInFlight,
   compactOrphaned,
   compactPhase,
@@ -83,9 +84,9 @@ test('compact: a stall keeps the reason and the request it came from, and a pare
   const entry = holder();
   assert.ok(compactRequested(entry, { at: at(0), by: 'parent' }, bound()));
   assert.ok(compactTaken(entry, 'w1:p1', T0 + 1000));
-  assert.ok(compactStalled(entry, 'a draft sits in its input box', undefined, at(2000)));
+  assert.ok(compactStalled(entry, { outcome: 'not-run', reason: 'a draft sits in its input box' }, undefined, at(2000)));
   assert.equal(compactPhase(entry), 'stalled');
-  assert.deepEqual(entry.compactStalled, { at: at(2000), requestedAt: at(0), paneId: 'w1:p1', reason: 'a draft sits in its input box' });
+  assert.deepEqual(entry.compactStalled, { at: at(2000), requestedAt: at(0), paneId: 'w1:p1', reason: 'a draft sits in its input box', outcome: 'not-run' });
   assert.equal(entry.compactTell?.requestedAt, at(0));
   assert.match(entry.compactTell?.text ?? '', /did not run: a draft sits in its input box/);
   assert.ok(compactTold(entry));
@@ -96,6 +97,17 @@ test('compact: a stall keeps the reason and the request it came from, and a pare
   assert.equal(compactPhase(entry), 'waiting');
   assert.equal(entry.compactRequest?.instructions, 'keep the plan');
   assert.equal(entry.compactStalled, undefined);
+});
+
+test('compact: an unknown result never reads as not run, and a stall an older daemon wrote reads as it told it', () => {
+  const entry = asked({ by: 'parent' });
+  assert.ok(compactTaken(entry, 'w1:p1', T0));
+  assert.ok(compactStalled(entry, { outcome: 'unknown', reason: 'the answer was lost.' }, undefined, at(2000)));
+  assert.equal(compactPhase(entry), 'stalled');
+  assert.equal(entry.compactStalled?.outcome, 'unknown');
+  assert.match(entry.compactTell?.text ?? '', /has an unknown result: the answer was lost\. The session may have compacted/);
+  assert.doesNotMatch(entry.compactTell?.text ?? '', /did not run/);
+  assert.equal(compactEnding('It', { reason: 'a draft' }, 'other'), 'It did not run: a draft');
 });
 
 test('compact: a request in flight carries its bound for doctor and the prune', () => {

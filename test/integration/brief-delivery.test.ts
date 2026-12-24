@@ -23,7 +23,7 @@ import type { ChildRecord } from '../../src/core/types.ts';
 import { DaemonClient } from '../../src/daemon/client.ts';
 import type { InboxMessage, ParentHello } from '../../src/daemon/protocol.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
-import { prompted, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
+import { messagesTyped, startFakeHerdr, type FakeHerdr } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
@@ -179,7 +179,7 @@ test('a Claude Code child takes its brief through its channel after the startup 
   assert.ok(note.params.content.endsWith(BRIEF), `the session got the brief itself: ${note.params.content}`);
   assert.equal(dialogShown, false, 'the brief went in only after the startup dialog was answered');
   // The guard that fails if the brief turned back into a keystroke or an @ path.
-  assert.deepEqual(prompted(space.fake, child.paneId), [], 'nothing typed into the pane of a child whose channel took its brief');
+  assert.deepEqual(messagesTyped(space.fake, child.paneId), [], 'nothing typed into the pane of a child whose channel took its brief');
   assert.ok(!(space.world.panes.get(child.paneId)?.args ?? []).some((arg) => arg.startsWith('@')), 'the launch line carries no @ path');
   assert.deepEqual(child.briefs?.[0]?.delivery && { path: child.briefs[0].delivery.path, via: child.briefs[0].delivery.via, message: child.briefs[0].delivery.message, takenBy: child.briefs[0].delivery.takenBy }, { path: 'session', via: 'claude-channel', message: id, takenBy: 'turn' });
   const message = child.messages?.find((entry) => entry.id === id);
@@ -215,7 +215,7 @@ test('a child with no adapter gets its brief typed, and the spawn reports the tu
   assert.match(reply, /herdr typed plain's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, and herdr reported a turn on it after the typing, which shows the harness submitted the brief\. The brief stays at /);
   const child = childNamed(space, 'plain');
   assert.ok(child);
-  assert.deepEqual(prompted(space.fake, child.paneId), [BRIEF], 'the person watching the pane sees the brief itself');
+  assert.deepEqual(messagesTyped(space.fake, child.paneId), [BRIEF], 'the person watching the pane sees the brief itself');
   assert.equal(child.briefs?.[0]?.delivery?.path, 'keystrokes');
   assert.equal(child.briefs?.[0]?.delivery?.reason, 'fake-agent is a test harness with no inbound path');
   assert.equal(child.briefs?.[0]?.delivery?.takenBy, 'turn', 'a typed brief is taken only on the turn herdr reported after the typing');
@@ -249,7 +249,7 @@ test('a brief whose session connects after the bound is held on the record and t
   assert.match(reply, /sleeper's harness had not connected its Bellwether adapter yet, so Bellwether held its brief as message m-[0-9a-f]{8}: its session took it when it connected, and its model read it and began a turn on it \d+(\.\d)? s later\. Nothing was typed into its pane\./);
   const child = childNamed(space, 'sleeper');
   assert.ok(child);
-  assert.deepEqual(prompted(space.fake, child.paneId), [], 'the startup screen took no keystroke');
+  assert.deepEqual(messagesTyped(space.fake, child.paneId), [], 'the startup screen took no keystroke');
   assert.equal(pushes.length, 1, `one copy, offered by the hello replay: ${JSON.stringify(pushes)}`);
   assert.equal(pushes[0]?.replay, true, 'the session took the brief the record held for it');
   const delivery = child.briefs?.[0]?.delivery;
@@ -273,7 +273,7 @@ test('a typed start whose harness shows no turn fails the spawn by name and clos
     assert.match(error.message, /BriefNotTaken: herdr typed banner's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, but herdr reported no turn within 0\.4 s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed\./);
     return true;
   });
-  assert.deepEqual(prompted(space.fake, paneId ?? ''), [BRIEF], 'the brief was typed, and the pane showed no turn');
+  assert.deepEqual(messagesTyped(space.fake, paneId ?? ''), [BRIEF], 'the brief was typed, and the pane showed no turn');
   await until('the pane to close', () => (space.world.panes.get(paneId ?? '') === undefined ? true : undefined), 3_000);
   assert.equal(childNamed(space, 'banner'), undefined, 'the failed spawn left no record');
 });
@@ -337,7 +337,7 @@ test('a resume whose session connects late holds the brief for it, and the sessi
   assert.equal(second[0]?.text, 'Continue.');
   const resumed = childNamed(space, 'planner');
   assert.notEqual(resumed?.paneId, child.paneId);
-  assert.deepEqual(prompted(space.fake, resumed?.paneId ?? ''), [], 'nothing typed into the resumed pane');
+  assert.deepEqual(messagesTyped(space.fake, resumed?.paneId ?? ''), [], 'nothing typed into the resumed pane');
   assert.match(resumed?.briefs?.at(-1)?.delivery?.held ?? '', /no session of planner that takes messages connected/);
   assert.equal(resumed?.briefs?.at(-1)?.delivery?.path, 'session');
 });
@@ -392,7 +392,7 @@ test('an adapter that acknowledges at once while its model reads the brief ten s
   assert.equal(delivery?.takenBy, 'turn');
   assert.ok(delivery?.receivedAt && delivery.takenAt, JSON.stringify(delivery));
   assert.ok(Date.parse(delivery.takenAt) - Date.parse(delivery.receivedAt) >= 9_500, `the record keeps the receipt and the read apart: ${JSON.stringify(delivery)}`);
-  assert.deepEqual(prompted(space.fake, childNamed(space, 'slow')?.paneId ?? ''), [], 'nothing typed');
+  assert.deepEqual(messagesTyped(space.fake, childNamed(space, 'slow')?.paneId ?? ''), [], 'nothing typed');
 });
 
 // Issue #246: a read receipt says the message entered the session, so it
@@ -522,7 +522,7 @@ test('a model that does not take the first copy gets the brief once more, and th
   assert.equal(child?.briefs?.[0]?.delivery?.message, second!.id);
   assert.equal(child?.briefs?.[0]?.delivery?.resentFrom, first!.id);
   assert.match(child?.messages?.find((message) => message.id === first!.id)?.undelivered ?? '', new RegExp(`its model did not read it and begin a turn on it within 1 s \\(Bellwether saw neither a read receipt nor a turn\\), so brief 1 went again as message ${second!.id}`));
-  assert.deepEqual(prompted(space.fake, child?.paneId ?? ''), [], 'nothing typed');
+  assert.deepEqual(messagesTyped(space.fake, child?.paneId ?? ''), [], 'nothing typed');
 });
 
 test('a model that takes neither channel copy gets the brief typed into its pane, and a turn there takes it', async (t) => {
@@ -610,7 +610,7 @@ test('TakenMeansTurn: a stray herdr "working" while the brief is sending, with n
   const outcome = await space.parent.tool('agent_spawn', { kind: 'pi', name: 'stray', prompt: 'Rebase the branch on main.' }).catch((error: Error) => error.message);
   const child = childNamed(space, 'stray');
   const delivery = child?.briefs?.[0]?.delivery;
-  assert.deepEqual(prompted(space.fake, child?.paneId ?? ''), [], 'nothing typed');
+  assert.deepEqual(messagesTyped(space.fake, child?.paneId ?? ''), [], 'nothing typed');
   assert.ok(pushes.length >= 1, 'the adapter received the brief');
   // Invariant: taken => modelTurn. The model took no turn and read nothing.
   assert.equal(delivery?.takenBy, undefined, `brief recorded as taken with no model turn: ${JSON.stringify(delivery)}`);

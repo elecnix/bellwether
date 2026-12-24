@@ -4,7 +4,8 @@
 // `watch` is the dogfood driver: it runs the same core the Pi extension and the
 // Claude channel run, and prints one line per child event, so a supervisor can
 // read the stream instead of polling herdr.
-import { binariesLines } from './core/machine-binaries.ts';
+import { binariesLines, locateTool } from './core/machine-binaries.ts';
+import { useMachineTools } from './core/tool-path.ts';
 import { ownPaneFields, placementLines } from './core/herdr-link.ts';
 import { NotASession, requireSession, sessionOf, type SessionHolder } from './core/holder.ts';
 import { num, parseArgs, compactToolInput, restartToolInput, spawnToolInput, str, type Flags } from './cli/flags.ts';
@@ -32,7 +33,7 @@ import { restartFailureLines, restartWaitLines } from './core/restart.ts';
 import { channelMissingLines } from './core/channel-missing.ts';
 import { requestLines, requestsInFlight } from './core/requests.ts';
 import { launchArgsDoctorLines } from './core/launch-args.ts';
-import { retirementInFlight } from './core/retire.ts';
+import { mainWorktreeAt, retirementInFlight } from './core/retire.ts';
 import { teleportLines } from './core/teleport.ts';
 import { compactLines } from './core/compact.ts';
 import { modelMapFlag } from './core/model-map.ts';
@@ -961,6 +962,7 @@ const HELP_MACHINE: HelpLine[] = [
   { verb: 'relay-register', text: '  relay-register --child ID --name NAME --kind KIND --parent ID [--cwd DIR] [--reads JSON] [--settings JSON] [--channels JSON] [--stuck-ms MS] [--inactive-ms MS] [--brief-stdin yes]' },
   { verb: 'relay-cleanup', text: '  relay-cleanup --child ID                 remove the brief and MCP config relay-register wrote' },
   { verb: 'relay-route', text: '  relay-route --machine LABEL --child NAME --kind KIND --route NAME [--model TIER] [--key-file PATH] [--verb VERB]   resolve a route against this machine\'s routes file, as a parent\'s daemon asks over SSH' },
+  { verb: 'relay-worktree', text: '  relay-worktree --cwd DIR [--shared JSON] whether DIR sits in its repository\'s main worktree, as one JSON line; a parent\'s daemon asks over SSH before it claims DIR for a child' },
   { verb: 'relay-bridge', text: '  relay-bridge [--heartbeat-ms N]          join stdin and stdout to this machine\'s daemon; a parent\'s daemon runs it over SSH' },
   { verb: 'move-probe', text: '  move-probe|move-export|move-import|move-discard|move-commit   the machine side of a move: a JSON request on stdin, one JSON line out; a parent\'s daemon runs them over SSH' },
   { verb: 'crossing-copy', text: '  crossing-copy|crossing-take|crossing-tell|crossing-reach|crossing-state|crossing-abandon|crossing-tree   the machine side of a parent session\'s crossing (issue #383) and of a child\'s own list (issue #817): a JSON request on stdin, one JSON line out; the source daemon runs them over SSH' },
@@ -979,7 +981,7 @@ const HELP_REGISTRY: HelpLine[] = [
   { verb: 'move', text: '  move   CHILD [--machine M] [--cwd DIR] [--reason TEXT]  move a live claude or pi child to another machine, keeping its id and conversation' },
   { verb: 'teleport', text: '  teleport CHILD [--to MACHINE] [--cwd DIR] [--reason TEXT]  copy a child\'s session to another machine and resume it there, live or stopped, keeping its id' },
   { verb: 'free', text: '  free   CHILD [--reason TEXT]             make a child a peer: it stops reporting to you, and the two of you keep each other\'s address' },
-  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--add-arg A] [--remove-arg F] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>; --add-arg adds one harness argument such as `--add-arg=--permission-mode --add-arg=bypassPermissions`, and --remove-arg takes off a flag with its value; a widening a session asks for itself waits on the operator\'s card' },
+  { verb: 'restart', text: '  restart TARGET [--add-channel E] [--remove-channel E] [--add-arg A] [--remove-arg A] [--no-nudge] [--nudge-text TEXT]  restart a child or session on the same session, which then reads "You were restarted. Please continue." unless --no-nudge turns it off or --nudge-text gives other words; --add-channel and --remove-channel change the channels its launch line names, and E reads as server:<name>, plugin:<name>@<marketplace> or extension:<source>; --add-arg adds one harness argument such as `--add-arg=--permission-mode --add-arg=bypassPermissions`, and --remove-arg takes off exactly the words it names, such as `--remove-arg="--effort high"`, or a flag alone with its values' },
   { verb: 'compact', text: '  compact [TARGET] [--instructions TEXT] [--no-nudge] [--nudge-text TEXT]  compact the context of a child, or of this session when no child is named, once the current turn ends; Claude Code takes /compact typed into its idle pane with an empty input box, pi uses its own compaction, and the reply says how it ended only once the new boundary is in the transcript' },
 ];
 
@@ -1129,6 +1131,7 @@ async function main(argv: string[], options: { sessionDetail?: boolean } = {}): 
   if (command === 'relay-register') return farEnd(command, () => relayRegister(rest));
   if (command === 'relay-cleanup') return farEnd(command, () => relayCleanup(rest));
   if (command === 'relay-route') return relayRoute(rest);
+  if (command === 'relay-worktree') return farEnd(command, () => relayWorktree(rest));
   if (command === 'relay-bridge') return relayBridge(rest);
   if ((MOVE_VERBS as readonly string[]).includes(command)) return moveVerb(command as MoveVerb);
   if ((CROSSING_VERBS as readonly string[]).includes(command)) return crossingVerb(command);
@@ -1684,6 +1687,24 @@ function relayRoute(argv: string[]): number {
     console.error(`bellwether relay-route: ${why}`);
     return 1;
   }
+}
+
+/**
+ * Whether a directory here sits in its repository's main worktree, for a
+ * parent's daemon that claims the directory for a child (issue #902). The
+ * judgment is the one retirement makes on this machine.
+ */
+async function relayWorktree(argv: string[]): Promise<number> {
+  const { cwd, shared } = exactFlags(argv, ['cwd', 'shared']);
+  if (!cwd) throw new Error('relay-worktree needs --cwd');
+  const known: unknown = shared === undefined ? [] : JSON.parse(shared);
+  if (!Array.isArray(known) || !known.every((entry): entry is string => typeof entry === 'string')) throw new Error('relay-worktree takes --shared as a JSON list of directories');
+  // The daemon here runs the git it found at its start, which ssh's short PATH may lack (issue #551).
+  const git = await locateTool('git');
+  useMachineTools((name) => (name === 'git' && 'path' in git ? git.path : name));
+  const main = await mainWorktreeAt(cwd, known);
+  console.log(JSON.stringify({ ok: true, ...(main ? { main } : {}) }));
+  return 0;
 }
 
 /**

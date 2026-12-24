@@ -11,6 +11,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { cutText } from './cut-text.ts';
 import { adoptedCloseNote } from './adopted-pane.ts';
 import { harnessNamed, locateTranscript } from './harnesses/index.ts';
 import type { TaskEvidence } from './harnesses/types.ts';
@@ -116,7 +117,7 @@ function startedByModel(entry: ProcessEntry, children: Map<number, ProcessEntry[
 /** A command line short enough for a refusal. */
 function shortCommand(command: string): string {
   const flat = command.replace(/\s+/g, ' ').trim();
-  return flat.length > 160 ? `${flat.slice(0, 157)}...` : flat;
+  return flat.length > 160 ? `${cutText(flat, 157)}...` : flat;
 }
 
 /**

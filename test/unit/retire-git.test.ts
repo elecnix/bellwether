@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { worktreesAtRisk } from '../../src/core/move-leftovers.ts';
-import { realRetireOps, retireForRelay, runCommand, workChecks, type Runner } from '../../src/core/retire.ts';
+import { claimCovers, crossingClaim, mainWorktreeAt, realRetireOps, retireForRelay, runCommand, workChecks, type Runner } from '../../src/core/retire.ts';
 
 const GIT = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'init.defaultBranch=main'];
 
@@ -38,6 +39,43 @@ function repository(t: test.TestContext): { root: string; repo: string; feat: st
 function withPrs(prs: { number: number; state: string; headRefOid: string }[]): Runner {
   return (command, args, cwd) => (command === 'gh' ? Promise.resolve({ code: 0, stdout: JSON.stringify(prs), stderr: '' }) : runCommand(command, args, cwd));
 }
+
+test('a claim covers the worktree it was made for and every folder in it, and no other directory (issue #939)', (t) => {
+  const { root, repo, feat } = repository(t);
+  const sub = path.join(feat, 'sub');
+  fs.mkdirSync(sub);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, feat), true);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, sub), true);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: sub }, feat), true, 'the worktree a claimed folder sits in');
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, repo), false);
+  // A worktree inside the claimed one is another worktree.
+  const nested = path.join(feat, 'nested');
+  git(repo, 'worktree', 'add', '-q', '-b', 'nested', nested);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, nested), false);
+  // A claimed folder that is no worktree, with the shared checkout inside it.
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: root }, repo), false);
+  // A claimed directory that is gone proves nothing about the repository around it.
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: path.join(repo, 'gone') }, repo), false);
+  assert.equal(claimCovers({ host: LOCAL_HOST }, repo), false);
+  // Another machine's disk is out of sight, so a path below the claimed one counts.
+  assert.equal(claimCovers({ host: 'box', cwd: '/w/feat' }, '/w/feat/sub'), true);
+  assert.equal(claimCovers({ host: 'box', cwd: '/w/feat' }, '/w/main'), false);
+});
+
+test('a claim does not come back to a worktree the child left as not its own, though the folder it left is gone from the branch there (issue #939)', async (t) => {
+  const { feat } = repository(t);
+  const claimed = { ownsWorktree: true, departures: [{ host: LOCAL_HOST, at: '2026-12-24T00:00:00.000Z', cwd: path.join(feat, 'packages') }] };
+  assert.equal((await crossingClaim(claimed, { host: LOCAL_HOST, dir: feat })).kept, false, `the claim comes back to ${feat}`);
+});
+
+test('a worktree the child left as not its own counts as shared, and one nested in it does not (issue #939)', async (t) => {
+  const { feat } = repository(t);
+  assert.equal(await mainWorktreeAt(feat), undefined, 'git shows a linked worktree');
+  assert.equal((await mainWorktreeAt(feat, [feat]))?.worktree, feat);
+  const nested = path.join(feat, 'nested');
+  git(feat, 'worktree', 'add', '-q', '-b', 'nested', nested);
+  assert.equal(await mainWorktreeAt(nested, [feat]), undefined, 'a linked worktree inside it is another worktree');
+});
 
 test('inspect tells a main worktree from a linked one, in a plain and a bare repository', async (t) => {
   const { root, repo, feat } = repository(t);
@@ -234,6 +272,32 @@ test('work of its own on a remote or merged in still proves retirement, in the b
   const answer = await retireForRelay(relayAsk(feat), retireDeps());
   assert.equal(answer.outcome, 'removed', JSON.stringify(answer));
   assert.equal(fs.existsSync(feat), false);
+});
+
+// Why a spawn refuses the claim rather than leaving it to retirement (issue
+// #902): retirement judges the directory as it stands then. A shared checkout
+// that only its default branch marks as main stops reading as main once the
+// child switches it to a branch of its own, and nothing else says it is shared.
+test('a shared checkout that only its branch marks as main is removed once the child switched that branch', async (t) => {
+  const { root, bare } = bareLayout(t);
+  const ops = realRetireOps({ run: withPrs([]) });
+  const shared = path.join(root, 'x', 'shared');
+  git(root, `--git-dir=${bare}`, 'worktree', 'add', '-q', shared, 'main');
+  const before = await ops.inspect(shared);
+  assert.ok(!('error' in before));
+  assert.equal(before.main, 'it has the default branch main checked out');
+  const kept = await retireForRelay(relayAsk(shared), retireDeps());
+  assert.equal(kept.outcome, 'refused', 'on its default branch it stays');
+
+  git(shared, 'switch', '-q', '-c', 'task');
+  fs.writeFileSync(path.join(shared, 'task.txt'), 'task\n');
+  git(shared, 'add', 'task.txt');
+  git(shared, 'commit', '-q', '-m', 'task');
+  git(shared, 'push', '-q', 'origin', 'task');
+  git(shared, 'fetch', '-q', 'origin');
+  const answer = await retireForRelay(relayAsk(shared), retireDeps());
+  assert.equal(answer.outcome, 'removed', JSON.stringify(answer));
+  assert.equal(fs.existsSync(shared), false);
 });
 
 test('uncommitted changes refuse retirement whatever the branch shows (issue #599)', async (t) => {

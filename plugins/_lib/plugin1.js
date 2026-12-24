@@ -150,10 +150,10 @@ export async function runPlugin(main, io = {}) {
       write({ type: 'cursor', cursor: value });
     },
     status(status, reason) {
-      write({ type: 'status', status, ...(reason ? { reason: reason.slice(0, 500) } : {}) });
+      write({ type: 'status', status, ...(reason ? { reason: cut(reason, 500) } : {}) });
     },
     done(reason) {
-      write({ type: 'done', reason: reason.slice(0, 500) });
+      write({ type: 'done', reason: cut(reason, 500) });
       stop.abort();
     },
     onCall(handler) {
@@ -187,6 +187,19 @@ export async function runPlugin(main, io = {}) {
 }
 
 /**
+ * The first `max` characters of a text, or one fewer when the cut would leave
+ * half of an emoji, which a strict JSON reader refuses. This repeats `cutText`
+ * in src/core/cut-text.ts, because a packaged plugin loads no TypeScript.
+ * @param {string} text
+ * @param {number} max
+ * @returns {string}
+ */
+export function cut(text, max) {
+  const splits = max < text.length && /^[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(max - 1, max + 1));
+  return text.slice(0, splits ? max - 1 : max);
+}
+
+/**
  * A metadata map the daemon accepts: keys of `[a-z_]{1,32}`, single-line
  * values of at most 200 characters, at most 12 entries.
  * @param {Record<string, unknown>} fields
@@ -198,7 +211,7 @@ export function meta(fields) {
   for (const [key, value] of Object.entries(fields)) {
     if (Object.keys(out).length >= 12) break;
     if (value === undefined || value === null || value === '' || !/^[a-z_]{1,32}$/.test(key)) continue;
-    out[key] = String(value).replace(/[\r\n]+/g, ' ').slice(0, 200);
+    out[key] = cut(String(value).replace(/[\r\n]+/g, ' '), 200);
   }
   return out;
 }

@@ -14,6 +14,7 @@ import { piGateway, type PiModel } from './gateway.ts';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DaemonClient } from '../../daemon/client.ts';
+import { sessionMessage } from '../../core/message-text.ts';
 import { resolveSocketPath } from '../../core/herdr-client.ts';
 import { piExtensionEntries, standDown } from '../../core/pi-extension.ts';
 import { hostName } from '../../core/host-name.ts';
@@ -233,7 +234,7 @@ export default function bellwether(pi: PiApi): void {
     }
     try {
       pi.sendMessage(
-        { customType: MESSAGE_TYPE, content: `[bellwether] Message ${message.id} from ${message.from}, sent at ${message.at}:\n${message.text}`, display: true, details: { message: message.id } },
+        { customType: MESSAGE_TYPE, content: sessionMessage(message), display: true, details: { message: message.id } },
         { triggerTurn: true, deliverAs: 'steer' },
       );
       tookMessages.add(message.id);

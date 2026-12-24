@@ -22,6 +22,7 @@
 // This module only reads text. Nothing here, nor in the watcher path that
 // calls it, answers a dialog: approving a permission question is the
 // operator's decision, not Bellwether's.
+import { cutText } from './cut-text.ts';
 
 /** The longest line a parent gets for a dialog. */
 export const MODAL_LINE_LIMIT = 100;
@@ -55,7 +56,7 @@ const ACCOUNT_MISMATCH_OPTION = /^(?:Exit Claude Code|Copy to .+ and continue)$/
 
 function clip(line: string): string {
   const flat = line.replace(/\s+/g, ' ').trim();
-  return flat.length > MODAL_LINE_LIMIT ? `${flat.slice(0, MODAL_LINE_LIMIT - 1)}…` : flat;
+  return flat.length > MODAL_LINE_LIMIT ? `${cutText(flat, MODAL_LINE_LIMIT - 1)}…` : flat;
 }
 
 /** Whether `line` is an unselected option aligned with the selected one's text. */

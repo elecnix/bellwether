@@ -23,6 +23,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { splitFlags } from './args.ts';
 import type { ChannelChange } from './types.ts';
 import { launcherGateway, loadGateways } from './gateway-plugins.ts';
 import { harnessFor } from './harnesses/index.ts';
@@ -452,7 +453,8 @@ export interface InPlaceStart {
 
 /**
  * The launch for a child on a route: the launcher prefix, the tier, then the
- * harness and its own arguments, which the launcher hands on unchanged.
+ * harness and its own arguments, which the launcher hands on unchanged. The route's own
+ * arguments go on the line in the form the harness reads.
  */
 export function routeLaunch(config: RouteConfig, route: ChildRoute, kind: string, harnessArgs: string[]): RouteLaunch {
   const tierArgs = route.tier ? (config.tierArgs ?? DEFAULT_TIER_ARGS).map((arg) => arg.replaceAll('{tier}', route.tier as string)) : [];
@@ -462,7 +464,7 @@ export function routeLaunch(config: RouteConfig, route: ChildRoute, kind: string
     if ('env' in config.key) envFromFile[config.key.env] = route.keyFile;
     else keyArgs.push(config.key.flag, route.keyFile);
   }
-  return { envFromFile, argv: [...config.launcher, ...keyArgs, ...tierArgs, kind, ...routeSettingsArgs(config, kind).args, ...harnessArgs] };
+  return { envFromFile, argv: [...config.launcher, ...keyArgs, ...tierArgs, kind, ...splitFlags(routeSettingsArgs(config, kind).args, harnessFor(kind)?.arguments), ...harnessArgs] };
 }
 
 /**

@@ -10,13 +10,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { readArgChange } from '../../src/core/launch-args.ts';
+import { archivedRecord, archiveChild, findArchived } from '../../src/core/exited.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { promptPath } from '../../src/core/paths.ts';
 import { emptyParent, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts, typedBody } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -102,7 +103,7 @@ test('a live session gets the prompt as a message, with no tab and no new child'
     assert.match(text, /worker is still alive in pane w1:p3, so the prompt went to it as a message, with no new tab/);
     const sent = calls(local.fake, 'agent.prompt');
     assert.deepEqual(
-      sent.map((request) => request.params),
+      sent.map((request) => ({ ...request.params, text: typedBody(request.params['text']) })),
       [{ target: 'w1:p3', text: prompt }],
       `target ${target}`,
     );
@@ -129,7 +130,7 @@ test('a retired session comes back in a tab with --resume, the same child id, an
   const newPane = children(id)[0]?.paneId;
   assert.notEqual(newPane, 'w1:p3');
   // The brief is typed into the new pane once, and nothing goes to the pane that is gone.
-  assert.deepEqual(calls(local.fake, 'agent.prompt').map((request) => [request.params['target'], request.params['text']]), [[newPane, prompt]]);
+  assert.deepEqual(calls(local.fake, 'agent.prompt').map((request) => [request.params['target'], typedBody(request.params['text'])]), [[newPane, prompt]]);
 
   const args = harnessStarts(local.fake)[0]?.args as string[];
   assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'sess-1']);
@@ -198,7 +199,7 @@ test('two concurrent resumes of one retired child open one tab, and the loser sa
   const text = await runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'worker', prompt: 'third' });
   assert.match(text, /still alive/);
   assert.equal(calls(local.fake, 'tab.create').length, 1);
-  assert.equal(calls(local.fake, 'agent.prompt').at(-1)?.params['text'], 'third');
+  assert.equal(typedBody(calls(local.fake, 'agent.prompt').at(-1)?.params['text']), 'third');
 });
 
 // SessionOnePane in model/Claims.tla (issue #211, item 8): a parent that knows the
@@ -251,6 +252,39 @@ test('a session no child ran comes back with the worktree claim the caller gives
     /owns_worktree applies to a child that starts now: worker keeps the claim its spawn gave it/,
   );
   assert.equal(children(id).find((child) => child.name === 'worker')?.ownsWorktree, undefined, 'the refusal changes nothing');
+});
+
+const CLAIM_REFUSED = /^owns_worktree applies to a child that starts now: worker keeps the claim its spawn gave it, and its record already says whether retirement may remove its worktree\.$/;
+
+test('an archived child refuses owns_worktree however it is named, and stays in its archive (issue #940)', async (t) => {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('claim-on-archived');
+  archiveChild(id, worker({ exitedAt: new Date().toISOString(), ownsWorktree: true }), { unreadBrief: false });
+
+  for (const target of ['child-worker', 'worker', 'sess-1', 'w1:p3']) {
+    for (const owns_worktree of [true, false]) {
+      await assert.rejects(runBellwetherTool(context(id, local), 'agent_spawn', { resume: target, owns_worktree, prompt }), (error: Error) => CLAIM_REFUSED.test(error.message), `resume ${target} with owns_worktree ${owns_worktree}`);
+      assert.ok(findArchived(id, 'child-worker'), `still archived after ${target}`);
+      assert.deepEqual(children(id), [], `no record after ${target}`);
+    }
+  }
+  assert.equal(archivedRecord(id, 'child-worker')?.ownsWorktree, true, 'it keeps the claim its record had');
+  assert.equal(fs.existsSync(promptPath('child-worker')), false, 'no brief file');
+  assert.equal(calls(local.fake, 'tab.create').length, 0, 'no tab');
+});
+
+test('a child still in the record, named by its pane, refuses owns_worktree (issue #940)', async (t) => {
+  isolate(t, 'bellwether-resume-');
+  const local = await herdr(t);
+  const id = parent('claim-by-pane');
+  upsertChild(id, worker({ exitedAt: new Date().toISOString() }));
+  const before = children(id);
+
+  await assert.rejects(runBellwetherTool(context(id, local), 'agent_spawn', { resume: 'w1:p3', owns_worktree: true, prompt }), (error: Error) => CLAIM_REFUSED.test(error.message));
+  assert.deepEqual(children(id), before, 'the record is as it was');
+  assert.equal(fs.existsSync(promptPath('child-worker')), false, 'no brief file');
+  assert.equal(calls(local.fake, 'tab.create').length, 0, 'no tab');
 });
 
 test('a live agent that is not a child is refused, and points at agent_adopt', async (t) => {
@@ -420,10 +454,18 @@ test('a resume applies a flag that an earlier restart removed or replaced', asyn
   assert.match(line, /--allowedTools Grep --allowedTools Read/);
 });
 
+test('a resume runs a flag that a restart added once, with the later value', async (t) => {
+  const rig = await resumeWith(t, ['--max-turns', '6', '--add-dir', '/work/b'], { argPlan: { added: ['--max-turns', '5', '--add-dir', '/work/a'] } });
+  await rig.run();
+  const line = rig.line();
+  assert.deepEqual(line.filter((_, index) => line[index] === '--max-turns' || line[index - 1] === '--max-turns'), ['--max-turns', '6'], line.join(' '));
+  assert.deepEqual(line.filter((_, index) => line[index] === '--add-dir' || line[index - 1] === '--add-dir'), ['--add-dir', '/work/a', '--add-dir', '/work/b'], line.join(' '));
+});
+
 test('a resume refuses a flag whose values it cannot count, and starts nothing', async (t) => {
-  const rig = await resumeWith(t, ['--example-flag', 'word'], { argPlan: { spawn: ['--verbose'], added: ['--example-flag'] } });
+  const rig = await resumeWith(t, ['--example-flag=other'], { argPlan: { spawn: ['--verbose'], added: ['--example-flag', 'word'] } });
   const before = JSON.stringify(children(rig.id));
-  await assert.rejects(rig.run(), /worker was not resumed: --example-flag is followed by "word" in args/);
+  await assert.rejects(rig.run(), /worker was not resumed: the record holds --example-flag word, .*Drop --example-flag from args/);
   assert.equal(JSON.stringify(children(rig.id)), before);
   assert.equal(harnessStarts(rig.local.fake).length, 0);
 });

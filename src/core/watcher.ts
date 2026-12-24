@@ -6,6 +6,7 @@
 // events, so a subscription opened after the snapshot would miss whatever
 // happened in between. After a disconnect the watcher takes a fresh snapshot
 // for the same reason.
+import { cutStart } from './cut-text.ts';
 import { farChildrenSession } from './herdr-link.ts';
 import { sessionOf } from './holder.ts';
 import { childExited } from './delivery.ts';
@@ -35,7 +36,7 @@ import { reportViaLine, unreadableSpoolLine } from './report.ts';
 import { spoolPath } from './paths.ts';
 import { closedAfterKeptRestart, sameSession } from './pane-fate.ts';
 import { resumedChildFor } from './adopted-session.ts';
-import { realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
+import { claimCovers, ownsWorktree, realRetireOps, reapChild, retirementPending, type ReapDeps, type RetireOps } from './retire.ts';
 import { isMoving } from './move-plan.ts';
 import type { AgentStatus, ChildEventKind, ChildMessage, ChildRecord, DialogDecision, OutboxEntry, PaneEnd, ParentRecord, RelayHostState, RelayVerdict, ReportVia, SpoolReport } from './types.ts';
 import { giftReceipt, giftedHolder } from './give.ts';
@@ -936,7 +937,7 @@ export class Watcher {
     const back = agent;
     updateChild(this.parentId, child.id, (entry) => backInPane(entry, back));
     this.reset(child.id);
-    this.log(`${child.name} came back in pane ${child.paneId} under session ${back.agentSessionId}, as the same child ${child.id}`);
+    this.log(`${child.name} came back in pane ${child.paneId} under session ${back.agentSessionId}, as the same child ${child.id}${ownsWorktree(child) && back.cwd && !claimCovers(child, back.cwd) ? `, in ${back.cwd}, which its worktree claim on ${child.cwd ?? 'no directory'} does not cover, so that claim ended` : ''}`);
     this.childrenChanged?.();
     this.dropLink(host);
     void this.reconcileAndSubscribe();
@@ -2878,8 +2879,8 @@ export class Watcher {
   }
 }
 
-function trim(value: string, limit = 3000): string {
-  return value.trim().slice(-limit);
+export function trim(value: string, limit = 3000): string {
+  return cutStart(value.trim(), limit);
 }
 
 /** Read a byte range of a file, for the part appended since the last look. */

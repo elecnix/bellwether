@@ -40,6 +40,7 @@ import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { tree } from '../fixtures/tree.ts';
+import { until } from '../fixtures/until.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
 const CHILD_ID = 'child-far';
@@ -70,6 +71,8 @@ interface Room {
   parent: DaemonClient;
   ssh: FakeSsh;
   closers: (() => Promise<void> | void)[];
+  /** What a case does once /compact is typed and before the transcript shows the boundary that proves it. */
+  beforeBoundary?: () => Promise<unknown>;
 }
 
 /** A parent daemon in this process whose service runs the real tools, with the far machine reached through the relay links. */
@@ -151,7 +154,11 @@ async function room(t: test.TestContext): Promise<Room> {
   fs.writeFileSync(transcript, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Parser ported.' }] } })}\n`);
   const answer = world.answer.bind(world);
   world.answer = (request) => {
-    if (request.method === 'agent.prompt') fs.appendFileSync(transcript, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'manual' } })}\n`);
+    if (request.method === 'agent.prompt') {
+      const compacted = (): void => fs.appendFileSync(transcript, `${JSON.stringify({ type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'manual' } })}\n`);
+      if (space.beforeBoundary) void space.beforeBoundary().then(compacted);
+      else compacted();
+    }
     return answer(request);
   };
 
@@ -177,19 +184,24 @@ async function room(t: test.TestContext): Promise<Room> {
     process.env['BELLWETHER_HOME'] = saved.home;
     process.env['BELLWETHER_DAEMON_SOCKET'] = saved.socket;
   });
+  const space: Room = { childHome, parentHome, far, world, links, parent, ssh, closers };
   links.sync();
   await until('the relay to child-box', () => links.state('child-box')?.status === 'connected');
-  return { childHome, parentHome, far, world, links, parent, ssh, closers };
+  return space;
 }
 
-async function until<T>(what: string, check: () => T | undefined | false, timeoutMs = 20_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = check();
-    if (value !== undefined && value !== false) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await new Promise((done) => setTimeout(done, 20));
-  }
+/** Whether a request is the subscription a wait for the end of the child's turn opens. The watcher and the far judge also ask for pane.agent_detected. */
+function opensTurnWait(request: { method: string; params: Record<string, unknown> }): boolean {
+  if (request.method !== 'events.subscribe' || !Array.isArray(request.params['subscriptions'])) return false;
+  const asked = request.params['subscriptions'] as { type?: unknown; pane_id?: unknown }[];
+  return !asked.some((entry) => entry.type === 'pane.agent_detected') && asked.some((entry) => entry.type === 'tab.closed') && asked.some((entry) => entry.type === 'pane.agent_status_changed' && entry.pane_id === PANE);
+}
+
+/** End the child's turn on its machine once the parent's daemon listens for it, as herdr does not replay an event. */
+async function endTurn(space: Room): Promise<void> {
+  await until("the parent's daemon to subscribe to the child's pane", () => space.far.requests.some(opensTurnWait));
+  space.world.panes.get(PANE)!.agent_status = 'idle';
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'idle' } });
 }
 
 function child(): ChildRecord {
@@ -215,6 +227,11 @@ test('a child on another machine compacts itself: the parent records the request
     void session.messageAck(message.id, 'read', { via: 'claude-channel' });
   });
 
+  // Instructions Claude Code would take as a paste are refused on this machine, so no request crosses (issue #926).
+  await assert.rejects(session.tool('agent_compact', { instructions: 'x'.repeat(792) }), /at most 791/);
+  assert.equal(child().compactRequest, undefined);
+  assert.equal(inHome(space.childHome, () => listForwards()).length, 0, 'nothing waits in the relay outbox');
+
   const reply = await session.tool('agent_compact', { instructions: 'keep the parser' });
   assert.match(reply, /^Not this machine's child: the daemon here holds no registry for first-mate \(child child-far\)/, reply);
   assert.match(reply, /Compaction requested for first-mate \(child child-far\) with the instructions "keep the parser"/, reply);
@@ -226,16 +243,13 @@ test('a child on another machine compacts itself: the parent records the request
   assert.equal(asked.compactRequest.by, 'self');
   assert.equal(asked.compactRequest.instructions, 'keep the parser');
   assert.equal(asked.compactRequest.wait?.paneId, PANE, "the wait is on the child's pane, on its own machine");
-  await until("the child's machine to drop its copy", () => (inHome(space.childHome, () => listForwards()).length === 0 ? true : undefined));
+  await until("the child's machine to drop its copy", () => inHome(space.childHome, () => listForwards()).length === 0);
   assert.equal(inHome(space.childHome, () => readRelayRecord(CHILD_ID))?.compactRequest, undefined, 'nothing waits on the child machine');
 
   // The turn ends on that machine: herdr there reports idle, and only then does it receive /compact.
-  space.world.panes.get(PANE)!.agent_status = 'idle';
-  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'idle' } });
-  const back = await until('the record to say the child compacted', () => {
-    const now = child();
-    return now.compactedAt ? now : undefined;
-  });
+  await endTurn(space);
+  await until('the record to say the child compacted', () => child().compactedAt !== undefined);
+  const back = child();
   assert.equal(calls(space.far, 'agent.prompt').length, 1, 'typed once, on the machine that runs the child');
   assert.equal(calls(space.far, 'agent.prompt')[0]?.params['target'], PANE);
   assert.equal(calls(space.far, 'agent.prompt')[0]?.params['text'], '/compact keep the parser');
@@ -243,8 +257,51 @@ test('a child on another machine compacts itself: the parent records the request
   assert.equal(back.compactStalled, undefined);
 
   // The child reads the nudge in its own session. It asked for itself, so the parent gets no event.
-  await until('the nudge to reach the child', () => (messages.length ? messages : undefined));
+  await until('the nudge to reach the child', () => messages.length > 0);
   assert.deepEqual(messages, [COMPACT_NUDGE]);
   assert.equal(child().compactTell, undefined);
   assert.equal(calls(space.far, 'agent.prompt').length, 1, 'the nudge was pushed, never typed');
+});
+
+for (const late of [false, true]) test(`a relay that drops while the far machine compacts leaves the result unknown, and the child still reads a message${late ? ', though its adapter comes back after the relay' : ''}`, async (t) => {
+  const space = await room(t);
+  const cwd = child().cwd ?? '/far/work';
+  const messages: string[] = [];
+  const connect = () => inHome(space.childHome, () =>
+    DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd, host: 'child-box', paneId: PANE, depth: 1, herdrSocket: space.far.socketPath, childId: CHILD_ID, reportsTo: PARENT_ID, accepts: ['message'] }, { socketPath: path.join(space.childHome, 'daemon.sock'), home: space.childHome }),
+  );
+  const listen = (to: DaemonClient): void => {
+    space.closers.push(() => to.close());
+    to.onMessage((message) => {
+      messages.push(message.text);
+      void to.messageAck(message.id, 'read', { via: 'claude-channel' });
+    });
+  };
+  const session = await connect();
+  listen(session);
+  // The connection dies as the daemon there types /compact, which the session takes: it compacts, and its answer is lost.
+  // The boundary waits for the drop to finish, or the daemon there could prove the compaction and answer on a connection still up.
+  space.beforeBoundary = () => space.ssh.drop();
+  await session.tool('agent_compact', {});
+  // As when the daemon there restarted: the child's adapter is gone before the relay is back.
+  if (late) await session.close();
+  await endTurn(space);
+  await until('the request to end', () => {
+    assert.equal(child().compactedAt, undefined, 'the answer reached the parent, so the relay did not drop in time');
+    return child().compactStalled !== undefined;
+  });
+  const reason = child().compactStalled?.reason ?? '';
+  assert.match(reason, /connection to machine child-box/, reason);
+  if (late) {
+    // The relay is up again, and asked about the message, before the child's adapter is.
+    await until('the parent to ask again about the message', () => space.ssh.events().some((mark) => mark.event === 'in' && mark.types?.includes('relay-message-again')));
+    // The daemon there takes up one connection's lines in order, so its answer to a later question shows it holds the earlier one.
+    await space.links.gateways('child-box', [CHILD_ID], 10_000);
+    listen(await connect());
+  }
+  await until('the message to reach the child once the relay is back', () => messages.length > 0);
+  assert.equal(messages.length, 1);
+  assert.doesNotMatch(messages[0] ?? '', /did not run/, messages[0]);
+  assert.match(messages[0] ?? '', /has an unknown result/, messages[0]);
+  assert.equal(calls(space.far, 'agent.prompt').length, 1, '/compact was typed once');
 });

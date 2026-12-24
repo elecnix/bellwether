@@ -268,6 +268,25 @@ test('every refusal arrives in one reply, in the documented order, and nothing c
   assert.equal(after?.lineage.length, written.lineage.length, 'no stage was added');
 });
 
+test('a knowledge entry refuses owns_worktree and says why, before anything is written (issue #940)', async (t) => {
+  const space = await room(t);
+  const written = entry(space);
+  const created = space.fake.requests.filter((request) => request.method === 'tab.create').length;
+
+  for (const owns_worktree of [true, false]) {
+    const outcome = await spawn(space, { resume: written.key, name: 'consult', owns_worktree }).catch((error: Error) => error.message);
+    assert.equal(
+      outcome,
+      `owns_worktree applies to a child that starts now in a worktree made for it, and ${written.key} resumes as a consultation, which answers questions in a directory it didn't make, so it takes no claim. Nothing was started: omit owns_worktree.`,
+    );
+  }
+  assert.equal(children(space).length, 0, 'no child record was written');
+  assert.equal(space.fake.requests.filter((request) => request.method === 'tab.create').length, created, 'no tab was opened');
+  const after = store().knowledge(written.key);
+  assert.equal(after?.consulting, undefined, 'no marker was set');
+  assert.equal(after?.lineage.length, written.lineage.length, 'no stage was added');
+});
+
 test('accept_undescribed resumes an entry with no paragraph, and the reply says so', async (t) => {
   const space = await room(t);
   const written = entry(space, { description: undefined });

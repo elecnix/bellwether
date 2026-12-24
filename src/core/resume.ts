@@ -19,7 +19,7 @@ import { serversRefusal } from './tool-source.ts';
 import { hostOf, LOCAL_HOST } from './machine.ts';
 import { newChildId } from './outbox.ts';
 import { childById, readParent, recordDecisions, removeChild, updateChild, upsertChild } from './registry.ts';
-import { clearRetirement, declaredWorktree, removedWorktree } from './retire.ts';
+import { clearRetirement, declaredWorktree, refuseMainClaim, removedWorktree, type FarMainWorktree } from './retire.ts';
 import { keepCrossing } from './requests.ts';
 import { firstRun, holdEvents, releaseEvents, restoreRun, runAwaitsPane, runOpens, sessionSeen, snapshotRun, statusSeen } from './incarnation.ts';
 import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from './placement.ts';
@@ -117,6 +117,8 @@ export interface ResumeOptions {
   registerRemote?: RegisterRemote;
   /** Ask another machine what its routes file says, for a child that resumes there. Without it, such a route cannot resolve. */
   resolveRemoteRoute?: FarRoute;
+  /** Ask another machine whether a directory there sits in a main worktree. Without it, a new child's claim on one there is refused as unchecked. */
+  remoteMainWorktree?: FarMainWorktree;
   /** Remove what the registration wrote on the child's machine, for a resume that failed after it. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   /** Where this package's pi extension is. Tests point it at a missing file. */
@@ -171,20 +173,24 @@ export function findResumable(record: ParentRecord, target: string): ChildRecord
   });
 }
 
+/** The child a resume names, from the record or from the parent's archive. It changes nothing, so a refusal can read it first. */
+export function lookupResumable(record: ParentRecord, target: string): ChildRecord | undefined {
+  const live = findResumable(record, target);
+  if (live) return live;
+  const entry = findArchived(record.id, target);
+  return entry ? archivedRecord(record.id, entry.id) : undefined;
+}
+
 /**
- * The child a resume names, from the record or from the parent's archive. An
+ * The child a resume names, as lookupResumable finds it. An
  * exited child the prune archived is put back in the record first, under the
  * same id, so the resume that follows finds it there and a start that fails
  * leaves it where a record of an exited child belongs (issue #447). The
  * caller holds the child lock, or takes it on the id this returns.
  */
 export function resumableChild(record: ParentRecord, target: string): ChildRecord | undefined {
-  const live = findResumable(record, target);
-  if (live) return live;
-  const entry = findArchived(record.id, target);
-  if (!entry) return undefined;
-  const child = archivedRecord(record.id, entry.id);
-  if (!child) return undefined;
+  const child = lookupResumable(record, target);
+  if (!child || record.children.includes(child)) return child;
   // The record takes the child first, and only then does the archive let its entry go: a
   // crash between the two steps leaves the child in both places, where every reader
   // prefers the record and the entry expires, and never in neither.
@@ -220,6 +226,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
   const argsRefused = launch.route ? routedArgsRefusal(lead, launch.route.name, kind, allArgs) : undefined;
   if (argsRefused) throw new Error(argsRefused);
+
+  // Only a child that starts now takes the claim: a known one keeps what its spawn recorded.
+  if (!existing && target.ownsWorktree) await refuseMainClaim({ name: target.name ?? 'The session', verb: 'resumed', host: target.host ?? LOCAL_HOST, dir: target.cwd }, options.remoteMainWorktree);
 
   // Refuse a second copy of a session that still runs, here or in any pane.
   const panes = await client.agentList(signal);

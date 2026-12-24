@@ -52,8 +52,8 @@ export interface ParentService {
    * A roster this returns counts as sent.
    */
   roster?(named: string[]): RosterChild[] | undefined;
-  /** Clean up after a child that asked to be retired and has exited, as its exit would (issue #227). */
-  retire?(childId: string): void;
+  /** Clean up after a child that asked to be retired and has exited, as its exit would (issue #227). It settles once the cleanup ends. */
+  retire?(childId: string): Promise<void>;
   /** Start the wait for a teleport a child on another machine asked for, which the record now holds (issue #226). */
   teleport?(childId: string): void;
   /** Start the wait for a restart a child on another machine asked for, which the record now holds (issue #880). */
@@ -291,14 +291,14 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
   // And a compaction: one waiting on a turn is armed again, and one the act took gives up as lost.
   armPendingCompacts(client, record, compact);
   // A teleport this session asked for itself, which a stopped daemon never ran (issue #226).
-  const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
+  const teleportDeps = { clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), resolveRemoteRoute: (host: string, request: Parameters<typeof remote.route>[1]) => remote.route(host, request), remoteMainWorktree: remote.mainWorktree, cleanupRemote: (child: ChildRecord) => remote.cleanup(child), tree: { far: crossingFar(), ...(deps.log ? { log: deps.log } : {}) }, log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' };
   // Every teleport this parent asked for on a child that works waits here, wherever the child runs (issue #398).
   // And one a child on another machine asked for itself over the relay: its own session is on that machine's daemon (issue #226).
   for (const child of readParent(record.id)?.children ?? []) {
     if (!child.teleportRequest) continue;
     if (child.teleportRequest.by === 'parent' || hostOf(child) !== LOCAL_HOST) armTeleportFor(teleportDeps, record.id, child.id, restart);
   }
-  armPendingTeleports({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief, settings, channels) => remote.register({ id: parentId }, child, brief, settings, channels), cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
+  armPendingTeleports({ clientFor, endpointFor: moveEndpoints(), knownHosts: () => knownHosts(), registerFor: (parentId) => (child, brief, settings, channels) => remote.register({ id: parentId }, child, brief, settings, channels), remoteMainWorktree: remote.mainWorktree, cleanupRemote: (child) => remote.cleanup(child), log: deps.log, ...(deps.inbox ? { inbox: deps.inbox } : {}), from: 'Bellwether, at your own request' }, record, restart);
   // The notice a session reads when it comes back on another machine (issue #383).
   const notice = movedNotice(record);
   if (notice && deps.notifySelf?.(record.id, notice)) {
@@ -353,9 +353,7 @@ export function createHerdrService(parent: ParentHello, id: string, deps: Servic
       });
       return due;
     },
-    retire: (childId) => {
-      void watcher.childStopped(childId);
-    },
+    retire: (childId) => watcher.childStopped(childId),
     teleport: (childId) => {
       armTeleportFor(teleportDeps, record.id, childId, restart);
     },

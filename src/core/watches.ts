@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { cutText } from './cut-text.ts';
 import { watchBodiesDir, watchStateDir } from './paths.ts';
 import type { Store, WatchEventDraft } from './store/interface.ts';
 import { cleanLine, cleanMeta, cleanText } from './watch-fence.ts';
@@ -212,7 +213,7 @@ export function commitPluginEvent(store: Store, watchId: string, frame: Extract<
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     bodyFile = path.join(dir, `${frame.id.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 100)}-${crypto.randomBytes(3).toString('hex')}.txt`);
     fs.writeFileSync(bodyFile, cleaned, { mode: 0o600 });
-    text = `${cleaned.slice(0, SPILL_PREVIEW)}…`;
+    text = `${cutText(cleaned, SPILL_PREVIEW)}…`;
   }
   const meta = cleanMeta(frame.meta);
   const draft: WatchEventDraft = {

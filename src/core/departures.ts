@@ -32,14 +32,15 @@ export function departuresOf(child: Pick<ChildRecord, 'departures' | 'movedFrom'
  * it went. The list keeps one entry per place, the newest, and drops the
  * place the child now runs in, since it is no longer left. So it never holds
  * more entries than the places the child really left and nothing retired.
+ * `owned` is whether the record claimed the place it left. The caller says so,
+ * because the record's own claim already speaks for the destination (issue #939).
  */
-export function recordDeparture(record: Pick<ChildRecord, 'ownsWorktree' | 'departures' | 'movedFrom' | 'host' | 'cwd'>, departure: Departure): void {
+export function recordDeparture(record: Pick<ChildRecord, 'departures' | 'movedFrom' | 'host' | 'cwd'>, departure: Omit<Departure, 'owned'>, owned: boolean): void {
   const now = { host: hostOf(record), ...(record.cwd ? { cwd: record.cwd } : {}) };
   // The place keeps whether the record said it was the child's to retire, because
   // a record that moves on still has to retire only what it made (issues #341, #328).
-  const owned: Pick<Departure, 'owned'> = record.ownsWorktree === true ? { owned: true } : {};
   const list = departuresOf(record).filter((entry) => !samePlace(entry, departure) && !samePlace(entry, now));
-  const kept = { ...departure, ...owned };
+  const kept: Departure = { ...departure, ...(owned ? { owned: true } : {}) };
   record.departures = [...list, kept];
   record.movedFrom = kept;
 }

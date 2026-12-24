@@ -69,7 +69,7 @@ import { localMachineId, sameMachine } from './machine-identity.ts';
 import { launchList } from './channel-config.ts';
 import { ChannelRefused, channelArgsFor, launchChannels, type ChannelOutcome } from './channels.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
-import { asksLate, ArgRefused, argWords, decideArgs, planTokens, spawnArgsRefusal, type ArgDecision, type ArgWho } from './launch-args.ts';
+import { asksLate, ArgRefused, argWords, crossingPlan, decideArgs, planTokens, spawnArgsRefusal, type ArgDecision, type ArgWho } from './launch-args.ts';
 import { LaunchEnvRefused } from './channel-env.ts';
 import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
@@ -1479,7 +1479,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
       // the child runs and where an entry has to be able to load (issue #574).
       ...(change.channels ? { channelChange: change.channels, channelsAsked: true } : {}),
       ...(child.channelPlan ? { channelPlan: child.channelPlan } : {}),
-      ...(options.argumentPlan && Object.keys(options.argumentPlan.plan).length ? { argPlan: options.argumentPlan.plan } : {}),
+      ...(options.argumentPlan && Object.keys(options.argumentPlan.plan).length ? { argPlan: crossingPlan(child.kind, options.argumentPlan.plan) } : {}),
       ...(child.channels?.length ? { reported: child.channels } : {}),
       machine: host,
     },
@@ -1520,7 +1520,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
     // The request went out and its answer did not come back. The far side may
     // have closed the old pane and started the session in a new one, so the
     // record claims neither until that side's kept answer arrives.
-    const doubt: RestartInDoubt = { host, requestId, at: new Date().toISOString(), oldPane, ...(oldTab ? { oldTab } : {}), error: message, launch: requestedLaunch(child, change, child.channelPlan) };
+    const doubt: RestartInDoubt = { host, requestId, at: new Date().toISOString(), oldPane, ...(oldTab ? { oldTab } : {}), error: message, launch: requestedLaunch(child, change, child.channelPlan), ...(options.argumentPlan ? { argPlan: options.argumentPlan.plan } : {}) };
     updateChild(parent.id, child.id, (entry) => {
       paneClosed(entry);
       releaseEvents(entry);
@@ -1530,7 +1530,7 @@ async function restartRemoteChild(parent: ParentRecord, child: ChildRecord, sess
     logRestart({ outcome: 'unknown', target: 'child', host, parent: parent.id, child: child.id, name: child.name, oldPane, session: session.value, requestId, error: message });
     throw new RestartRefused(`${child.name} runs on machine ${host}, and the connection to ${host} ended after the restart request went out and before its answer came back, so Bellwether does not know whether ${host} restarted it: ${message}. The daemon on ${host} keeps its answer, and this daemon takes it when the connection returns. Until then the record marks the outcome as unknown.`);
   }
-  const settled = settleRemoteRestart(parent.id, child, host, session.value, requestedLaunch(child, change, child.channelPlan), answer, hooks, { undo: restore, refused });
+  const settled = settleRemoteRestart(parent.id, child, host, session.value, requestedLaunch(child, change, child.channelPlan), answer, hooks, { undo: restore, refused, ...(options.argumentPlan ? { argPlan: options.argumentPlan.plan } : {}) });
   // The far daemon's act says what the launch line carries, and what the arguments changed is the parent's to say, since it decided them.
   return options.argumentPlan?.words && !settled.argChange ? { ...settled, argChange: options.argumentPlan.words } : settled;
 }
@@ -1568,7 +1568,7 @@ function settledLaunch(record: RelayRestartRecord): NextLaunch | undefined {
  * there. It serves the answer to the request and the answer kept in the relay
  * outbox after a lost connection alike (issue #211).
  */
-function settleRemoteRestart(parentId: string, child: ChildRecord, host: string, sessionValue: string, launch: RestartInDoubt['launch'], answer: RelayRestartAnswer, hooks: RestartHooks, how: { undo: () => void; refused: (reason: string) => RestartRefused; learned?: boolean }): RestartOutcome {
+function settleRemoteRestart(parentId: string, child: ChildRecord, host: string, sessionValue: string, launch: RestartInDoubt['launch'], answer: RelayRestartAnswer, hooks: RestartHooks, how: { undo: () => void; refused: (reason: string) => RestartRefused; learned?: boolean; argPlan?: ArgPlan }): RestartOutcome {
   const learned = how.learned ? { learned: true } : {};
   if (answer.decisions?.length) recordDecisions(parentId, child.id, answer.decisions);
   if (!answer.restarted) {
@@ -1594,8 +1594,8 @@ function settleRemoteRestart(parentId: string, child: ChildRecord, host: string,
     toolsChosen(entry, record.toolSource);
     // A remote child's transcript stays on its own machine's disk.
     const keptPane = record.paneId === child.paneId;
-    // The plan that machine's launch decided, or the one this daemon asked for when it predates the field.
-    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, ...(settled ? { settled } : {}), where: { paneId: record.paneId, tabId: record.tabId || undefined }, ...(keptPane && heldByAdoption(child) ? { staysAdopted: true } : {}), ...(record.channelPlan || launch.channels?.plan ? { channels: record.channelPlan ?? launch.channels?.plan ?? {} } : {}), ...(record.argPlan ? { argPlan: record.argPlan } : {}) });
+    // The plan this daemon decided, which crosses as one line (`crossingPlan`), or the one the answer names when a doubt from an older daemon kept none.
+    markRestarted(entry, { session: record.session ?? { kind: child.session?.kind ?? 'id', value: sessionValue }, ...(record.lastStatus ? { status: record.lastStatus } : {}), launch, ...(settled ? { settled } : {}), where: { paneId: record.paneId, tabId: record.tabId || undefined }, ...(keptPane && heldByAdoption(child) ? { staysAdopted: true } : {}), ...(record.channelPlan || launch.channels?.plan ? { channels: record.channelPlan ?? launch.channels?.plan ?? {} } : {}), ...(how.argPlan ?? record.argPlan ? { argPlan: how.argPlan ?? record.argPlan } : {}) });
   });
   hooks.reset?.(child.id);
   hooks.log?.(`restart ${child.name} on machine ${host}: closed ${outcome.oldPane}, opened ${outcome.newPane} on session ${sessionValue}${how.learned ? ', learned from the answer kept there' : ''}`);
@@ -1624,7 +1624,7 @@ export function learnRelayRestart(parentId: string, childId: string, host: strin
   };
   const refused = (reason: string): RestartRefused => new RestartRefused(reason);
   try {
-    const outcome = settleRemoteRestart(parentId, child, host, child.session?.value ?? '', doubt.launch, answer, hooks, { undo, refused, learned: true });
+    const outcome = settleRemoteRestart(parentId, child, host, child.session?.value ?? '', doubt.launch, answer, hooks, { undo, refused, learned: true, ...(doubt.argPlan ? { argPlan: doubt.argPlan } : {}) });
     return `child ${childId} came back on machine ${host} in pane ${outcome.newPane}, as the answer kept there says`;
   } catch (error) {
     return `child ${childId} on machine ${host}: ${(error as Error).message}`;

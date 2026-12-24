@@ -616,6 +616,9 @@ test('agent_teleport through the tool list replies first with whether the child 
   harness(w.here, { claude: '2.1.300' });
   harness(w.box, { claude: '2.1.300' });
   claudeHere(w, dir(w.here.user, 'src', 'repo'), { stopped: true });
+  updateChild(w.parentId, 'child-worker', (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
   const boxCwd = dir(w.box.user, 'repo');
   const session = fakeSession(w, true);
   const watcher = new Watcher({ client: w.here.client, clientFor: w.deps.clientFor, parentId: w.parentId, onEntries: () => {} });
@@ -630,6 +633,7 @@ test('agent_teleport through the tool list replies first with whether the child 
   assert.match(rest.join('\n'), /worker was stopped on this machine, which agent_move refuses, and it runs now/);
   assert.match(rest.join('\n'), /The worktree, the shell jobs and any file outside the session stayed on this machine/);
   assert.match(session.pushes[0]?.text ?? '', /because the old machine is going down/);
+  assert.match(rest.join('\n'), /^worker started on model example-model-a\. That model came from its Bellwether record/m);
   assert.equal(record(w)?.host, 'box');
 });
 

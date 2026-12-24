@@ -298,7 +298,7 @@ test('doctor explains each route from its own config, and names the children on 
 test('a resume on another machine resolves the route there, and keeps its tier and key file without being asked again', async () => {
   const { nextLaunchFor } = await import('../../src/core/spawn.ts');
   const asked: Record<string, unknown>[] = [];
-  const launch = await nextLaunchFor('example-box', { name: 'worker', kind: 'claude', route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' } }, {}, 'resumed', async (machine, request) => {
+  const launch = await nextLaunchFor('example-box', { name: 'worker', kind: 'claude', route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' }, model: undefined, bareModel: undefined }, {}, 'resumed', async (machine, request) => {
     asked.push({ machine, ...request });
     return { route: { name: 'example-router', tier: 'example-fast', keyFile: '/home/op/keys/tenant.key' }, config: ROUTER, machine, file: '/home/op/.config/bellwether/routes.json', names: ['example-router'] };
   });
@@ -309,7 +309,7 @@ test('a resume on another machine resolves the route there, and keeps its tier a
   assert.deepEqual(launch.from, { machine: 'example-box', file: '/home/op/.config/bellwether/routes.json' });
   // `via none` leaves the route, and a pi child needs its pair named, as it does on this machine.
   await assert.rejects(
-    nextLaunchFor('example-box', { name: 'worker', kind: 'pi', route: { name: 'example-router', tier: 'example-fast' } }, { via: 'none' }, 'resumed', async () => {
+    nextLaunchFor('example-box', { name: 'worker', kind: 'pi', route: { name: 'example-router', tier: 'example-fast' }, model: undefined, bareModel: undefined }, { via: 'none' }, 'resumed', async () => {
       throw new Error('a bare start asks no machine for a route');
     }),
     /it ran on route example-router, and its pi session names that route's provider, which a bare pi cannot reach/,

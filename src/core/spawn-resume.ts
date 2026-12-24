@@ -14,7 +14,7 @@ import { LOCAL_HOST, hostOf } from './machine.ts';
 import { readParent, updateChild } from './registry.ts';
 import type { NextBrief } from './brief-history.ts';
 import { holdsSession, lookupResumable, resumableChild, resumeArgs, resumeChild, sessionOf, type HarnessSession, type ResumeOptions } from './resume.ts';
-import { herdrLink, nextLaunch } from './spawn.ts';
+import { herdrLink, nextLaunch, subjectOf } from './spawn.ts';
 import { agentKinds, harnessFor, panelessRefusal } from './harnesses/index.ts';
 import { BARE, routeLabel } from './routes.ts';
 import { isMoving } from './move-plan.ts';
@@ -63,6 +63,8 @@ export type SpawnResumeResult =
   | {
       action: 'resumed';
       child: ChildRecord;
+      /** What the reply says about a model that came from the record. */
+      recordedModel?: string;
       session: HarnessSession;
       link: string;
       corrected?: string;
@@ -95,7 +97,7 @@ function refuseLiveRouteChange(child: ChildRecord, request: SpawnResumeRequest):
     if (same) return;
     throw new Error(`${child.name} is alive in pane ${child.paneId} on route ${routeLabel(child.route)}, which machine ${hostOf(child)} defines, so a resume would only message it and could not move it to ${wanted ?? BARE}. Call agent_restart on ${child.name} with the same via, which restarts it there on the same session, then message it.`);
   }
-  const wanted = nextLaunch(child, { via: request.via, model: request.model, keyFile: request.keyFile, provider: request.provider }, 'resumed');
+  const wanted = nextLaunch(subjectOf(child), { via: request.via, model: request.model, keyFile: request.keyFile, provider: request.provider }, 'resumed');
   if (routeLabel(wanted.route) === routeLabel(child.route) && wanted.route?.keyFile === child.route?.keyFile) return;
   throw new Error(`${child.name} is alive in pane ${child.paneId} on route ${routeLabel(child.route)}, so a resume would only message it and could not move it to ${routeLabel(wanted.route)}. Call agent_restart on ${child.name} with the same via, which restarts it on the same session, then message it.`);
 }
@@ -227,7 +229,7 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
       runEnds(child, { at });
     }
     const resumed = await resumeChild(client, record, { child }, options, signal);
-    return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, corrected, ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}), ...(resumed.channelNote ? { channelNote: resumed.channelNote } : {}) };
+    return { action: 'resumed', child: resumed.child, session: resumed.session, link: resumed.link, corrected, ...(resumed.recordedModel ? { recordedModel: resumed.recordedModel } : {}), ...(resumed.brief ? { brief: resumed.brief } : {}), ...(resumed.briefNote ? { briefNote: resumed.briefNote } : {}), ...(resumed.channelNote ? { channelNote: resumed.channelNote } : {}) };
   }));
 }
 

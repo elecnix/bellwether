@@ -14,7 +14,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import test from 'node:test';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
-import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
+import { emptyParent, readParent, saveParent, updateChild } from '../../src/core/registry.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import type { Inbox } from '../../src/core/send.ts';
 import { armPendingTeleports, teleportLines } from '../../src/core/teleport.ts';
@@ -107,6 +107,9 @@ async function endTurn(w: TwoMachines): Promise<void> {
 
 test('a child that teleports itself gets the reply first, moves once its turn ends, and reads a notice that says it asked', async (t) => {
   const { w, ctx, jobs, pushes, boxCwd } = await room(t);
+  updateChild(w.parentId, 'child-worker', (entry) => {
+    entry.bareModel = 'example-model-a';
+  });
 
   const reply = await runBellwetherTool(ctx, 'agent_teleport', { machine: 'box', cwd: boxCwd, reason: 'it needs more memory' }, CALLER);
 
@@ -135,6 +138,7 @@ test('a child that teleports itself gets the reply first, moves once its turn en
   assert.equal(pushes.length, 1);
   assert.match(pushes[0] ?? '', /at your own request, because it needs more memory\./);
   assert.match(pushes[0] ?? '', /you prepared .*\/repo yourself before you asked/);
+  assert.match(pushes[0] ?? '', /This session started on model example-model-a\. That model came from its Bellwether record/, 'its notice is the one place it can read this');
   assert.ok(fs.existsSync(path.join(w.box.claude, 'projects', claudeProjectDir(fs.realpathSync(boxCwd)), 'sess-1.jsonl')));
 });
 

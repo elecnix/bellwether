@@ -189,6 +189,10 @@ A child that starts bare on another machine doesn't read any routes file. A `mod
 
 A harness resumes a session on the model its own file saved, so a session that leaves a route specifies a model of its own, or it keeps asking for the route's tier. Claude Code's entry gives the bare model `default`, which Claude Code resolves to the account's own recommendation. A restart of a parent session that names none passes that alias, so the resumed session starts on a model the destination serves. A pi session records its provider too, so a pi child that leaves a route needs `model` and `provider` for the bare start, and the restart refuses without them.
 
+The record keeps the model that a bare restart or resume of a Claude Code child named. A later restart or resume of a bare child starts on that model again, with or without `via none`, unless the call passes `model` or a route. A restart without `via` refuses when a route on this machine has that model as a tier. When a resume fails, the record keeps the model it had.
+
+A resume starts on the recorded model, as a restart does, so it undoes any later switch made with `/model`. To run another model, pass `model` on the resume or the restart. When a resume, a restart, a move or a teleport takes its model from the record, its reply names that model and says where it came from. After a session restarts or teleports itself, it reads the same sentence in its own conversation. A child whose own teleport fails doesn't read it, and `bellwether doctor` shows it with the reason. With `nudge: false`, a session that restarts itself still gets that one message, but only when its model came from the record.
+
 Bellwether refuses a resume with `via` for a child that is still alive, because a resume only messages a live child and cannot change its route. Call `agent_restart` with `via` instead.
 
 `agent_move` and `agent_teleport` ask the destination whether its own routes file defines the child's route. A destination that defines it resumes the child behind that launcher. Otherwise Bellwether refuses the carry and gives the routes that machine has. The child stays where it runs.

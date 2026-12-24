@@ -26,7 +26,7 @@ import { firstPlacement, restorePlacement, snapshotPlacement, tabLanded } from '
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { learnTranscript } from './knowledge-lineage.ts';
 import { openNamedTab, openReturnTab, returnPlacement, undoChildTab, type ChildTab, type WorkspacePlacement } from './workspace.ts';
-import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, routeSource, startHarness, tabStart, type RegisterRemote } from './spawn.ts';
+import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, recordedModelNote, routeSource, startHarness, subjectOf, tabStart, type LaunchSubject, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
@@ -151,6 +151,8 @@ export interface ResumeResult {
   link: string;
   /** Which machine's routes file decided the route, when that machine is another. */
   routeNote?: string;
+  /** What the reply says about a model that came from the record. */
+  recordedModel?: string;
   /** The startup dialogs the resume answered, in order. */
   answered?: StartupDialog[];
   /** The brief the child started on, and the unread one it repeats, when there was one. */
@@ -223,7 +225,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const args = resumeArgs(kind, session);
   // The route is decided before anything is written, so a refusal leaves the record as it was.
   // The route resolves on the machine the child resumes on, whose file describes the launcher that runs there.
-  const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, { name: existing?.name ?? target.name ?? 'The session', kind, route: existing?.route, model: existing?.model }, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
+  // With no child record there is nothing to replay: a caller that knows the route or model passes it in the options.
+  const subject: LaunchSubject = existing ? subjectOf(existing) : { name: target.name ?? 'The session', kind, route: undefined, model: undefined, bareModel: undefined };
+  const launch = await nextLaunchFor(existing?.host ?? target.host ?? LOCAL_HOST, subject, { via: options.via, model: options.model, keyFile: options.keyFile, provider: options.provider }, 'resumed', options.resolveRemoteRoute);
   const argsRefused = launch.route ? routedArgsRefusal(lead, launch.route.name, kind, allArgs) : undefined;
   if (argsRefused) throw new Error(argsRefused);
 
@@ -277,7 +281,7 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const next = nextBrief(child, options.prompt || undefined, now);
   const previousBriefs = child.briefs?.map((brief) => ({ ...brief }));
   const knownBriefs = briefsOf(child).map((brief) => ({ ...brief }));
-  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model, argPlan: existing.argPlan } : undefined;
+  const previous = existing ? { placement: snapshotPlacement(existing), route: existing.route, model: existing.model, bareModel: existing.bareModel, argPlan: existing.argPlan } : undefined;
   // A resume that fails puts the run before it back, field for field, as an exited one.
   const previousRun = existing ? snapshotRun(existing, { exitedAt: existing.exitedAt ?? now }) : undefined;
   // The record says how this run starts, so a later resume or restart replays
@@ -330,6 +334,8 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
       else delete entry.route;
       if (previous.model) entry.model = previous.model;
       else delete entry.model;
+      if (previous.bareModel) entry.bareModel = previous.bareModel;
+      else delete entry.bareModel;
       if (previous.argPlan) entry.argPlan = previous.argPlan;
       else delete entry.argPlan;
       briefsRestored(entry, previousBriefs);
@@ -471,7 +477,9 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
     try {
       // A notice comes first, so the session reads where it is before the
       // task it did not take; both go as one message, so nothing lands between.
-      const text = options.notice === undefined ? (next?.text ?? '') : next ? `${options.notice}\n\n---\n\n${next.text}` : options.notice;
+      // A teleport's notice says when the model came from the record, because a session that teleported itself reads no reply.
+      const told = options.notice === undefined ? undefined : [options.notice, recordedModelNote('This session', kind, launch)].filter(Boolean).join('\n\n');
+      const text = told === undefined ? (next?.text ?? '') : next ? `${told}\n\n---\n\n${next.text}` : told;
       const handed = await deliverBrief({ herdr: client, parentId: parent.id, child, ...(next ? { brief: next.brief } : {}), text, from: options.from ?? parent.id, inbox: options.inbox, fatal: requireHarness(kind).startupFatal, signal, detectWithinMs: options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS, ...(options.notice === undefined ? {} : { notice: true as const }) });
       if (next) {
         briefDelivered(next.brief, handed.delivery);
@@ -517,5 +525,6 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   const saved = readParent(parent.id)?.children.find((entry) => entry.id === child.id) ?? child;
   if (saved.session?.value && saved.transcript) learnTranscript(saved, { path: saved.transcript });
   const routed = routeSource(saved.route, launch.from);
-  return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(routed ? { routeNote: routed } : {}), ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(launched?.note ? { channelNote: launched.note } : {}), ...(notice ? { notice } : {}) };
+  const recordedModel = recordedModelNote(saved.name, kind, launch);
+  return { child: saved, session, link: herdrLink('pane', child.paneId), answered, ...(routed ? { routeNote: routed } : {}), ...(recordedModel ? { recordedModel } : {}), ...(next ? { brief: next } : {}), ...(briefNote ? { briefNote } : {}), ...(launched?.note ? { channelNote: launched.note } : {}), ...(notice ? { notice } : {}) };
 }

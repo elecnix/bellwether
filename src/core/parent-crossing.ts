@@ -408,7 +408,7 @@ export async function crossParent(deps: ParentCrossDeps, parentId: string, reque
   } catch (error) {
     // Nothing is released yet, so this session comes back where it was.
     if (stopped) {
-      await restartParent(client, parentId, {}, { paneGone: true, ...(record.label ? { label: record.label } : {}) }).catch((fault: unknown) => {
+      await restartParent(client, parentId, {}, { paneGone: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) }).catch((fault: unknown) => {
         log(`parent crossing: ${record.id} stopped, and starting it again here failed: ${(fault as Error).message}`);
       });
     }
@@ -525,7 +525,7 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
   const client = await deps.clientFor(LOCAL_HOST);
   let paneId: string;
   try {
-    const outcome = await restartParent(client, parentId, {}, { paneGone: true, ...(record.label ? { label: record.label } : {}) });
+    const outcome = await restartParent(client, parentId, {}, { paneGone: true, tellsSession: true, ...(record.label ? { label: record.label } : {}) });
     paneId = outcome.newPane;
     // The pane and workspace stay for the session's own hello to write, which is the one writer of both.
     mutateParent(parentId, (current) => {

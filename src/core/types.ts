@@ -617,10 +617,12 @@ export interface ChildRecord {
   /** The gateway its adapter reported when this session adopted it (issue #813). Written only by `src/core/incarnation.ts`. */
   readonly gateway?: GatewayReport;
   /**
-   * The model this child's last bare start named, because a harness resumes a
+   * The model this child's last bare restart or resume named, because a harness resumes a
    * session on the model its own file saved unless its launch says otherwise.
-   * A restart whose record names no route replays it, and takes the route when
-   * the model is one of that route's tiers. Written only by `src/core/restart.ts`.
+   * A restart or resume whose record names no route replays it. A local
+   * child's restart that passes no `via` refuses when the model is one of a
+   * route's tiers. Written by `recordLaunch` in
+   * `src/core/spawn.ts`, and put back by a resume that fails.
    */
   bareModel?: string;
   /**

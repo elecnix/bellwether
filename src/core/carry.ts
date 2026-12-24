@@ -184,6 +184,8 @@ export interface CarryResult {
   leftBehind: string[];
   /** The model change the carry made at the destination, when the pair it ran on was not offered there. */
   model?: ModelChange;
+  /** What the reply says about a model that came from the record. */
+  recordedModel?: string;
   notice?: NoticeOutcome;
   /** The line that says the child's worktree claim did not cross, and why (issue #939). */
   claimDropped?: string;
@@ -553,6 +555,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     let bytes = 0;
     let started: ChildRecord | undefined;
     let notice: NoticeOutcome | undefined;
+    let recordedModel: string | undefined;
 
     const copy = async (from: SessionBundle): Promise<void> => {
       const result = await copyVerified(targetEnd, from, { childId: child.id, cwd: targetCwd }, (files) => {
@@ -657,6 +660,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       const resumed = await resumeChild(targetClient, parent, { child: moved, session: { kind: byPath ? 'path' : 'id', value: moved.session?.value ?? '' } }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs, onTab, ...(chosen.kind === 'map' ? { provider: chosen.to.provider, model: chosen.to.model } : {}), ...(noticeText === undefined ? {} : { inbox: deps.inbox, from: deps.from ?? by, notice: noticeText }) });
       started = resumed.child;
       notice = resumed.notice;
+      recordedModel = resumed.recordedModel;
       stage = 'started';
       // 5. The child list follows the session, or the whole carry is undone (issue #817).
       if (deps.tree && tree?.children.length) await handTree(deps.tree, treeMove);
@@ -696,6 +700,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
           if (!restored || !parent) throw new Error('the child record disappeared');
           const back = await resumeChild(sourceClient, parent, { child: restored, session: resumable }, { registerRemote: deps.registerRemote, resolveRemoteRoute: deps.resolveRemoteRoute, cleanupRemote: deps.cleanupRemote, startupTimeoutMs: deps.startupTimeoutMs, redrawMs: deps.redrawMs });
           restoredPane = back.child.paneId;
+          if (back.recordedModel) notes.push(back.recordedModel.replace(/\.$/, ''));
           // A resume clears a retirement request, and a child that never left keeps its own.
           updateChild(parentId, child.id, (record) => keepRetirement(record, original));
         } catch (fault) {
@@ -748,6 +753,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       bytes,
       leftBehind: request.acceptLoss ? leftBehind : [],
       ...(modelChange ? { model: modelChange } : {}),
+      ...(recordedModel ? { recordedModel } : {}),
       ...(notice ? { notice } : {}),
       ...(claimDropped ? { claimDropped } : {}),
       ...(adoptedPane ? { closedPane: { ...adoptedPane, ...(drafted === undefined ? {} : { draft: drafted }), ...(draftUnknown === undefined ? {} : { draftUnknown }), ...(liftedProcesses.length ? { processes: liftedProcesses } : {}) } } : {}),

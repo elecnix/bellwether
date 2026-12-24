@@ -125,6 +125,6 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   const moved = workspace && record.workspaceId && workspace !== record.workspaceId ? `, a new workspace, because herdr removed workspace ${record.workspaceId}` : '';
   const before = lastPane ? ` Its last pane was ${lastPane}.` : '';
   const matched = outcome.sessionMatched ? 'herdr reports the same session in the new pane.' : 'herdr reports another session in the new pane, so read it before trusting it.';
-  return `Resumed session ${record.id} in folder ${folder}: started ${outcome.kind} in pane ${outcome.newPane}${outcome.newTab ? `, tab ${outcome.newTab} (${outcome.name})` : ''}${workspace ? `, workspace ${workspace}${moved}` : ''}, with ${outcome.command}.${before} ${matched}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
+  return `Resumed session ${record.id} in folder ${folder}: started ${outcome.kind} in pane ${outcome.newPane}${outcome.newTab ? `, tab ${outcome.newTab} (${outcome.name})` : ''}${workspace ? `, workspace ${workspace}${moved}` : ''}, with ${outcome.command}.${before} ${matched}${outcome.recordedModel ? ` ${outcome.recordedModel}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
 }
 

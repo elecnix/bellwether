@@ -785,6 +785,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const where = child.host === LOCAL_HOST ? '' : ` on machine ${child.host}`;
     const room = (args['workspace'] !== undefined || args['workspace_label'] !== undefined) && child.workspaceId ? `, in workspace ${workspaceName(child)}${child.ownsWorkspace ? ', which Bellwether created for it' : ''}` : '';
     lines.push(`${child.name} resumed session ${result.session.value}${where} in pane ${child.paneId}, as the same child ${child.id}, on route ${routeLabel(child.route)}${room}.`, 'Bellwether watches it again, and its earlier events and receipts carry on.');
+    if (result.recordedModel) lines.push(result.recordedModel);
     const repeated = repeatedBriefNote(child, result.brief);
     if (repeated) lines.push(repeated);
     if (result.briefNote) lines.push(result.briefNote);
@@ -1035,6 +1036,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       return [
         `${result.child.name} moved from ${place(result.from)} to ${place(result.to)}, as the same child ${result.child.id}, and resumed its session in pane ${result.child.paneId}.`,
         `Its session crossed as ${result.bytes} bytes and was verified at ${result.sessionFile}. Bellwether watches it there, and collects its reports from that machine.`,
+        ...(result.recordedModel ? [result.recordedModel] : []),
         ...(result.leftBehind.length ? [`Left behind, as accept_loss allowed:`, ...result.leftBehind.map((line) => `- ${line}`)] : []),
         ...(result.claimDropped ? [result.claimDropped] : []),
         `herdr link: ${result.link}`,

@@ -198,6 +198,7 @@ export async function consultKnowledge(client: HerdrClient, request: ConsultRequ
     `Consulted ${name} (${entry.key}): ${landed}.`,
     `The entry records a consulted stage for ${consulter.name} (${consulter.address}) on ${consulter.host} at ${at}, and it keeps the description${entry.knownAsOf ? ` and the last working turn at ${entry.knownAsOf}` : ''} as they were.`,
     'It is a consultation, not work: its turns leave the last working turn alone, and its report goes to nobody.',
+    ...(outcome.recordedModel ? [outcome.recordedModel] : []),
     `herdr link: ${herdrLink('pane', outcome.newPane)}`,
   ];
   return { entry: consulted ?? entry, record, outcome, consulter, ...(relation ? { relation } : {}), text: lines.join('\n') };

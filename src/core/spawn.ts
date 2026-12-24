@@ -958,13 +958,46 @@ export interface NextLaunch {
   provider?: string;
   /** The machine whose routes file decided this launch, and that file, for a reply that says which one ran. */
   from?: { machine: string; file: string };
+  /** Set when the model came from the record and nobody named it on this call, which the reply has to say (`recordedModelNote`). */
+  recorded?: true;
 }
 
 /**
  * What a launch is decided from: a child's record, or a parent session's, which
- * carries the same route and model under its own id.
+ * carries the same route and model under its own id. Every key is required, so
+ * the typecheck refuses a subject that forgets one: a caller with no record
+ * says `undefined`, and a forgotten `bareModel` started a child on another
+ * model twice (issue #883, and a resume).
  */
-export type LaunchSubject = { name: string; kind: string; route?: ChildRoute; model?: { provider?: string; id: string }; bareModel?: string };
+export type LaunchSubject = { name: string; kind: string; route: ChildRoute | undefined; model: { provider?: string; id: string } | undefined; bareModel: string | undefined };
+
+/** The launch subject a child's record gives. */
+export function subjectOf(child: ChildRecord): LaunchSubject {
+  return { name: child.name, kind: child.kind, route: child.route, model: child.model, bareModel: child.bareModel };
+}
+
+/** Whether a bare start takes its model from the record: the call names none, and the record holds one the start may use. */
+export function replaysModel(child: LaunchSubject, change: RouteChange): boolean {
+  if (change.model) return false;
+  if (requireHarness(child.kind).chosenBy === 'pair') return !change.provider && child.model !== undefined;
+  // A single model recorded beside a route is from before that route, so no start replays it.
+  return !child.route && child.bareModel !== undefined;
+}
+
+/**
+ * What a reply says about a start that took its model from the record, or
+ * undefined when the call named the model or the line carried none. The start
+ * overrides a model switched inside the session, so no such start is silent.
+ * Every reply and notice uses this sentence, and each passes the launch that
+ * ran, never the record read afterwards.
+ */
+export function recordedModelNote(who: string, kind: string, launch: NextLaunch | undefined): string | undefined {
+  if (!launch?.recorded || launch.route || !launch.harnessModel) return undefined;
+  const entry = requireHarness(kind);
+  const own = !launch.provider && launch.harnessModel === entry.bareModel ? `, ${entry.label}'s own default` : '';
+  const model = launch.provider ? `${launch.harnessModel} of provider ${launch.provider}` : launch.harnessModel;
+  return `${who} started on model ${model}${own}. That model came from its Bellwether record, so a model switched inside the session since then was not kept. To run it on another model, call agent_restart with ${entry.chosenBy === 'pair' ? 'provider and model' : 'model'}.`;
+}
 
 /**
  * Whether this request leaves the route the session ran on, and so needs a
@@ -995,9 +1028,10 @@ export function launchFor(child: LaunchSubject, change: RouteChange, verb: strin
   if (entry.chosenBy !== 'pair') {
     // The model the last start named outlives the restart that named it, so a
     // later restart or resume that names none keeps it. A session that leaves
-    // a route takes its harness's own bare model when the record holds none.
-    const harnessModel = placed.harnessModel ?? child.bareModel ?? (leavesRoute(child, placed, change) ? entry.bareModel : undefined);
-    return { ...(harnessModel ? { harnessModel } : {}), from };
+    // a route takes its harness's own bare model: a model recorded beside a route
+    // is from before that route, which a crossing can write on its own.
+    const harnessModel = placed.harnessModel ?? (child.route ? undefined : child.bareModel) ?? (leavesRoute(child, placed, change) ? entry.bareModel : undefined);
+    return { ...(harnessModel ? { harnessModel } : {}), from, ...(harnessModel && replaysModel(child, change) ? { recorded: true as const } : {}) };
   }
   // A pi session records its provider, so a pi child that leaves a route needs
   // a provider the bare pi can reach, and Bellwether does not guess one.
@@ -1008,7 +1042,7 @@ export function launchFor(child: LaunchSubject, change: RouteChange, verb: strin
   }
   if (provider && !model) throw new Error(`${child.name} was not ${verb}: pi needs a model with the provider ${provider}. Pass model too.`);
   if (model && !provider) throw new Error(`${child.name} was not ${verb}: pi needs a provider with the model ${model}. Pass provider too.`);
-  return { ...(model && provider ? { harnessModel: model, provider } : {}), from };
+  return { ...(model && provider ? { harnessModel: model, provider } : {}), from, ...(model && replaysModel(child, change) ? { recorded: true as const } : {}) };
 }
 
 /** The fields a record keeps about how its last start began, which a restart or resume reads back. */

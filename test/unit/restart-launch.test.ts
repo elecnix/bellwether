@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { requireHarness } from '../../src/core/harnesses/index.ts';
-import { launchFor, type LaunchSubject } from '../../src/core/spawn.ts';
+import { requestedLaunch } from '../../src/core/restart.ts';
+import type { ChildRecord } from '../../src/core/types.ts';
+import { launchFor, recordedModelNote, type LaunchSubject } from '../../src/core/spawn.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import type { PlacedRoute } from '../../src/core/routes.ts';
 
@@ -24,11 +26,36 @@ const BARE: PlacedRoute = { machine: LOCAL_HOST, file: '/example/routes.json', n
 const BARE_MODEL = requireHarness('claude').bareModel as string;
 
 function routed(): LaunchSubject {
-  return { name: 'lead', kind: 'claude', route: { name: 'example-router', tier: 'example-deep' } };
+  return { name: 'lead', kind: 'claude', route: { name: 'example-router', tier: 'example-deep' }, model: undefined, bareModel: undefined };
 }
 
 test('a claude session that leaves its route starts bare on its harness bare model', () => {
   assert.deepEqual(launchFor(routed(), { via: 'none' }, 'restarted', BARE), { harnessModel: BARE_MODEL, from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+});
+
+test('a session that leaves its route never starts on a bare model recorded before the route', () => {
+  assert.equal(launchFor({ ...routed(), bareModel: 'example-old' }, { via: 'none' }, 'resumed', BARE).harnessModel, BARE_MODEL);
+});
+
+test('a start says when its model came from the record, and never when the call named one or the line has none', () => {
+  const said = (subject: Partial<LaunchSubject>, change: Parameters<typeof launchFor>[1], placed: Parameters<typeof launchFor>[3] = BARE): string | undefined => {
+    const child: LaunchSubject = { name: 'scout', kind: 'claude', route: undefined, model: undefined, bareModel: undefined, ...subject };
+    return recordedModelNote(child.name, child.kind, launchFor(child, change, 'restarted', placed));
+  };
+  assert.equal(said({ bareModel: 'example-kept' }, {}), 'scout started on model example-kept. That model came from its Bellwether record, so a model switched inside the session since then was not kept. To run it on another model, call agent_restart with model.');
+  assert.match(said({ bareModel: BARE_MODEL }, {}) ?? '', new RegExp(`^scout started on model ${BARE_MODEL}, Claude Code's own default\\. That model came from its Bellwether record`));
+  assert.match(said({ kind: 'pi', model: { provider: 'example-provider', id: 'example-kept' } }, {}) ?? '', /on model example-kept of provider example-provider\. .* call agent_restart with provider and model\.$/);
+  assert.equal(said({ bareModel: 'example-kept' }, { model: 'example-small' }, { ...BARE, harnessModel: 'example-small' }), undefined, 'the call named it');
+  assert.match(said({ bareModel: 'example-kept' }, { provider: 'example-provider' }) ?? '', /on model example-kept\./, 'a provider names no model for a harness that takes none, so the record still picks it');
+  assert.equal(said({}, {}), undefined, 'no model on the line');
+  assert.equal(said({ route: { name: 'example-router' }, bareModel: 'example-old' }, { via: 'none' }), undefined, 'leaving a route takes the default now, not from the record');
+});
+
+test('a bare session keeps its recorded model with no change and with via none, and a named model wins', () => {
+  const bare: LaunchSubject = { name: 'lead', kind: 'claude', route: undefined, model: undefined, bareModel: 'example-kept' };
+  assert.equal(launchFor(bare, {}, 'resumed', BARE).harnessModel, 'example-kept');
+  assert.equal(launchFor(bare, { via: 'none' }, 'resumed', BARE).harnessModel, 'example-kept');
+  assert.equal(launchFor(bare, { model: 'example-small' }, 'resumed', { ...BARE, harnessModel: 'example-small' }).harnessModel, 'example-small');
 });
 
 test('a model the caller names is the one a bare start gets', () => {
@@ -43,16 +70,25 @@ test('a session that keeps its route passes the tier to the launcher and names n
 });
 
 test('a bare session restarted with no change keeps naming no model, as it always has', () => {
-  assert.deepEqual(launchFor({ name: 'lead', kind: 'claude' }, {}, 'restarted', BARE), { from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+  assert.deepEqual(launchFor({ name: 'lead', kind: 'claude', route: undefined, model: undefined, bareModel: undefined }, {}, 'restarted', BARE), { from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
 });
 
 test('a harness whose entry names no bare model starts bare with no model at all', () => {
-  assert.deepEqual(launchFor({ name: 'scout', kind: 'codex', route: { name: 'example-router' } }, { via: 'none' }, 'restarted', BARE), { from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+  assert.deepEqual(launchFor({ name: 'scout', kind: 'codex', route: { name: 'example-router' }, model: undefined, bareModel: undefined }, { via: 'none' }, 'restarted', BARE), { from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
 });
 
 test('a pi session that leaves a route needs the pair its bare start runs on', () => {
-  const pi: LaunchSubject = { name: 'scribe', kind: 'pi', route: { name: 'example-router', tier: 'example-deep' } };
+  const pi: LaunchSubject = { name: 'scribe', kind: 'pi', route: { name: 'example-router', tier: 'example-deep' }, model: undefined, bareModel: undefined };
   assert.throws(() => launchFor(pi, { via: 'none' }, 'restarted', BARE), /its pi session names that route's provider, which a bare pi cannot reach/);
   const placed: PlacedRoute = { ...BARE, harnessModel: 'example-model' };
   assert.deepEqual(launchFor(pi, { via: 'none', model: 'example-model', provider: 'example-provider' }, 'restarted', placed), { harnessModel: 'example-model', provider: 'example-provider', from: { machine: LOCAL_HOST, file: '/example/routes.json' } });
+});
+
+test('a far restart whose answer is lost records the model the far machine starts on', () => {
+  const child = (extra: Partial<ChildRecord>): ChildRecord => ({ name: 'worker', kind: 'claude', ...extra }) as ChildRecord;
+  assert.deepEqual(requestedLaunch(child({ route: { name: 'example-router' }, bareModel: 'example-old' }), { via: 'none' }), { harnessModel: BARE_MODEL }, 'a model from before the route stays behind');
+  assert.deepEqual(requestedLaunch(child({}), { via: 'none' }), { harnessModel: BARE_MODEL });
+  assert.deepEqual(requestedLaunch(child({ bareModel: 'example-kept' }), { via: 'none' }), { harnessModel: 'example-kept' });
+  assert.deepEqual(requestedLaunch(child({ bareModel: 'example-kept' }), { model: 'example-small' }), { harnessModel: 'example-small' });
+  assert.deepEqual(requestedLaunch(child({}), {}), {});
 });

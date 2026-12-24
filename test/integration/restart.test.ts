@@ -1011,6 +1011,30 @@ test('a session restarting itself with via none starts bare on its harness bare 
   assert.equal(rig.world.panes.size, 1, 'only the new pane is left');
 });
 
+test('a session that restarts itself on the model its record keeps reads that in its notice', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('parent-kept-model', { paneId: 'w1:p1', bareModel: 'example-model-a' });
+  rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', label: 'lead', agent_status: 'working', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'parent-kept-model' } });
+  const { tool, jobs, service } = context(id, rig);
+  byeOnClose(rig, service, { method: 'pane.close', id: 'w1:p1' });
+  await tool('agent_restart', {}, { paneId: 'w1:p1' });
+  await rig.fake.waitFor('events.subscribe');
+  setStatus(rig, 'w1:p1', 'idle');
+  await jobs.get(`parent:${id}`);
+  assert.match(readParent(id)?.restartNotice?.text ?? '', /This session started on model example-model-a\. That model came from its Bellwether record/);
+});
+
+test('a parent session restarted by another session on its recorded model says so in the reply', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t);
+  const id = parent('caller-kept-model');
+  parent('ops-kept-model', { paneId: 'w1:p4', bareModel: 'example-model-a' });
+  rig.world.add({ pane_id: 'w1:p4', tab_id: 'w1:t4', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-kept-model' }, screen: CLAUDE_EMPTY });
+  const text = await context(id, rig).tool('agent_restart', { target: 'ops-kept-model' });
+  assert.match(text, /started on model example-model-a\. That model came from its Bellwether record/);
+});
+
 test('a restart that names a route the routes file does not define is refused before anything closes', async (t) => {
   isolate(t, 'bellwether-restart-');
   const rig = await herdr(t);

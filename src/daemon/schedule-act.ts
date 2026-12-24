@@ -219,7 +219,7 @@ async function resumeScheduled(options: ScheduleActOptions, record: ParentRecord
   );
   const child = result.child;
   options.adopted?.(record.id, child.id);
-  options.log(`schedule: job ${job.name} resumed ${self.session} as ${child.name} (${child.id}) at tick ${tick}`);
+  options.log(`schedule: job ${job.name} resumed ${self.session} as ${child.name} (${child.id}) at tick ${tick}${result.action === 'resumed' && result.recordedModel ? `. ${result.recordedModel}` : ''}`);
   return { childId: child.id, session: self.session };
 }
 

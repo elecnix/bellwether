@@ -155,7 +155,7 @@ A child receives this nudge the way `agent_send` delivers a message: through the
 
 A harness with no session path, such as Codex, gets the nudge typed into its pane, after the same checks `agent_send` makes. A parent session takes the nudge in the notice its next connection reads, after any line about a launch the restart changed. So one message covers both.
 
-Pass `nudge: false` to restart a session without a nudge. Pass `nudge_text` to give it other words, such as the next step it should take. From a shell, `bellwether restart TARGET --no-nudge` and `--nudge-text TEXT` do the same.
+Pass `nudge: false` to restart a session without a nudge. A session that restarts itself with `nudge: false` still gets one message when [its model came from the record](routes.md#changing-route-on-a-live-child), because its reply goes out before the restart runs. Pass `nudge_text` to give it other words, such as the next step it should take. From a shell, `bellwether restart TARGET --no-nudge` and `--nudge-text TEXT` do the same.
 
 The reply ends with a `Nudge` line that says whether the session took it, in the words `agent_send` uses. A session that restarts itself gets its reply before the act runs, so that reply says the nudge will follow. The request keeps the choice on its record, so a daemon that arms the request again sends what the caller asked for.
 

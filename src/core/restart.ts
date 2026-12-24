@@ -77,6 +77,7 @@ import { withSessionCause } from './herdr-integration.ts';
 import { claimantOf, decideClaim } from './pane-claims.ts';
 import { joinDuplicate } from './duplicates.ts';
 import { sameSession } from './pane-fate.ts';
+import { lastPaneOf, lastPaneRefusal } from './pane-agent.ts';
 import { readRelayRecord, removeRelayRecord } from './relay-records.ts';
 import { childOfCaller } from './report.ts';
 import { describeDecisions, takeUntoldDecisions, emptyParent, listParents, mutateParent, readParent, recordDecisions, updateChild } from './registry.ts';
@@ -2400,6 +2401,11 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   if (!live && !options.paneGone && record.paneId && !record.paneEnd && !record.disconnectedAt) {
     throw new RestartRefused(`session ${record.id} names pane ${record.paneId}, which this daemon's herdr does not list, and its record reports no end for that pane, so the session may run under another herdr session, where Bellwether cannot quit it. agent_restart started nothing. Run the restart from the herdr session that holds the pane, or stop the session there and bring it back here with \`bellwether resume ${record.id}\`.`);
   }
+  // A harness that waits at a startup question runs without a session name, so
+  // the checks above miss it, and starting the session would open a second copy
+  // (issue #1024). A live pane is this restart's to quit, so nothing asks about it.
+  const lastPane = live ? undefined : await lastPaneRefusal(client, lastPaneOf(record), plan.session);
+  if (lastPane) throw new RestartRefused(lastPane);
   if (live) {
     // The pane on the record must still be this session, or closing it would
     // end something else.

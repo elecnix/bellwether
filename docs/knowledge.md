@@ -140,6 +140,8 @@ The description stays as its author wrote it, and the last working turn stays wh
 
 Bellwether refuses such a start for a session that already runs. It also refuses a machine other than this one, a folder that no longer exists, a harness other than pi or claude, and a transcript that no check has found.
 
+A session that [may still be starting](recovery.md#a-session-with-no-pane) has to wait too.
+
 ## A consultation from a session
 
 With `resume` set to an entry key, `agent_spawn` brings that session back as a consulting child of the calling session, rather than as a session that reports to nobody. The child reads a notice that gives the session that asked and says its answers are not work. When a copy moved it, the notice also says that its worktree has gone, so the task becomes a conversation about the work, and it should keep the files as they are.

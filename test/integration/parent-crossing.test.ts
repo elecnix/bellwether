@@ -54,3 +54,26 @@ test('a parent crossing carries the archive, and the destination resumes the arc
   assert.equal(found?.id, 'child-gone', 'a resume by name finds it on the destination');
   assert.deepEqual(inHome(w.box.home, () => exitedIndex(w.parentId)), [], 'and the entry goes once the record holds the child again');
 });
+
+test('a session that arrives from another machine starts there, whatever runs in a pane that has the id an earlier failed restart left', async (t) => {
+  const w = await twoMachines(t);
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.300' });
+  const cwd = dir(w.root, 'work');
+  const project = dir(w.here.claude, 'projects', claudeProjectDir(fs.realpathSync(cwd)));
+  fs.writeFileSync(path.join(project, `${SESSION}.jsonl`), `${JSON.stringify({ type: 'user', version: '2.1.300', message: { role: 'user', content: 'start' } })}\n`);
+  w.here.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: SESSION, agent_status: 'idle', cwd, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION } });
+  mutateParent(w.parentId, (record) => {
+    record.cwd = cwd;
+    record.paneId = 'w1:p1';
+    record.workspaceId = 'w1';
+    record.restartFailed = { at: new Date().toISOString(), oldPane: 'w1:p7', session: SESSION, error: 'an example failure', reopen: 'by hand' };
+  });
+  // The destination has a pane of that id too, with a program herdr names no session for.
+  w.box.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', agent_status: 'blocked' });
+  await crossParent({ clientFor: w.deps.clientFor, endpointFor: w.deps.endpointFor, knownHosts: w.deps.knownHosts, far: crossingFar({ resolve }) }, w.parentId, { machine: 'box', cwd, acceptLoss: true });
+  const there = inHome(w.box.home, () => readParent(w.parentId));
+  assert.equal(there?.parentCrossingFailed, undefined);
+  assert.equal(there?.restartFailed, undefined, 'the failure belongs to the machine the session left');
+  assert.ok(w.box.world.panes.get(there?.paneId ?? '')?.agent, 'the session runs in a pane of its own there');
+});

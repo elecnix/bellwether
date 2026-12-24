@@ -29,6 +29,7 @@ import { learnTranscript } from './knowledge-lineage.ts';
 import { noPaneOpened, openNamedTab, openReturnTab, returnPlacement, undoFailedStart, type ChildTab, type WorkspacePlacement } from './workspace.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, childArgs, childEnv, childStartFiles, herdrLink, nextLaunchFor, recordLaunch, recordedModelNote, routeSource, startHarness, subjectOf, tabStart, type LaunchSubject, type RegisterRemote } from './spawn.ts';
 import { paneAtShell } from './pane-reuse.ts';
+import { ownRecordRefusal } from './pane-agent.ts';
 import { agentKinds, harnessFor, harnessNamed, requireHarness, type HarnessSession } from './harnesses/index.ts';
 import { callerSettings, withCallerSettings } from './caller-settings.ts';
 import { routeLaunch, routedArgsRefusal, routeSettings, type FarRoute } from './routes.ts';
@@ -257,6 +258,11 @@ export async function resumeChild(client: HerdrClient, parent: ParentRecord, tar
   if ((existing ? hostOf(existing) : (target.host ?? LOCAL_HOST)) === LOCAL_HOST) {
     const running = await runningRefusal(client, { kind, session: session.value, connections: options.connections, endedAt: existing?.exitedAt });
     if (running) throw new Error(`${lead} ${running}`);
+  }
+  // A session this parent never ran may have a record of its own, whose pane can hold it before herdr names it (issue #1024).
+  if (!existing && (target.host ?? LOCAL_HOST) === LOCAL_HOST) {
+    const refused = await ownRecordRefusal(client, requireHarness(kind).harness, session.value, signal);
+    if (refused) throw new Error(refused);
   }
 
   const child: ChildRecord = existing

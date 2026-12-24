@@ -39,6 +39,8 @@ import { CLAUDE_DRAFT, CLAUDE_EMPTY, PERMISSION_DIMMED, TYPED } from '../fixture
 import { addedDirScreen } from '../fixtures/claude-screens.ts';
 import { SHELL_PROMPT } from '../fixtures/fake-world.ts';
 import { resumeChild } from '../../src/core/resume.ts';
+import { resumeSession } from '../../src/core/session-resume.ts';
+import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 import { mcpConfigPath } from '../../src/core/paths.ts';
@@ -942,6 +944,64 @@ test('a self-restart that cannot start leaves doctor a fail line and the session
   restartNoticeTold(id);
   assert.equal(restartNoticeFor(readParent(id) as ParentRecord), undefined, 'the session is told once');
   assert.equal(readParent(id)?.restartFailed, undefined, 'and doctor needs no fail line once the session has read it');
+});
+
+test('a session whose restart failed on a startup question in its kept pane is not started again beside it', async (t) => {
+  isolate(t, 'bellwether-restart-');
+  const rig = await herdr(t, { sessionReportsAfterMs: 'never' });
+  const id = parent('ops-asks', { paneId: 'w1:p7' });
+  const transcript = claudeTranscriptPath('ops-asks', workspaceFolder());
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, '{}\n');
+  rig.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'claude', name: 'ops', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: 'ops-asks' }, cwd: workspaceFolder(), screen: CLAUDE_EMPTY });
+  // The harness starts, and stops on a question Bellwether has no answer for.
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => {
+    const said = answer(request);
+    const pane = rig.world.panes.get('w1:p7');
+    if (request.method === 'agent.start' && pane) Object.assign(pane, { screen: PERMISSION_DIMMED, agent_status: 'blocked' });
+    return said;
+  };
+  const text = await context(parent('restart-asker'), rig).tool('agent_restart', { target: 'ops-asks' }).catch((error: Error) => error.message);
+  const record = readParent(id);
+  assert.equal(record?.restartFailed?.oldPane, 'w1:p7', text);
+  assert.equal(record?.paneId, undefined, 'only the failure names the pane now');
+  assert.equal(rig.world.panes.get('w1:p7')?.agent, 'claude', 'the harness it started still waits there');
+  assert.equal(harnessStarts(rig.fake).length, 1);
+
+  const again = await resumeSession(rig.client, id, { sessionReportMs: 200, startupTimeoutMs: 3_000, redrawMs: 10 }).catch((error: Error) => error.message);
+  assert.equal(harnessStarts(rig.fake).length, 1, `the resume started a second copy, and answered: ${again}`);
+  assert.match(again, /w1:p7.*named no session/s);
+
+  // The refusal ends with the harness, whose shell keeps the pane.
+  const pane = rig.world.panes.get('w1:p7');
+  assert.ok(pane);
+  delete pane.agent;
+  Object.assign(pane, { foreground: 'shell', agent_status: 'unknown', screen: SHELL_PROMPT });
+  rig.world.answer = answer;
+  await resumeSession(rig.client, id, { sessionReportMs: 200, startupTimeoutMs: 3_000, redrawMs: 10 });
+  assert.equal(harnessStarts(rig.fake).length, 2, 'and the session starts again');
+});
+
+test('a session whose pane shows no session name restarts in it as before, asked by another session or by itself', async (t) => {
+  for (const self of [false, true]) {
+    await t.test(self ? 'by itself' : 'by another session', async (t) => {
+      isolate(t, 'bellwether-restart-');
+      const rig = await herdr(t, { sessionReportsAfterMs: 'never' });
+      const id = parent('unnamed', { paneId: 'w1:p1' });
+      rig.world.add({ pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', name: 'lead', agent_status: 'idle', cwd: workspaceFolder(), screen: CLAUDE_EMPTY });
+      if (self) {
+        const { tool, jobs } = context(id, rig);
+        assert.match(await tool('agent_restart', {}, { paneId: 'w1:p1' }), /Restart requested/);
+        await jobs.get(`parent:${id}`);
+      } else {
+        assert.match(await context(parent('restart-asker'), rig).tool('agent_restart', { target: 'unnamed' }), /kept pane w1:p1/);
+      }
+      assert.equal(harnessStarts(rig.fake).length, 1);
+      assert.equal(lastStart(rig.fake).paneId, 'w1:p1', 'one copy, in the pane it had');
+      assert.equal(readParent(id)?.restartFailed, undefined);
+    });
+  }
 });
 
 test('a restart refuses before any key when the folder the record names does not exist here', async (t) => {

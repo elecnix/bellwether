@@ -244,6 +244,10 @@ Name the session by registry id, session id or pi session file, or by the last p
 - the record of a running child on this machine still holds the session, even when the session has a record of its own, as after a `/clear` in the child's pane. The refusal gives the child and its parent
 - herdr shows a pane that already runs the session, which `agent_restart` restarts in place instead
 - the session [still runs outside herdr](#a-session-that-still-runs-outside-herdr)
+- a program runs in the pane where the session was last started, and herdr hasn't named its session yet ([#1024](https://github.com/elecnix/bellwether/issues/1024)). It may be this session, still waiting at a startup question. The refusal gives the pane to look at, and it ends once the program quits, the pane closes or herdr names another session there
+- herdr doesn't say what runs in that pane
+
+A start from an inbox card, a consultation and `agent_spawn` with `resume` on such a session refuse for the last two reasons as well.
 
 Starting is a parent restart with no pane to close. It takes the same lock and writes the same `restartFailed` line when the harness doesn't come up.
 

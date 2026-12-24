@@ -15,6 +15,7 @@ import { targetSessionLayout } from '../../src/core/move-plan.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
 import type { Inbox } from '../../src/core/send.ts';
 import { harnessDirs } from '../../src/core/session-state.ts';
+import { resumeSession } from '../../src/core/session-resume.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { store } from '../../src/core/store/index.ts';
 import { Watcher } from '../../src/core/watcher.ts';
@@ -435,4 +436,54 @@ test('a consultation resumed with a route takes it, even when its card names non
   assert.deepEqual(child.route, { name: 'example-router', tier: 'example-front' }, 'the switch put the consultation on the route the caller named');
   assert.match(String(space.world.panes.get(child.paneId)?.typed), /example-router/, 'the launcher went on the launch line');
   assert.equal(store().knowledge(written.key)?.card.route, 'example-router', 'the card follows, so the next resume replays the route the caller chose');
+});
+
+// A root session whose own start herdr has not confirmed, asked for by `agent_spawn` (issue #1024).
+// Each call starts the session as a new child, so it finds no child record that names the pane.
+const AS_A_CHILD: readonly { name: string; args: (key: string) => Record<string, unknown> }[] = [
+  { name: 'a knowledge entry', args: (key) => ({ resume: key, name: 'consult-old-writer' }) },
+  { name: 'a session id with its kind', args: () => ({ resume: SESSION, kind: 'pi', name: 'reopened' }) },
+];
+
+for (const { name, args } of AS_A_CHILD) {
+  test(`agent_spawn with resume on ${name} refuses while an unnamed program runs in the pane of the session's own record`, async (t) => {
+    const space = await room(t);
+    const written = entry(space);
+    const root = saveParent(emptyParent('pi', SESSION, space.cwd, { host: hostName(), machineId: localMachineId(), paneId: 'w1:p7' }));
+    space.world.add({ pane_id: 'w1:p7', tab_id: 'w1:t7', agent: 'pi', agent_status: 'blocked' });
+    const answer = await spawn(space, args(written.key)).catch((error: Error) => error.message);
+    assert.equal(harnessStarts(space.fake).length, 0, `it started a second copy, and answered: ${answer}`);
+    assert.match(answer, /w1:p7.*named no session/s);
+    assert.equal(children(space).length, 0, 'the refusal leaves no child record');
+    assert.equal(store().knowledge(written.key)?.consulting, undefined, 'and no consulting marker');
+    assert.equal(readParent(root.id)?.paneId, 'w1:p7', 'the session keeps its own record');
+
+    space.world.panes.delete('w1:p7');
+    await spawn(space, args(written.key));
+    assert.equal(harnessStarts(space.fake).length, 1, 'it starts once that pane closed');
+  });
+
+  test(`agent_spawn with resume on ${name} starts a session that has no record of its own`, async (t) => {
+    const space = await room(t);
+    const written = entry(space);
+    await spawn(space, args(written.key));
+    assert.equal(harnessStarts(space.fake).length, 1);
+    assert.equal(children(space).length, 1);
+  });
+}
+
+// The consultation's own start has finished here, and the question comes up afterwards.
+test('bellwether resume of a root session refuses while a consultation of it, started as a child, waits at a question', async (t) => {
+  const space = await room(t);
+  const written = entry(space);
+  const root = saveParent(emptyParent('pi', SESSION, space.cwd, { host: hostName(), machineId: localMachineId() }));
+  await spawn(space, { resume: written.key, name: 'consult-old-writer' });
+  const pane = space.world.panes.get(children(space)[0]?.paneId ?? '');
+  assert.ok(pane, 'the consultation has a pane');
+  // herdr has named no session for it, as while its harness waits at a question.
+  delete pane.agent_session;
+  pane.agent_status = 'blocked';
+  assert.equal(harnessStarts(space.fake).length, 1);
+  const answer = await resumeSession(space.client, root.id, { sessionReportMs: 200 }).catch((error: Error) => error.message);
+  assert.equal(harnessStarts(space.fake).length, 1, `the resume started a second copy, and answered: ${answer}`);
 });

@@ -25,12 +25,14 @@
 \*                 answer; off, it counts from its arrival                 OneCopy
 \*   KeepsMark     a refusal given before the look leaves the mark; off,
 \*                 the refusal replaces it, and no rival sees the start   OneCopy
+\*   LooksAtPane   a root's start asks herdr about the pane on its record,
+\*                 and refuses while an unnamed program runs in it        OneCopy
 EXTENDS Integers, FiniteSets
 
-CONSTANTS PluginKeeps, Look, TellsPane, RivalLooks, PersonsTime, KeepsMark, MaxCrash, MaxPane
+CONSTANTS PluginKeeps, Look, TellsPane, RivalLooks, PersonsTime, KeepsMark, LooksAtPane, MaxCrash, MaxPane
 
 VARIABLES up, crashes, phase, kept, mark, pane, opened, heard,
-  record,  \* The pane a child's record names as live, 0 for none, stale until a daemon notes the end. A root's is written too late to tell.
+  record,  \* The pane a child's record names as live, 0 for none, stale until a daemon notes the end. A root's record gets it once its start is over, and keeps it.
   rival,   \* 0 until the rival asks, then the pane it opened, or -1 when it was refused.
   again    \* The new request a person makes once the card said `cut off`: 0, its pane, or -1 refused with nothing running.
 
@@ -65,8 +67,8 @@ Busy == phase \in {"began", "tab", "told", "sent"}
 \* Any start of a child refuses while its record names a pane.
 HeldByRecord == TellsPane /\ record # 0
 
-\* A rival for a root leaves a mark of its own, which stands until herdr shows the session.
-RivalStarting == ~TellsPane /\ RivalLooks /\ rival > 0 /\ pane[rival] = "starting"
+\* herdr has named no session in the pane a root's record names (issue #1024), so its start may still be under way.
+Unnamed == ~TellsPane /\ LooksAtPane /\ record # 0 /\ pane[record] = "starting"
 
 Settle(o) ==
   /\ mark' = o
@@ -75,13 +77,13 @@ Settle(o) ==
 \* The request leaves the line: a key with no mark starts, and a marked one is looked at first.
 Begin ==
   /\ up /\ phase = "line" /\ mark \in {"none", "began"}
-  /\ IF mark = "none" /\ (Shown \/ HeldByRecord \/ RivalStarting)
+  /\ IF mark = "none" /\ (Shown \/ HeldByRecord \/ Unnamed)
        THEN Settle("refused")
      ELSE IF mark = "began" /\ Look
        THEN Settle(IF Shown THEN "resumed" ELSE "cut")
        ELSE mark' = "began" /\ phase' = "began"
   \* A child's record shows the run before as ended until the new one tells its pane.
-  /\ record' = IF phase' = "began" THEN 0 ELSE record
+  /\ record' = IF TellsPane /\ phase' = "began" THEN 0 ELSE record
   /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, rival, again>>
 
 \* The daemon refuses the request before it looks: it waited too long in line, its plugin may not ask
@@ -118,10 +120,12 @@ ShowSession ==
   /\ \E p \in Panes : pane[p] = "starting" /\ pane' = [pane EXCEPT ![p] = "session"]
   /\ UNCHANGED <<up, crashes, phase, kept, mark, opened, heard, world>>
 
+\* A root's start is over a few seconds after its harness began, whether or not herdr shows the session by then.
 Finish ==
-  /\ up /\ phase = "sent" /\ pane[opened] = "session"
+  /\ up /\ phase = "sent" /\ pane[opened] \in (IF TellsPane THEN {"session"} ELSE {"starting", "session"})
   /\ Settle("resumed")
-  /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, world>>
+  /\ record' = opened
+  /\ UNCHANGED <<up, crashes, kept, pane, opened, heard, rival, again>>
 
 \* The pane went while the resume worked in it.
 Fail ==
@@ -160,32 +164,32 @@ Start ==
 \* Its person asked before the first card said `cut off`, whenever the request arrives.
 Rival ==
   /\ up /\ rival = 0 /\ ~Busy /\ opened < MaxPane
-  /\ IF Shown \/ HeldByRecord \/ (~TellsPane /\ RivalLooks /\ mark \in (IF PersonsTime THEN {"began", "cut"} ELSE {"began"}))
+  /\ IF Shown \/ HeldByRecord \/ Unnamed \/ (~TellsPane /\ RivalLooks /\ mark \in (IF PersonsTime THEN {"began", "cut"} ELSE {"began"}))
        THEN rival' = -1 /\ UNCHANGED <<opened, pane, record>>
        ELSE /\ opened' = opened + 1
             /\ rival' = opened + 1
             /\ pane' = [pane EXCEPT ![opened + 1] = "starting"]
-            /\ record' = IF TellsPane THEN opened + 1 ELSE record
+            /\ record' = opened + 1
   /\ UNCHANGED <<up, crashes, phase, kept, mark, heard, again>>
 
 \* The person looked, found no copy, and asks again under a new key.
 Again ==
   /\ up /\ again = 0 /\ heard = "cut" /\ ~Busy /\ opened < MaxPane
   /\ Copies = 0
-  /\ IF HeldByRecord
+  /\ IF HeldByRecord \/ Unnamed
        THEN /\ again' = -1
             /\ UNCHANGED <<opened, pane, record>>
        ELSE /\ opened' = opened + 1
             /\ again' = opened + 1
             /\ pane' = [pane EXCEPT ![opened + 1] = "starting"]
-            /\ record' = IF TellsPane THEN opened + 1 ELSE record
+            /\ record' = opened + 1
   /\ UNCHANGED <<up, crashes, phase, kept, mark, heard, rival>>
 
 \* A watcher or a quiet pass writes the end of a closed pane. Nothing says when: a parent may not be connected.
 \* The quiet pass in the code goes by herdr's pane list, so it also ends a pane that moved (issue #986), or one
 \* of a herdr before a restart. This step ends only a pane that is really gone, so OneCopy says nothing of those two.
 NoteExit ==
-  /\ up /\ ~Busy /\ record # 0 /\ pane[record] = "gone"
+  /\ TellsPane /\ up /\ ~Busy /\ record # 0 /\ pane[record] = "gone"
   /\ record' = 0
   /\ UNCHANGED <<up, crashes, phase, kept, mark, pane, opened, heard, rival, again>>
 

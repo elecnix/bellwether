@@ -523,6 +523,8 @@ export async function takeParentCross(deps: ParentCrossDeps, parentId: string): 
   delete record.releasedAt;
   delete record.releasedTo;
   delete record.parentCrossingFailed;
+  // It names a pane of the machine the session left, and the start here would ask this machine's herdr about it.
+  delete record.restartFailed;
   // The staged files land where this machine's daemon reads them.
   landCrossFiles(list);
   saveParent(record);

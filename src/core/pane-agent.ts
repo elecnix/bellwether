@@ -1,0 +1,95 @@
+// What runs in the pane a session was last started in (issue #1024). herdr
+// names a session only once its harness reports it, so a harness that waits at
+// a startup question runs without a name, and a look for the session finds
+// nothing. Every start of a session asks here about the pane its record names
+// before it opens another one.
+import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
+import { sessionIfWhole } from './holder.ts';
+import { sameMachine } from './machine-identity.ts';
+import { sameSession } from './pane-fate.ts';
+import { listParents } from './registry.ts';
+import { processInfoOf } from './start-check.ts';
+import type { ParentRecord } from './types.ts';
+
+/** Where the pane with a recorded id is: there, under the id it has now, or gone, or unknown when herdr's answer settles neither. */
+export type PanePlace = { at: 'there'; paneId: string } | { at: 'gone' } | { at: 'unknown'; why: string };
+
+/**
+ * Ask herdr where the pane with this id is. A pane somebody moves to another
+ * workspace gets a new id there. `pane.list` then has only the new one, while
+ * `pane.get` still finds the pane by the old one (herdr 0.9.5), so a pane
+ * missing from the list proves nothing. Only `pane_not_found` says it is gone.
+ */
+export async function panePlace(client: HerdrClient, paneId: string, signal?: AbortSignal): Promise<PanePlace> {
+  const gone = (error: unknown): boolean => error instanceof HerdrApiError && error.code === 'pane_not_found';
+  try {
+    // A question that fails is asked once more, since a read changes nothing.
+    const pane = await client.paneGet(paneId, signal).catch((error: unknown) => (gone(error) ? Promise.reject(error) : client.paneGet(paneId, signal)));
+    return { at: 'there', paneId: pane.paneId };
+  } catch (error) {
+    return gone(error) ? { at: 'gone' } : { at: 'unknown', why: (error as Error).message };
+  }
+}
+
+/** What a start finds in the pane its session was last started in. */
+export type LastPane =
+  | { finds: 'free' }
+  | { finds: 'session'; paneId: string }
+  | { finds: 'unnamed'; paneId: string }
+  | { finds: 'unknown'; why: string };
+
+/**
+ * Look at the pane a session was last started in. It is free once it closed,
+ * shows its shell, or holds a session herdr reports as another one. A program
+ * herdr has no session for may be this session, still starting, so it isn't.
+ */
+export async function lookAtLastPane(client: HerdrClient, recordedPane: string, session: string, signal?: AbortSignal): Promise<LastPane> {
+  const place = await panePlace(client, recordedPane, signal);
+  if (place.at === 'gone') return { finds: 'free' };
+  if (place.at === 'unknown') return { finds: 'unknown', why: place.why };
+  try {
+    // A harness can start or report its session between two questions, so the session is read last.
+    const info = processInfoOf(await client.request('pane.process_info', { pane_id: place.paneId }, { signal }));
+    if (!info) return { finds: 'unknown', why: 'herdr did not say which process has the foreground' };
+    if (info.foregroundGroup === info.shellPid) return { finds: 'free' };
+    const shown = (await client.agentList(signal)).find((pane) => pane.paneId === place.paneId)?.agentSessionId;
+    if (!shown) return { finds: 'unnamed', paneId: place.paneId };
+    return sameSession(shown, session) ? { finds: 'session', paneId: place.paneId } : { finds: 'free' };
+  } catch (error) {
+    // The pane can close between the questions, and herdr then has nothing left to say about it.
+    if (error instanceof HerdrApiError && error.code === 'pane_not_found') return { finds: 'free' };
+    return { finds: 'unknown', why: (error as Error).message };
+  }
+}
+
+/**
+ * Why a session must not start now, or undefined when its last pane is free.
+ * The words never say that the session runs there, because herdr didn't.
+ */
+export async function lastPaneRefusal(client: HerdrClient, recordedPane: string | undefined, session: string, signal?: AbortSignal): Promise<string | undefined> {
+  if (!recordedPane) return undefined;
+  const look = await lookAtLastPane(client, recordedPane, session, signal);
+  if (look.finds === 'free') return undefined;
+  if (look.finds === 'session') return `session ${session} already runs in pane ${look.paneId}, so Bellwether started nothing: a second copy would share its session.`;
+  if (look.finds === 'unnamed') {
+    const now = look.paneId === recordedPane ? '' : ` (now ${look.paneId})`;
+    return `something runs in pane ${recordedPane}${now}, where session ${session} was last started, and herdr has named no session there yet, so Bellwether started nothing. Look at it with \`herdr pane read ${look.paneId} --source visible\`: it may wait on a question. Answer it, or close the pane, then try again.`;
+  }
+  return `herdr could not say what runs in pane ${recordedPane}, where session ${session} was last started, so Bellwether started nothing: ${look.why.replace(/[.\s]+$/, '')}. Try again once herdr answers.`;
+}
+
+/** The pane a session was last started in, by its record. A failed restart in a kept pane leaves only the failure to name it. */
+export function lastPaneOf(record: ParentRecord): string | undefined {
+  return record.paneId ?? (record.restartFailed?.oldPane || undefined);
+}
+
+/** `lastPaneRefusal` for a start that holds no record of the session: it reads the session's own records on this machine. */
+export async function ownRecordRefusal(client: HerdrClient, harness: string, session: string, signal?: AbortSignal): Promise<string | undefined> {
+  for (const record of listParents()) {
+    const holder = sessionIfWhole(record);
+    if (holder?.harness !== harness || !sameSession(session, holder.session) || !sameMachine(record)) continue;
+    const refused = await lastPaneRefusal(client, lastPaneOf(record), holder.session, signal);
+    if (refused) return refused;
+  }
+  return undefined;
+}

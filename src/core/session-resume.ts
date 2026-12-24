@@ -140,14 +140,17 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
     throw new ResumeRefused(`the record of ${child.name} (child ${child.id}) still names session ${session}, so Bellwether did not resume it by its own record, without the child id. That record has the child running in pane ${child.paneId || '(none)'}, which says nothing of whether that session runs.${parentOf}`);
   }
 
-  // The pane the record names no longer holds the session. herdr reuses pane
-  // ids, so whatever runs there now is someone else's, and the start leaves it be.
+  // Whether something still runs in the pane the record names is the start's to ask, under its lock (issue #1024).
   const lastPane = record.paneId ?? record.restartFailed?.oldPane;
   const outcome = await restartParent(client, record.id, hooks, { paneGone: true, label: options.label ?? record.label ?? shortLabel(record) });
   const workspace = outcome.workspaceId;
   const moved = workspace && record.workspaceId && workspace !== record.workspaceId ? `, a new workspace, because herdr removed workspace ${record.workspaceId}` : '';
   const before = lastPane ? ` Its last pane was ${lastPane}.` : '';
-  const matched = outcome.sessionMatched ? 'herdr reports the same session in the new pane.' : 'herdr reports another session in the new pane, so read it before trusting it.';
+  const matched = outcome.sessionReported === false
+    ? 'herdr has named no session for the new pane yet, so Bellwether compared none: read the pane before trusting it.'
+    : outcome.sessionMatched
+      ? 'herdr reports the same session in the new pane.'
+      : 'herdr reports another session in the new pane, so read it before trusting it.';
   return `Resumed session ${record.id} in folder ${folder}: started ${outcome.kind} in pane ${outcome.newPane}${outcome.newTab ? `, tab ${outcome.newTab} (${outcome.name})` : ''}${workspace ? `, workspace ${workspace}${moved}` : ''}, with ${outcome.command}.${before} ${matched}${outcome.recordedModel ? ` ${outcome.recordedModel}` : ''}\nherdr link: ${herdrLink('pane', outcome.newPane)}`;
 }
 

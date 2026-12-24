@@ -219,6 +219,17 @@ test('a session that has ended starts, whatever it left behind', async (t) => {
   }
 });
 
+test('a file an earlier process left does not hide a connected session that runs under the same pid', async (t) => {
+  const at = await places(t);
+  const space = await room(t, at.shell);
+  await space.say(OUTSIDE, at.outside);
+  processFile(at.outside, CLEARED, { procStart: '1', startedAt: Date.now() - 86_400_000 });
+  space.transcript(OUTSIDE);
+  const answer = await space.resume(OUTSIDE);
+  assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+  assert.match(answer, new RegExp(`still runs.*process ${at.outside}\\b`));
+});
+
 test('a child that ended a moment ago comes back once its harness has left, 7 s later', async (t) => {
   const at = await places(t);
   const space = await room(t, at.shell);

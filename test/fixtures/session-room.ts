@@ -20,7 +20,8 @@ import { PluginClient } from '../../src/daemon/plugin-client.ts';
 import { formatRequest, type DaemonRequest, type ParentHello } from '../../src/daemon/protocol.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { startFakeHerdr } from './fake-herdr.ts';
-import { READY, fakeWorld } from './fake-world.ts';
+import { fakeWorld } from './fake-world.ts';
+import { CLAUDE_EMPTY } from './ghost-screens.ts';
 import { isolate } from './isolated.ts';
 import { until } from './until.ts';
 
@@ -150,7 +151,7 @@ export async function room(t: test.TestContext, shellPid: number, options: { chi
       return said(parent.tool(name, args));
     },
     consult: (target) => said(daemonConsult({ target, herdrSocket: fake.socketPath }, { home, socketPath, spawn: false })),
-    stranger: (pane, session, shell) => void world.add({ pane_id: pane, agent: 'claude', agent_status: 'idle', cwd: root, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: session }, shellPid: shell, screen: READY }),
+    stranger: (pane, session, shell) => void world.add({ pane_id: pane, agent: 'claude', agent_status: 'idle', cwd: root, agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: session }, shellPid: shell, screen: CLAUDE_EMPTY }),
     relay: (request) =>
       new Promise((resolve, reject) => {
         const socket = net.connect(socketPath, () => socket.write(formatRequest(request)));

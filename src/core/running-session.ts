@@ -63,21 +63,26 @@ interface Found {
   seen: string[];
 }
 
+/** The session a harness's own file gives for a process, unless an earlier process with that pid left the file. */
+function sessionInFile(kind: string, pid: number): string | undefined {
+  const processes = harnessFor(kind)?.processes;
+  const session = processes?.sessionOf(pid);
+  return session !== undefined && processes?.running(session).some((run) => run.pid === pid) ? session : undefined;
+}
+
 /** The processes that run a session on this machine, by its harness's files and this daemon's connections. */
 function processesOf(ask: RunningAsk): Found[] {
   const entry = harnessFor(ask.kind);
   const found = new Map<number, Found>();
   const add = (pid: number, cwd: string | undefined, seen: string): void => {
-    const known = found.get(pid) ?? { pid, seen: [] };
-    known.cwd ??= cwd;
-    known.seen.push(seen);
-    found.set(pid, known);
+    const before = found.get(pid);
+    found.set(pid, { pid, cwd: before?.cwd ?? cwd, seen: [...(before?.seen ?? []), seen] });
   };
   for (const { pid, file, cwd } of entry?.processes?.running(ask.session) ?? []) add(pid, cwd, `${file} names it`);
   for (const connection of ask.connections?.() ?? []) {
     if (connection.harness !== entry?.harness || !sameSession(connection.session, ask.session)) continue;
     // The harness's own file is newer than a hello, right after the session in it changed.
-    const now = entry.processes?.sessionOf(connection.pid);
+    const now = sessionInFile(ask.kind, connection.pid);
     if (now && !sameSession(now, ask.session)) continue;
     if (stillRuns(connection.pid, { start: connection.start, ranAt: connection.seenAt })) add(connection.pid, connection.cwd, 'it is connected to this daemon');
   }
@@ -103,11 +108,7 @@ async function runsInPane(client: HerdrClient, ask: RunningAsk, paneId: string, 
   const entry = harnessFor(ask.kind);
   const here = [...parents.keys()].filter((pid) => placeInPane(pid, shell, parents) === 'inside');
   const connected = (ask.connections?.() ?? []).filter(({ harness, pid, start, seenAt }) => harness === entry?.harness && here.includes(pid) && stillRuns(pid, { start, ranAt: seenAt }));
-  const named = (pid: number): boolean => {
-    const session = entry?.processes?.sessionOf(pid);
-    return session !== undefined && entry?.processes?.running(session).some((run) => run.pid === pid) === true;
-  };
-  if (connected.length || here.some(named)) return false;
+  if (connected.length || here.some((pid) => sessionInFile(ask.kind, pid) !== undefined)) return false;
   try {
     const now = (await client.paneGet(paneId)).paneId;
     return (await client.agentList()).some((pane) => pane.paneId === now && sameSession(pane.agentSessionId, ask.session));

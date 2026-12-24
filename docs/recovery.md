@@ -247,7 +247,15 @@ Name the session by registry id, session id or pi session file, or by the last p
 - a program runs in the pane where the session last ran, and herdr hasn't named its session yet ([#1024](https://github.com/elecnix/bellwether/issues/1024)). It may be this session, still waiting at a startup question. The refusal gives the program and the pane to look at. The next start goes through once the program quits, the pane closes or herdr names another session there. When you type `bellwether resume` in that pane, Bellwether ignores the command itself. The session of a child whose record says it ended gets the same refusal while a program still runs in that pane
 - herdr doesn't say what runs in that pane
 
-A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. After a failed `bellwether resume`, restart or consultation they look at the pane where its harness may still run. A failed `agent_spawn` with `resume` doesn't record that pane, so read its error for the pane it left open. The next start sees a harness in that pane only once the harness has written its process file or connected to the daemon.
+A start from an inbox card, a consultation, `agent_spawn` with `resume` on such a session and `agent_restart` of a session whose pane herdr no longer lists refuse for the last two reasons as well. After a failed `bellwether resume`, restart or consultation they look at the pane where its harness may still run.
+
+A harness can run without a name in herdr, a process file or a connection to the daemon. A start can then open a second copy in these cases:
+
+- A failed `agent_spawn` with `resume` left its pane open. No record keeps that pane, so read the error for it.
+- `agent_spawn` with `resume` is still starting the session as a new child.
+- A parent on another machine asks for a consultation, which starts without a look at the pane.
+- A running child's record names the session, and the start is neither `bellwether resume` nor one from the inbox.
+- Somebody opened the session in another pane while the start waited, for up to 20 s, for the old harness to leave.
 
 Starting is a parent restart with no pane to close. It takes the same lock and writes the same `restartFailed` line when the harness doesn't come up.
 

@@ -157,6 +157,14 @@ test('bellwether resume on the session of an adopted child, which has a record o
     assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
     assert.match(answer, new RegExp(`Its parent, session ${idOf(PARENT.session)}`));
   });
+  await t.test('it refuses once the child has ended while a program herdr names no session for still runs in its pane', async (t) => {
+    const space = await adopted(t);
+    childEnds(space);
+    space.foreground(900_123);
+    const answer = await space.resume(CHILD.session);
+    assert.deepEqual(space.opened, [], `it asked herdr for a tab, and answered: ${answer}`);
+    assert.match(answer, /\(process 900123\) runs in pane w1:p1, where session sess-child-live1 last ran/);
+  });
   await t.test('it starts the session by its own record once the child has ended, as before', async (t) => {
     const space = await adopted(t);
     childEnds(space);

@@ -473,7 +473,7 @@ for (const { name, args } of AS_A_CHILD) {
 }
 
 // The consultation's own start has finished here, and the question comes up afterwards.
-test('bellwether resume of a root session refuses while a consultation of it, started as a child, waits at a question', async (t) => {
+test('bellwether resume of a root session refuses once the spawn of a consultation has returned and its harness waits at a question', async (t) => {
   const space = await room(t);
   const written = entry(space);
   const root = saveParent(emptyParent('pi', SESSION, space.cwd, { host: hostName(), machineId: localMachineId() }));

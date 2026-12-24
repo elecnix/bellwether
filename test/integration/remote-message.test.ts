@@ -333,7 +333,7 @@ test("a start's brief on a far machine whose session never connects fails the sp
   upsertChild(PARENT_ID, { ...readParent(PARENT_ID)!.children[0]!, briefs: [{ n: 1, file, at }] });
   const child = readParent(PARENT_ID)!.children[0]!;
   await assert.rejects(deliverBrief({ herdr: space.farClient, parentId: PARENT_ID, child, brief: { n: 1, file }, text: brief, from: 'your parent', inbox }), (error: Error) => {
-    assert.match(error.message, /BriefNotTaken: Bellwether held first-mate's brief as message m-[0-9a-f]{8}, because machine child-box answered: no session of first-mate that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start: its harness has not started its Bellwether channel server yet, or that copy predates messages, but its model did not read it and begin a turn on it within 0\.5 s more, so the spawn failed and its pane is closed\./);
+    assert.match(error.message, /BriefNotTaken: Bellwether held first-mate's brief as message m-[0-9a-f]{8}, because machine child-box answered: no session of first-mate that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start: its harness has not started its Bellwether channel server yet, or that copy predates messages, but its model did not read it and begin a turn on it within 0\.5 s more, so the spawn failed\. The last lines/);
     return true;
   });
   assert.deepEqual(typed(space.far), [], 'nothing typed into the far pane of a child that has a session path');

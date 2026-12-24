@@ -119,12 +119,17 @@ test('an opencode spawn starts OpenCode 2 standalone on a session id it minted, 
 test('a spawn whose session never reaches the store fails naming the store, and keeps the brief for inspection', async (t) => {
   const space = await room(t);
   // OpenCode starts, but never records the session.
+  let opened = '';
+  space.world.onStart = (pane: FakePane) => {
+    opened = pane.pane_id;
+  };
   await assert.rejects(
     spawnChild(space.client, readParent(space.parentId)!, { kind: 'opencode', name: 'mute', prompt: 'do it', cwd: space.cwd }, undefined, hooks(space)),
     (error: Error) => error.message.includes(space.db) && /within 400 ms/.test(error.message) && /\.bellwether\/brief-/.test(error.message),
   );
   assert.deepEqual(readParent(space.parentId)?.children, []);
-  assert.ok(space.fake.requests.some((request) => request.method === 'tab.close'), 'the tab was not closed');
+  assert.ok(opened, 'the harness started in the pane the spawn opened');
+  assert.deepEqual(space.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: opened }]]);
   const briefs = fs.readdirSync(path.join(space.cwd, '.bellwether')).filter((name) => name.startsWith('brief-'));
   assert.equal(briefs.length, 1, 'the brief was not kept for inspection');
 });

@@ -14,7 +14,7 @@ import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts'
 import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, harnessStart } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, harnessStart, paneWhereOpened } from '../fixtures/fake-herdr.ts';
 import { CHANNEL_ACCEPT_SELECTED, CHANNEL_FIVE_EXIT_SELECTED, CHANNEL_TWO_MARKED, CHANNEL_UNDER_GLYPH_PROMPT, CHANNEL_WITHOUT_PROMPT, CLAUDE_PROMPT, PERMISSION_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, underGlyphPrompt, addedDirScreen, TRUST_FOLDER_357, BYPASS_WARNING_357 } from '../fixtures/claude-screens.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
@@ -73,6 +73,7 @@ class ClaudePane {
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: this.agentInfo() } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [this.agentInfo()] } } };
     if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: PANE }] } };
+    if (request.method === 'pane.get') return paneWhereOpened(request);
     if (harnessStart(request) !== undefined) {
       // herdr answers at once and classifies the pane a moment later.
       const onQuestion = this.screen !== 'prompt';
@@ -299,7 +300,7 @@ test('a channel question with the marker on two options fails the spawn by name 
       },
     );
     assert.deepEqual(pane.keys, []);
-    assert.ok(r.fake.requests.some((request) => request.method === 'tab.close'));
+    assert.deepEqual(r.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: PANE }]]);
     assert.deepEqual(readParent(r.parent.id)?.children, []);
   } finally {
     await r.stop();
@@ -319,9 +320,9 @@ test('a question that never goes away fails the spawn with a timeout that names 
         return true;
       },
     );
-    // The spawn is undone: the tab is closed and the record removed, so no
+    // The spawn is undone: its pane is closed and the record removed, so no
     // exit event follows a failure the caller already has.
-    assert.ok(r.fake.requests.some((request) => request.method === 'tab.close'));
+    assert.deepEqual(r.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: PANE }]]);
     assert.deepEqual(readParent(r.parent.id)?.children, []);
     await sleep(150);
     assert.deepEqual(r.published.map((entry) => entry.event), []);

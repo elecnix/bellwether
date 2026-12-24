@@ -20,7 +20,7 @@ import { emptyParent, readParent, saveParent, updateChild } from '../../src/core
 import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
-import { harnessStart, startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { harnessStart, startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, paneWhereOpened } from '../fixtures/fake-herdr.ts';
 import { CHANNEL_ACCEPT_SELECTED, CLAUDE_PROMPT, DANGEROUS_RM_QUESTION, OUTSIDE_READ_QUESTION, TRUST_NO_SELECTED, TRUST_YES_SELECTED, UNKNOWN_STARTUP_QUESTION } from '../fixtures/claude-screens.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
@@ -119,6 +119,7 @@ class ClaudePane {
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: this.agentInfo() } };
     if (request.method === 'session.snapshot') return { result: { type: 'session_snapshot', snapshot: { panes: [], agents: [this.agentInfo()] } } };
     if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: PANE }] } };
+    if (request.method === 'pane.get') return paneWhereOpened(request);
     const start = harnessStart(request);
     if (start) {
       // The pane answers its own start, so the fake's default reports of a
@@ -398,7 +399,7 @@ test('a startup question nobody knows fails the spawn at once, and the failure q
     // It did not wait out the five seconds for a person.
     assert.ok(Date.now() - started < 2_000, `the spawn failed after ${Date.now() - started} ms`);
     assert.deepEqual(pane.keys, [], 'no key went to a question nobody knows');
-    assert.ok(r.fake.requests.some((request) => request.method === 'tab.close'));
+    assert.deepEqual(r.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: PANE }]]);
     assert.deepEqual(readParent(r.parent.id)?.children, []);
   } finally {
     await r.stop();

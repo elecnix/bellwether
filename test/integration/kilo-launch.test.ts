@@ -115,12 +115,17 @@ test('a kilo spawn starts kilo on the brief line in the working directory, and r
 test('a spawn whose session never reaches the store fails naming the store, and keeps the brief for inspection', async (t) => {
   const space = await room(t);
   // kilo starts, but never records the session.
+  let opened = '';
+  space.world.onStart = (pane: FakePane) => {
+    opened = pane.pane_id;
+  };
   await assert.rejects(
     spawnChild(space.client, readParent(space.parentId)!, { kind: 'kilo', name: 'mute', prompt: 'do it', cwd: space.cwd }, undefined, hooks(space)),
     (error: Error) => error.message.includes(space.db) && /within 400 ms/.test(error.message) && /\.bellwether\/brief-/.test(error.message),
   );
   assert.deepEqual(readParent(space.parentId)?.children, []);
-  assert.ok(space.fake.requests.some((request) => request.method === 'tab.close'), 'the tab was not closed');
+  assert.ok(opened, 'the harness started in the pane the spawn opened');
+  assert.deepEqual(space.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: opened }]]);
 });
 
 test('npm\'s Node launcher, a missing working directory, a bare model and another machine are refused before any tab', async (t) => {

@@ -107,9 +107,11 @@ COpen == /\ Up /\ cpc = "checkedDst" /\ paneSet' = TRUE /\ exited' = FALSE /\ fa
 \* startHarness types the launch line.
 CLaunch == /\ Up /\ cpc = "tabbed" /\ run' = [run EXCEPT !["dst"] = "starting"] /\ cpc' = "launched"
            /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, rpc, daemon, watch>>
-\* The start fails before herdr reports the session: resumeChild undoes its own tab, and
+\* The start fails before herdr reports the session: resumeChild closes its own pane, and
 \* restoreRun puts the run before it back (resume.ts:249-251). A failure past "launching" rolls
-\* back as one past "stopped" does, because a failed start closes its own tab (move-plan.ts:331).
+\* back as one past "stopped" does, because a failed start closes its own pane (move-plan.ts).
+\* This step, RBFail and RFail assume that close works. An undo that leaves its pane open, and
+\* names it in the error, may leave a harness there, which no step here follows.
 CLaunchFail == /\ Up /\ cpc \in {"checkedDst", "tabbed", "launched"} /\ run["dst"] /= "running"
                /\ run' = [run EXCEPT !["dst"] = "none"] /\ cpc' = "rb"
                /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, rpc, daemon, watch>>
@@ -140,7 +142,7 @@ RB5 == /\ Up /\ cpc = "rb4" /\ run' = [run EXCEPT !["src"] = "starting"] /\ cpc'
        /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, rpc, daemon, watch>>
 RB6 == /\ Up /\ cpc = "rb5" /\ run["src"] = "running" /\ lock' = "free" /\ cpc' = "done"
        /\ UNCHANGED <<run, Rec, mark, markOld, tgt, rpc, daemon, watch>>
-\* A start that fails past its tab closes that tab and puts the exited run back, with the
+\* A start that fails past its tab closes its pane and puts the exited run back, with the
 \* failure (:226-251).
 RBFail == /\ Up /\ cpc \in {"rb5"} /\ run["src"] /= "running"
           /\ run' = [run EXCEPT !["src"] = "none"] /\ failed' = TRUE /\ exited' = TRUE
@@ -222,7 +224,7 @@ RLaunch == /\ Up /\ rpc = "res4" /\ run' = [run EXCEPT !["src"] = "starting"] /\
            /\ UNCHANGED <<Rec, mark, markOld, tgt, lock, cpc, daemon, watch>>
 RStarted == /\ Up /\ rpc = "res5" /\ run["src"] = "running" /\ lock' = "free" /\ rpc' = "idle"
             /\ UNCHANGED <<run, Rec, mark, markOld, tgt, cpc, daemon, watch>>
-\* A start that fails after its tab exists closes that tab and puts the run before it back, with
+\* A start that fails after its tab exists closes its pane and puts the run before it back, with
 \* the exit and the crossingFailed (:226-251).
 RFail == /\ Up /\ rpc \in {"res4", "res5"} /\ run["src"] /= "running"
          /\ run' = [run EXCEPT !["src"] = "none"] /\ failed' = TRUE /\ exited' = TRUE

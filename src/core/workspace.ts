@@ -2,7 +2,7 @@
 // or label, or ask for a new one with "new". A workspace Bellwether created
 // is marked on the child's record, so the cleanup closes only those, and
 // never one a person made.
-import { HerdrApiError, type HerdrClient } from './herdr-client.ts';
+import { HerdrApiError, type HerdrClient, type HerdrPane } from './herdr-client.ts';
 import { LOCAL_HOST } from './machine.ts';
 
 /** The value of `workspace` that asks for a workspace of the child's own. */
@@ -183,17 +183,64 @@ export async function openNamedTab(client: HerdrClient, placement: WorkspacePlac
 }
 
 /**
- * Close a child's tab, or the workspace Bellwether created for it when the
- * spawn never got a child running. Used to undo a failed start.
+ * Why a start stops when herdr opened its tab and named no pane in it. No pane
+ * is known to be the start's own, so nothing closes, and the error names the
+ * tab that stays open.
  */
-export async function undoChildTab(client: HerdrClient, opened: ChildTab | undefined): Promise<void> {
-  if (!opened) return;
-  if (opened.ownsWorkspace && opened.workspaceId) {
-    await client.workspaceClose(opened.workspaceId).catch(() => {});
-    return;
+export function noPaneOpened(what: string, opened: ChildTab): Error {
+  const left = opened.tabId ? `Tab ${opened.tabId}` : 'The tab herdr opened, which it did not name,';
+  return new Error(`herdr created no pane for ${what}. ${left} stays open, because Bellwether closes only a pane it knows it opened. Close the tab by hand if it is empty.`);
+}
+
+/**
+ * Undo a failed start: close the pane it opened, and nothing else. herdr drops
+ * a tab with its last pane, and a workspace with its last tab. Someone may
+ * have opened a pane or a tab beside this one since, and closing the tab or
+ * the workspace would end what runs there (issue #961).
+ *
+ * The pane closes only while it is in the tab this start opened. Someone who
+ * moved it elsewhere wants it, and herdr still resolves its old id, so the
+ * undo asks herdr where the pane is first. herdr's close takes no condition,
+ * so a pane moved between the look and the close still goes.
+ *
+ * It returns a sentence when the pane may still be open. No record names that
+ * pane, so the caller's error is the only place that can.
+ */
+export async function undoChildTab(client: HerdrClient, opened: ChildTab | undefined): Promise<string | undefined> {
+  const pane = opened?.paneId;
+  // `noPaneOpened` already names the tab of a start whose pane herdr did not name.
+  if (!pane) return undefined;
+  const left = 'so Bellwether left it open, and something may still run in it';
+  // Bringing the session back while the pane still holds it would start a second copy.
+  const look = 'Look at that pane before you start the session again';
+  const after = (sentence: string, error: unknown): string => `${sentence}: ${(error as Error).message.trim().replace(/\.$/, '')}. ${look}`;
+  if (!opened.tabId) return `herdr named no tab for pane ${pane}, ${left}. ${look}`;
+  let now: HerdrPane;
+  try {
+    // A look that fails is asked once more, since a read changes nothing.
+    now = await client.paneGet(pane).catch((error) => (paneGone(error) ? Promise.reject(error) : client.paneGet(pane)));
+  } catch (error) {
+    if (paneGone(error)) return undefined;
+    return after(`herdr did not say where pane ${pane} is, ${left}`, error);
   }
-  const target = opened.tabId ?? opened.paneId;
-  if (target) await client.tabClose(target).catch(() => {});
+  if (now.tabId !== opened.tabId) return `Pane ${pane} is no longer in tab ${opened.tabId}, which this start opened. Bellwether left it open, now pane ${now.paneId} in tab ${now.tabId}, and something may still run in it. ${look}`;
+  try {
+    await client.paneClose(pane);
+    return undefined;
+  } catch (error) {
+    if (paneGone(error)) return undefined;
+    return after(`Closing pane ${pane} failed, so it may still be open and something may still run in it`, error);
+  }
+}
+
+function paneGone(error: unknown): boolean {
+  return error instanceof HerdrApiError && error.code === 'pane_not_found';
+}
+
+/** Undo a failed start, and add to its error the pane the undo left open. */
+export async function undoFailedStart(client: HerdrClient, opened: ChildTab | undefined, failure: unknown): Promise<void> {
+  const left = await undoChildTab(client, opened);
+  if (left && failure instanceof Error) failure.message = `${failure.message.trim().replace(/\.$/, '')}. ${left}`;
 }
 
 /**

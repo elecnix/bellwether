@@ -22,7 +22,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import type { CallerIdentity, ChildRecord } from '../../src/core/types.ts';
 import type { RestartHooks } from '../../src/core/restart.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStarts } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type RecordedRequest, harnessStart, harnessStarts } from '../fixtures/fake-herdr.ts';
 import { SHELL_PROMPT, fakeWorld, type FakePane, type FakeWorld } from '../fixtures/fake-world.ts';
 import { CLAUDE_EMPTY } from '../fixtures/ghost-screens.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -497,6 +497,32 @@ test('a resume that fails puts the recorded bare model back', async (t) => {
   await assert.rejects(r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', model: 'example-model-b' }), /example refusal of the tab/);
   assert.equal(recorded, 'example-model-b', 'the record named the new launch when the tab was asked for');
   assert.equal(child(r, 'worker').bareModel, 'example-model-a', 'the failed resume leaves the model the child had');
+});
+
+test('a resume whose start fails after its tab opened undoes its pane first, then puts the record back, and names a pane it could not close', async (t) => {
+  const r = await rig(t, 'routes-resume-start-fails');
+  liveBare(r, { bareModel: 'example-model-a' });
+  r.world.panes.delete('w1:p3');
+  const before = child(r, 'worker');
+
+  const answer = r.world.respond.bind(r.world);
+  let atClose: ChildRecord | undefined;
+  r.world.respond = (request) => {
+    if (harnessStart(request) !== undefined) return { error: { code: 'agent_start_failed', message: 'example refusal of the start' } };
+    if (request.method !== 'pane.close') return answer(request);
+    atClose = child(r, 'worker');
+    return { error: { code: 'busy', message: 'example refusal of the close' } };
+  };
+  const error = await r.tool('agent_spawn', { resume: 'worker', prompt: 'Carry on.', model: 'example-model-b' }).then(() => '', (fault: Error) => fault.message);
+  const opened = atClose?.paneId ?? '';
+  assert.ok(opened && opened !== before.paneId, 'the undo closes its pane while the record still names it');
+  assert.equal(atClose?.bareModel, 'example-model-b', 'and still names the launch that failed');
+  assert.match(error, /example refusal of the start/);
+  assert.ok(error.includes(`Closing pane ${opened} failed, so it may still be open and something may still run in it: `), error);
+  const after = child(r, 'worker');
+  assert.equal(after.bareModel, 'example-model-a', 'the failed resume leaves the model the child had');
+  assert.equal(after.paneId, before.paneId, 'and its last pane');
+  assert.ok(after.exitedAt, 'and the child as exited');
 });
 
 test('a resume that names a model or a route never replays the recorded bare model', async (t) => {

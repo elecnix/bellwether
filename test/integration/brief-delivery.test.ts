@@ -229,12 +229,29 @@ test('a child with no adapter gets its brief typed, and the spawn reports the tu
 // session does not come.
 test('a brief whose session never connects is held for it, never typed, and the spawn fails by name naming the wait (issue #459)', async (t) => {
   const space = await room(t, { sessionWaitMs: 300, briefTurnWaitMs: 400 });
+  const before = [...space.world.panes.keys()];
   await assert.rejects(space.parent.tool('agent_spawn', { kind: 'pi', name: 'quiet', prompt: TASK }), (error: Error) => {
-    assert.match(error.message, /BriefNotTaken: Bellwether held quiet's brief as message m-[0-9a-f]{8}, because no session of quiet that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start: its harness has not started its Bellwether extension yet, or that copy predates messages, but its model did not read it and begin a turn on it within 0\.4 s more, so the spawn failed and its pane is closed\./);
+    assert.match(error.message, /BriefNotTaken: Bellwether held quiet's brief as message m-[0-9a-f]{8}, because no session of quiet that takes messages connected to this machine's Bellwether daemon within 0\.3 s of the start: its harness has not started its Bellwether extension yet, or that copy predates messages, but its model did not read it and begin a turn on it within 0\.4 s more, so the spawn failed\. The last lines/);
     return true;
   });
   assert.deepEqual(space.fake.requests.filter((request) => request.method === 'agent.prompt'), [], 'nothing typed into the pane of a harness that has a session path');
   assert.equal(childNamed(space, 'quiet'), undefined, 'the failed spawn left no record');
+  assert.ok(space.fake.requests.some((request) => request.method === 'tab.create'), 'the spawn opened a tab');
+  assert.deepEqual([...space.world.panes.keys()], before, 'the failed spawn closed the pane it opened');
+});
+
+for (const [how, kind] of [['never read', 'pi'], ['typed and never taken', FAKE_KIND]] as const) test(`a spawn whose brief was ${how} and whose pane herdr would not close says only that the pane may still be open`, async (t) => {
+  const space = await room(t, { sessionWaitMs: 300, briefTurnWaitMs: 400 });
+  space.world.onStart = (pane) => {
+    pane.takesTyping = false;
+  };
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) => (request.method === 'pane.close' ? { error: { code: 'busy', message: 'refused the close' } } : answer(request));
+  await assert.rejects(space.parent.tool('agent_spawn', { kind, name: 'quiet', prompt: TASK }), (error: Error) => {
+    assert.match(error.message, /BriefNotTaken: .*(so|and) the spawn failed\. The last lines .*\. Closing pane \S+ failed, so it may still be open and something may still run in it: /);
+    assert.doesNotMatch(error.message, /pane (is )?closed/);
+    return true;
+  });
 });
 
 test('a brief whose session connects after the bound is held on the record and taken when the session connects, and nothing is typed (issue #459)', async (t) => {
@@ -270,7 +287,7 @@ test('a typed start whose harness shows no turn fails the spawn by name and clos
     paneId = pane.pane_id;
   };
   await assert.rejects(space.parent.tool('agent_spawn', { kind: FAKE_KIND, name: 'banner', prompt: TASK }), (error: Error) => {
-    assert.match(error.message, /BriefNotTaken: herdr typed banner's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, but herdr reported no turn within 0\.4 s of the typing, so nothing proves the harness submitted it, and the spawn failed with its pane closed\./);
+    assert.match(error.message, /BriefNotTaken: herdr typed banner's brief into its pane as message m-[0-9a-f]{8}, because fake-agent is a test harness with no inbound path, but herdr reported no turn within 0\.4 s of the typing, so nothing proves the harness submitted it, and the spawn failed\. The last lines/);
     return true;
   });
   assert.deepEqual(messagesTyped(space.fake, paneId ?? ''), [BRIEF], 'the brief was typed, and the pane showed no turn');

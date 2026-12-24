@@ -468,6 +468,10 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           return { type: 'pane_list', panes: [...panes.values()] };
         case 'session.snapshot':
           return { type: 'session_snapshot', snapshot: { panes: [...panes.values()], agents: agents() } };
+        case 'pane.get': {
+          const pane = panes.get(String(params['pane_id']));
+          return pane ? { type: 'pane_info', pane } : { error: { code: 'pane_not_found', message: 'no such pane' } };
+        }
         case 'pane.close': {
           // A pane close makes herdr send pane_closed for that pane.
           const pane = panes.get(String(params['pane_id']));
@@ -482,6 +486,14 @@ export function fakeWorld(workspace = 'w1', options: FakeWorldOptions = {}): Fak
           const closed = [...panes.values()].filter((pane) => pane.tab_id === params['tab_id']);
           for (const pane of closed) panes.delete(pane.pane_id);
           for (const tab of new Set(closed.map((pane) => pane.tab_id))) setTimeout(() => this.emit({ event: 'tab_closed', data: { tab_id: tab } }), 20);
+          return { type: 'ok' };
+        }
+        case 'workspace.close': {
+          // Every tab and pane in the workspace goes with it.
+          for (const pane of [...panes.values()].filter((entry) => entry.workspace_id === params['workspace_id'])) {
+            panes.delete(pane.pane_id);
+            setTimeout(() => this.emit({ event: 'pane_closed', data: { pane_id: pane.pane_id } }), 20);
+          }
           return { type: 'ok' };
         }
         default:

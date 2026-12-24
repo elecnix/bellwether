@@ -16,7 +16,7 @@ import { spawnChild } from '../../src/core/spawn.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { OutboxEntry, ParentRecord } from '../../src/core/types.ts';
 import type { Inbox } from '../../src/core/send.ts';
-import { harnessStart, startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest } from '../fixtures/fake-herdr.ts';
+import { harnessStart, startFakeHerdr, takesTypedLine, type FakeHerdr, type RecordedRequest, paneWhereOpened } from '../fixtures/fake-herdr.ts';
 import { paneReadAnswer } from '../fixtures/ghost-screens.ts';
 
 const PANE = 'w1:p1';
@@ -50,6 +50,7 @@ class PiPane {
     if (request.method === 'pane.read') return { result: paneReadAnswer(request.params, this.screen, PANE) };
     if (request.method === 'agent.get') return { result: { type: 'agent_info', agent: this.detected ? { pane_id: PANE, agent: 'pi', agent_status: this.status, name: null } : { pane_id: PANE, agent_status: 'unknown', launch_pending: true } } };
     if (request.method === 'pane.list') return { result: { type: 'pane_list', panes: [{ pane_id: PANE }] } };
+    if (request.method === 'pane.get') return paneWhereOpened(request);
     return undefined;
   };
 
@@ -160,7 +161,7 @@ test('a pi that exits at startup fails the spawn with its own error line, before
     // It failed on the exit, not on the 30 s detection deadline.
     assert.ok(Date.now() - began < 5_000, `the spawn took ${Date.now() - began} ms`);
     assert.deepEqual(readParent(r.parent.id)?.children, [], 'the record is gone');
-    assert.ok(r.fake.requests.some((request) => request.method === 'tab.close'), 'the tab is closed');
+    assert.deepEqual(r.fake.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: 'w1:p1' }]]);
     const prompts = path.join(process.env['BELLWETHER_HOME'] as string, 'prompts');
     assert.deepEqual(fs.existsSync(prompts) ? fs.readdirSync(prompts) : [], [], 'the brief is gone');
   } finally {

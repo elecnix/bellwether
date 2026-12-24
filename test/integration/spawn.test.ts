@@ -18,7 +18,7 @@ import { Watcher } from '../../src/core/watcher.ts';
 import { runBellwetherTool } from '../../src/integrations/tools.ts';
 import { spawnBrief, spawnChild } from '../../src/core/spawn.ts';
 import type { ParentRecord } from '../../src/core/types.ts';
-import { startFakeHerdr, takesTypedLine, type FakeHerdr, type FakeHerdrOptions, harnessStarts, harnessStart, messagesTyped } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, takesTypedLine, type FakeHerdr, type FakeHerdrOptions, harnessStarts, harnessStart, messagesTyped, paneWhereOpened } from '../fixtures/fake-herdr.ts';
 import { FAKE_KIND } from '../fixtures/fake-harness.ts';
 
 const brief = 'Publish the package.\n\nRun the gates first, then tag the release.\nTell the parent when it is done.';
@@ -118,12 +118,12 @@ test('Pi and a harness with no adapter start with no brief on the launch line, a
 
 test('a spawn herdr refuses leaves no record, no tab and no brief behind', async () => {
   const space = await room({
-    respond: (request) => (harnessStart(request) !== undefined ? { error: { code: 'agent_start_failed', message: 'no such agent kind' } } : undefined),
+    respond: (request) => (harnessStart(request) !== undefined ? { error: { code: 'agent_start_failed', message: 'no such agent kind' } } : paneWhereOpened(request)),
   });
   try {
     await assert.rejects(spawnChild(space.client, space.parent, { kind: 'claude', name: 'ghost', prompt: brief }), /no such agent kind/);
     assert.deepEqual(readParent(space.parent.id)?.children, []);
-    assert.ok(space.herdr.requests.some((request) => request.method === 'tab.close' && request.params['tab_id'] === 'w1:t1'), 'the tab was left open');
+    assert.deepEqual(space.herdr.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), [['pane.close', { pane_id: 'w1:p1' }]]);
     const prompts = path.join(space.home, 'prompts');
     assert.deepEqual(fs.existsSync(prompts) ? fs.readdirSync(prompts) : [], []);
   } finally {

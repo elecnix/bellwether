@@ -14,7 +14,7 @@ import { spawnChild } from '../../src/core/spawn.ts';
 import { spawnResume } from '../../src/core/spawn-resume.ts';
 import { parseWorkspaces } from '../../src/core/workspace.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
-import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, type RecordedRequest, harnessStarts, harnessStart } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, type FakeHerdrOptions, type RecordedRequest, harnessStarts, harnessStart, paneWhereOpened } from '../fixtures/fake-herdr.ts';
 import { FAKE_KIND } from '../fixtures/fake-harness.ts';
 
 const WORKSPACES = [
@@ -49,6 +49,20 @@ function herdrState(initial = WORKSPACES): { options: FakeHerdrOptions; tabs: Ma
       list.push(tab);
       tabs.set(id, list);
       return { result: { type: 'tab_created', tab: { tab_id: tab, workspace_id: id }, root_pane: { pane_id: `${tab.replace(':t', ':p')}` } } };
+    }
+    if (request.method === 'pane.get') return paneWhereOpened(request);
+    if (request.method === 'pane.close') {
+      // Each tab here holds one pane. herdr 0.9.5 drops a tab with its last
+      // pane, and a workspace with its last tab.
+      const tab = String(request.params['pane_id']).replace(':p', ':t');
+      const id = tab.split(':')[0] as string;
+      const left = (tabs.get(id) ?? []).filter((entry) => entry !== tab);
+      tabs.set(id, left);
+      if (!left.length) {
+        tabs.delete(id);
+        workspaces.delete(id);
+      }
+      return { result: { type: 'ok' } };
     }
     return undefined;
   };
@@ -180,7 +194,7 @@ test('a spawn at max_depth is refused in a new workspace as anywhere else, befor
   }
 });
 
-test('a spawn that fails in a new workspace closes that workspace, and one that fails in a named workspace closes only its own tab', async () => {
+test('a spawn that fails closes only the pane it opened, in a new workspace and in a named one, and herdr drops what that leaves empty', async () => {
   const refuse = (inner: FakeHerdrOptions): FakeHerdrOptions => ({
     respond: (request) => (harnessStart(request) !== undefined ? { error: { code: 'agent_start_failed', message: 'no such harness' } } : inner.respond?.(request)),
   });
@@ -188,13 +202,57 @@ test('a spawn that fails in a new workspace closes that workspace, and one that 
   const space = await room(refuse(state.options));
   try {
     await assert.rejects(spawnChild(space.client, space.parent, { kind: FAKE_KIND, name: 'broken', workspace: 'new' }), /no such harness/);
-    assert.deepEqual(space.herdr.requests.find((request) => request.method === 'workspace.close')?.params, { workspace_id: 'w20' });
-    assert.ok(!methods(space.herdr).includes('tab.close'));
+    const closes = (): unknown[] => space.herdr.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]);
+    assert.deepEqual(closes(), [['pane.close', { pane_id: 'w20:p1' }]]);
+    assert.deepEqual([...state.workspaces.keys()], ['w1', 'w7', 'w8', 'w9'], 'the workspace made for the child went with its only pane');
 
     await assert.rejects(spawnChild(space.client, space.parent, { kind: FAKE_KIND, name: 'broken', workspace: 'scratch' }), /no such harness/);
-    const closes = space.herdr.requests.filter((request) => request.method === 'workspace.close');
-    assert.equal(closes.length, 1, 'the person\'s workspace was closed');
-    assert.deepEqual(space.herdr.requests.find((request) => request.method === 'tab.close')?.params, { tab_id: 'w7:t2' });
+    assert.deepEqual(closes(), [['pane.close', { pane_id: 'w20:p1' }], ['pane.close', { pane_id: 'w7:p2' }]]);
+    assert.deepEqual(state.tabs.get('w7'), ['w7:t1'], 'the person\'s own tab stays, and the child\'s tab is gone');
+  } finally {
+    await space.close();
+  }
+});
+
+/** herdr refuses the harness start, and refuses to close the pane too. */
+function stuckPane(inner: FakeHerdrOptions): FakeHerdrOptions {
+  return {
+    respond: (request) => {
+      if (harnessStart(request) !== undefined) return { error: { code: 'agent_start_failed', message: 'no such harness' } };
+      if (request.method === 'pane.close') return { error: { code: 'busy', message: 'refused the close' } };
+      return inner.respond?.(request);
+    },
+  };
+}
+
+test('a spawn whose undo cannot close its pane names the pane, and says that something may still run in it', async () => {
+  const space = await room(stuckPane(herdrState().options));
+  try {
+    await assert.rejects(spawnChild(space.client, space.parent, { kind: FAKE_KIND, name: 'stuck', workspace: 'new' }), /no such harness\. Closing pane w20:p1 failed, so it may still be open and something may still run in it: .*refused the close/);
+    assert.deepEqual(readParent(space.parent.id)?.children, [], 'no record names that pane, so only the error can');
+  } finally {
+    await space.close();
+  }
+});
+
+/** herdr opens the tab and names no pane in it. */
+function paneless(inner: FakeHerdrOptions): FakeHerdrOptions {
+  return {
+    respond: (request) => {
+      const reply = inner.respond?.(request) as { result: Record<string, unknown> } | undefined;
+      if ((request.method === 'workspace.create' || request.method === 'tab.create') && reply) delete reply.result['root_pane'];
+      return reply;
+    },
+  };
+}
+
+test('a spawn whose new workspace comes with no pane named closes nothing, and its error names the tab that stays open', async () => {
+  const state = herdrState();
+  const space = await room(paneless(state.options));
+  try {
+    await assert.rejects(spawnChild(space.client, space.parent, { kind: FAKE_KIND, name: 'paneless', workspace: 'new' }), /herdr created no pane for the child tab\. Tab w20:t1 stays open/);
+    assert.deepEqual(space.herdr.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), []);
+    assert.deepEqual(readParent(space.parent.id)?.children, [], 'the record is gone');
   } finally {
     await space.close();
   }
@@ -276,6 +334,29 @@ test('a resume that names an existing workspace by id opens its tab there, and c
     assert.equal(saved?.workspaceLabel, 'scratch');
     assert.equal(saved?.ownsWorkspace, undefined, 'a person\'s workspace was marked as Bellwether\'s');
     assert.equal(saved?.exitedAt, undefined);
+  } finally {
+    await space.close();
+  }
+});
+
+test('a resume whose new tab comes with no pane named closes nothing, and its error names the tab that stays open', async () => {
+  const state = herdrState();
+  const space = await room(paneless(state.options));
+  try {
+    const before = exitedIn(space);
+    await assert.rejects(spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'w7', ...resumeFast }), /herdr created no pane for the resumed tab\. Tab w7:t2 stays open/);
+    assert.deepEqual(space.herdr.requests.filter((request) => request.method.endsWith('.close')).map((request) => [request.method, request.params]), []);
+    assert.equal(readParent(space.parent.id)?.children[0]?.paneId, before.paneId, 'the record names its last pane again');
+  } finally {
+    await space.close();
+  }
+});
+
+test('a resume whose undo cannot close its pane names the pane, and says that something may still run in it', async () => {
+  const space = await room(stuckPane(herdrState().options));
+  try {
+    exitedIn(space);
+    await assert.rejects(spawnResume(async () => space.client, space.parent.id, { target: 'back', workspace: 'w7', ...resumeFast }), /no such harness\. Closing pane w7:p2 failed, so it may still be open and something may still run in it: .*refused the close/);
   } finally {
     await space.close();
   }

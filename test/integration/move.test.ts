@@ -534,6 +534,29 @@ test('a resume or a restart of a child mid-move is refused, even after the lock 
   await assert.rejects(moveChild(w.deps, w.parentId, { child: 'worker', machine: 'box' }), /already being moved to machine box/);
 });
 
+for (const [what, refused, says] of [
+  ['closing its pane there fails', 'pane.close', 'Closing pane'],
+  ['it cannot look its pane up there', 'pane.get', 'herdr did not say where pane'],
+] as const) {
+  test(`a move whose start fails on the target says that the pane there may still run something when ${what}`, async (t) => {
+    const w = await world(t, {
+      box: (_world, request) =>
+        harnessStart(request) !== undefined
+          ? { error: { code: 'agent_start_failed', message: 'claude would not start' } }
+          : request.method === refused
+            ? { error: { code: 'busy', message: 'herdr is busy' } }
+            : undefined,
+    });
+    harness(w.here, { claude: '2.1.300' });
+    harness(w.box, { claude: '2.1.332' });
+    claudeHere(w, dir(w.here.user, 'src', 'repo'));
+    const error = await moveChild(w.deps, w.parentId, { child: 'worker', machine: 'box', cwd: dir(w.box.user, 'Source', 'repo') }).then(() => '', (fault: Error) => fault.message);
+    assert.match(error, /claude would not start/);
+    assert.ok(error.includes(says) && error.includes('something may still run in it'), error);
+    assert.match(String(moveLog()[0]?.['error']), /something may still run in it/);
+  });
+}
+
 test('a move whose rollback also fails leaves the child stranded on the source, says so, and agent_spawn with resume brings it back', async (t) => {
   let sourceStarts = false;
   const refuse = (where: string) => ({ error: { code: 'agent_start_failed', message: `${where} would not start claude` } });

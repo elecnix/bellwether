@@ -881,7 +881,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const claim = ctx.remote?.claim?.bind(ctx.remote);
     // A freed peer comes back as the child it was, under the id the freeing kept (issue #801).
     const freed = freedEntry(record, given) ?? (target === given ? undefined : freedEntry(record, target));
-    const { child, link, already, revived, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), ...(freed ? { readopt: { id: freed.id, name: freed.name, ...(freed.session ? { session: freed.session } : {}) } } : {}), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.sessionGateway ? { sessionGateway: ctx.sessionGateway } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
+    const { child, link, already, revived, claimEnded, from, replaced, restored, unconfirmed, inDoubt, takenFrom, session: farReach, messages: farMessages } = await adoptPane(client, record, { target, host, name: optionalString(args['name']), ...(freed ? { readopt: { id: freed.id, name: freed.name, ...(freed.session ? { session: freed.session } : {}) } } : {}), stuckMinutes: typeof args['stuck_minutes'] === 'number' ? (args['stuck_minutes'] as number) : undefined, inactiveMinutes: typeof args['inactive_minutes'] === 'number' ? (args['inactive_minutes'] as number) : undefined, ...(claim ? { claim } : {}), ...(ctx.sessionReach ? { sessionReach: ctx.sessionReach } : {}), ...(ctx.sessionGateway ? { sessionGateway: ctx.sessionGateway } : {}), ...(ctx.holderCheck ? { holderCheck: ctx.holderCheck } : {}), ...(ctx.log ? { log: ctx.log } : {}) }).catch(async (error: unknown) => {
       throw await ambiguousTarget(ctx, given, parsed, error as Error);
     });
     if (already) {
@@ -918,7 +918,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
     const first = readopted && freed
       ? `Adopted ${child.name} back, as the same child ${child.id}: this session freed it at ${freed.freedAt}, and it is its child again${where}.${filesNote} Its history stays its own, since the knowledge entry keeps its id, its names and its stages.`
       : revived
-      ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${outage}`
+      ? `Adopted ${child.name} again, as the same child ${child.id}: its harness resumed session ${child.session?.value ?? 'unknown'} in pane ${child.paneId}${from ? `, where pane ${from} ran it before` : ''}. Bellwether watches it from now on.${claimEnded ? ` It runs in ${child.cwd}, and its worktree claim was for ${claimEnded}, so that claim ended and retirement leaves both directories in place.` : ''}${outage}`
       : `Adopted ${child.name}, a ${child.kind} agent${where} in pane ${child.paneId}, as child ${child.id}.${takenFrom ? ` It was held by session ${takenFrom.parentId}, which no longer runs: ${takenFrom.why}. Its record moved to this session under the same child id, so the reports its adapter already sends reach this one, and Bellwether watches it from now on.` : ' Bellwether watches it from now on.'}${session}${outage}${replaced ? ` Machine ${host} holds session ${child.session?.value ?? 'unknown'} in pane ${child.paneId} as child ${child.id}, so that child id replaces ${replaced}, which stays exited.` : ''}`;
     // A record moved from a parent that ended: subscribe to its pane now, not at the watcher's next pass.
     if (takenFrom) ctx.adopted?.(ctx.parentId, child.id);
@@ -1023,6 +1023,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
           knownHosts: ctx.knownHosts ?? (() => knownHosts()),
           registerRemote: registrar(ctx, record),
           resolveRemoteRoute: routeThere(ctx),
+          remoteMainWorktree: mainWorktreeThere(ctx),
           cleanupRemote: remoteCleanup(ctx),
           log: ctx.log,
           tree: { far: crossingFar(), log: ctx.log },
@@ -1035,6 +1036,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
         `${result.child.name} moved from ${place(result.from)} to ${place(result.to)}, as the same child ${result.child.id}, and resumed its session in pane ${result.child.paneId}.`,
         `Its session crossed as ${result.bytes} bytes and was verified at ${result.sessionFile}. Bellwether watches it there, and collects its reports from that machine.`,
         ...(result.leftBehind.length ? [`Left behind, as accept_loss allowed:`, ...result.leftBehind.map((line) => `- ${line}`)] : []),
+        ...(result.claimDropped ? [result.claimDropped] : []),
         `herdr link: ${result.link}`,
       ].join('\n');
     } finally {
@@ -1056,6 +1058,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       endpointFor: ctx.endpointFor ?? moveEndpoints(),
       knownHosts: ctx.knownHosts ?? (() => knownHosts()),
       ...(remote ? { registerFor: (parentId: string) => (child: ChildRecord, brief?: string, settings?: Parameters<typeof remote.register>[3], channels?: Parameters<typeof remote.register>[4]) => remote.register({ id: parentId }, child, brief, settings, channels), cleanupRemote: (child: ChildRecord) => remote.cleanup(child), resolveRemoteRoute: (host: string, ask: Parameters<typeof remote.route>[1]) => remote.route(host, ask) } : {}),
+      remoteMainWorktree: mainWorktreeThere(ctx),
       log: ctx.log,
       tree: { far: crossingFar(), log: ctx.log },
       ...(ctx.inbox ? { inbox: ctx.inbox } : {}),

@@ -223,8 +223,21 @@ export interface Crossing {
   target?: { cwd: string; session?: { kind: string; value: string }; paneId?: string; tabId?: string };
   /** The session file on the source, which the crossing never changes. */
   sourceFile?: string;
+  /** What becomes of the child's worktree claim, so a daemon that finishes or undoes the crossing asks no machine again. Absent on a mark from before 0.1.48. */
+  claim?: CrossingClaim;
   reason?: string;
   by?: string;
+}
+
+/**
+ * What a crossing decided about a child's `ownsWorktree` before it changed
+ * anything (issue #939): whether the record claimed the place the child leaves,
+ * whether it claims the destination, and why a claim did not cross.
+ */
+export interface CrossingClaim {
+  left: boolean;
+  kept: boolean;
+  dropped?: string;
 }
 
 /** The stages a parent crossing passes, in order (issue #383). */
@@ -1331,8 +1344,8 @@ export interface Departure {
   verb?: 'move' | 'teleport';
   /**
    * Whether the record that made this place said it was the child's to retire,
-   * as `ownsWorktree` does (issues #341, #328). A move keeps the claim, and a
-   * departure from a record without one is not the child's to remove.
+   * as `ownsWorktree` does (issues #341, #328). A departure from a place the
+   * record did not claim is not the child's to remove.
    */
   owned?: boolean;
   /** Why, in the caller's words. */

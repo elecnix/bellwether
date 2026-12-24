@@ -15,7 +15,7 @@
 // Each case asserts what the next daemon does, and that agent_list and doctor
 // call a crossing child crossing rather than exited while it lasts.
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +23,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { crossingLines, recoverCrossings } from '../../src/core/recover-crossing.ts';
+import { registryPath } from '../../src/core/paths.ts';
 import { readParent, updateChild } from '../../src/core/registry.ts';
 import { crossingBegun } from '../../src/core/requests.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
@@ -379,6 +380,91 @@ test('a daemon that stops after the copy reached the destination and before its 
   const project = path.dirname(boxCopy(w, boxCwd));
   assert.deepEqual(fs.existsSync(project) ? fs.readdirSync(project, { recursive: true }).filter((name) => !fs.statSync(path.join(project, String(name))).isDirectory()) : [], [], 'no file of the session is left on box');
   assert.equal(record(w)?.paneId, 'w1:p3', 'the child still runs on the source');
+});
+
+/** The box's shared checkout: a linked worktree that holds the default branch, and the claim a child's own worktree here carries. */
+function sharedOnBox(w: TwoMachines): string {
+  const git = (cwd: string, ...args: string[]): void => {
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, stdio: 'ignore' });
+  };
+  const base = fs.realpathSync(dir(w.box.user, 'src'));
+  const bare = path.join(base, 'x.git');
+  git(base, 'init', '-q', '-b', 'main', 'seed');
+  git(path.join(base, 'seed'), 'commit', '-q', '--allow-empty', '-m', 'start');
+  git(base, 'clone', '-q', '--bare', 'seed', bare);
+  const shared = path.join(base, 'x', 'shared');
+  git(base, `--git-dir=${bare}`, 'worktree', 'add', '-q', shared, 'main');
+  return shared;
+}
+
+test('a crossing into a main worktree that the next daemon finishes leaves the claim on the place the child left, not on the checkout (issue #939)', async (t) => {
+  const w = await twoMachines(t, {}, { box: holdOnce('agent.get') });
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.300' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { ownsWorktree: true } });
+  const shared = sharedOnBox(w);
+
+  await interruptedMove(t, w, { on: 'box', methods: ['agent.get'] }, shared);
+  await startCrossingDaemon(t, w);
+  await connectParent(t, w);
+  await until('the next daemon to finish the move', () => moveLog(w).some((line) => line['recovered'] === true));
+  const after = record(w) as ChildRecord;
+  assert.equal(after.host, 'box');
+  assert.equal(after.cwd, shared);
+  assert.equal(after.ownsWorktree, undefined, `the record claims ${after.cwd} on ${after.host}`);
+  assert.deepEqual(after.departures?.map((entry) => [entry.host, entry.cwd, entry.owned]), [['local', hereCwd, true]]);
+  assert.match(String(moveLog(w)[0]?.['claimDropped']), /is in the repository's main worktree/);
+});
+
+test('a crossing into a main worktree that the next daemon undoes gives the child back the claim it had (issue #939)', async (t) => {
+  const w = await twoMachines(t, {}, { box: (request) => request.method === 'pane.process_info' });
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.300' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { ownsWorktree: true } });
+  const shared = sharedOnBox(w);
+  // The harness never comes up there, so the next daemon finds no session to finish with.
+  const answer = w.box.world.answer.bind(w.box.world);
+  w.box.world.answer = (request) => (harnessStart(request) ? { result: { type: 'ok' } } : answer(request));
+
+  const { left } = await interruptedMove(t, w, { on: 'box', methods: ['pane.process_info'] }, shared);
+  assert.equal(left.cwd, shared, 'the record already names the destination');
+  assert.equal(left.ownsWorktree, undefined, 'and claims nothing there');
+  await startCrossingDaemon(t, w);
+  await connectParent(t, w);
+  await until('the next daemon to resume the child on the source', () => moveLog(w).some((line) => line['recovered'] === true));
+  const after = record(w) as ChildRecord;
+  assert.equal(after.host, 'local');
+  assert.equal(after.cwd, hereCwd);
+  assert.equal(after.ownsWorktree, true);
+  assert.equal(after.departures, undefined);
+});
+
+test('a crossing an older daemon left, whose mark says nothing of the claim, finishes without one, because nobody checked the destination (issue #939)', async (t) => {
+  const w = await twoMachines(t, {}, { box: holdOnce('agent.get') });
+  harness(w.here, { claude: '2.1.300' });
+  harness(w.box, { claude: '2.1.300' });
+  const hereCwd = dir(w.here.user, 'src', 'repo');
+  claudeHere(w, hereCwd, { extra: { ownsWorktree: true } });
+  const boxCwd = dir(w.box.user, 'repo');
+  await interruptedMove(t, w, { on: 'box', methods: ['agent.get'] }, boxCwd);
+  // What a daemon from before the check wrote: the claim still on the record, and no word of it in the mark.
+  const file = registryPath(w.parentId);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { children: { ownsWorktree?: boolean; moving?: Record<string, unknown> }[] };
+  const old = saved.children[0];
+  assert.ok(old?.moving);
+  delete old.moving['claim'];
+  old.ownsWorktree = true;
+  fs.writeFileSync(file, JSON.stringify(saved));
+
+  await startCrossingDaemon(t, w);
+  await connectParent(t, w);
+  await until('the next daemon to finish the move', () => moveLog(w).some((line) => line['recovered'] === true));
+  const after = record(w) as ChildRecord;
+  assert.equal(after.host, 'box');
+  assert.equal(after.ownsWorktree, undefined, `the record claims ${after.cwd} on ${after.host}, which nobody checked`);
+  assert.deepEqual(after.departures?.map((entry) => [entry.host, entry.cwd, entry.owned]), [['local', hereCwd, true]]);
 });
 
 test('doctor fails on a child a crossing left on neither machine, and names the resume that brings it back', () => {

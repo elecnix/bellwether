@@ -6,7 +6,8 @@
 //   1. Resolve both ends: the child's machine and harness, the destination,
 //      and the session on the source. Refuse on anything the policy names,
 //      and on work the child would leave behind (issue #224), before touching
-//      anything.
+//      anything. The destination's machine also says here whether the child's
+//      worktree claim may cross with it (issue #939).
 //   2. Copy the session to the destination, where its harness looks for it
 //      from the directory the child resumes in there, and verify every byte.
 //   3. For a live child, stop its tab on the source, so the session is never
@@ -50,7 +51,7 @@ import { crossingFailed, relocated, runEnds, viewOf } from './incarnation.ts';
 import { placementLost } from './placement.ts';
 import { transcriptLeft } from './turn.ts';
 import { crossingBegun, crossingEnded, crossingStep } from './requests.ts';
-import { keepRetirement } from './retire.ts';
+import { claimDroppedLine, claimPlace, crossingClaim, keepRetirement, type FarMainWorktree } from './retire.ts';
 
 /** How long the watcher ignores the old pane's close. Longer than any carry: two copies, a stop and a start. */
 export const MOVE_WINDOW_MS = 15 * 60_000;
@@ -113,6 +114,8 @@ export interface CarryDeps {
   registerRemote?: RegisterRemote;
   /** Ask the destination what its own routes file says, for a child that runs on a route there. */
   resolveRemoteRoute?: FarRoute;
+  /** Ask the destination whether the directory sits in a main worktree, for a child whose record claims its worktree (issue #939). */
+  remoteMainWorktree?: FarMainWorktree;
   /** Remove what a registration wrote on a machine the child left. */
   cleanupRemote?: (child: ChildRecord) => Promise<void>;
   /** The way to move the child list of a child that has children of its own (issue #817). */
@@ -143,6 +146,8 @@ export interface CarryPlaces {
   model?: ModelChange;
   /** The route the child runs on, which the destination starts it on too. */
   route?: ChildRoute;
+  /** Why the child's worktree claim does not cross with it. */
+  claimDropped?: string;
 }
 
 /** What agent_move and agent_teleport each decide on their own. */
@@ -180,6 +185,8 @@ export interface CarryResult {
   /** The model change the carry made at the destination, when the pair it ran on was not offered there. */
   model?: ModelChange;
   notice?: NoticeOutcome;
+  /** The line that says the child's worktree claim did not cross, and why (issue #939). */
+  claimDropped?: string;
   /** The pane of a child Bellwether adopted that the carry closed on the source, and what the caller's flags lifted (issue #858). */
   closedPane?: ClosedPane;
   link: string;
@@ -420,7 +427,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     // A worktree another live child stands in is that child's work, not this one's.
     const others = listParents().flatMap((parent) => parent.children.filter((other) => other.id !== child.id && !other.exitedAt && hostOf(other) === source && other.cwd).map((other) => other.cwd as string));
     const leftBehindRequest = { childId: child.id, harness, session: resumable.value, ...(child.cwd ? { cwd: child.cwd } : {}), ...(pane ? { pane } : {}), others };
-    const [sourceProbe, targetProbe] = await Promise.all([probeOrRefuse(sourceEnd, { harnesses: [harness], leftBehind: leftBehindRequest, watchesOf: child.id, workflowsOf: { childId: child.id, ...(child.session ? { session: child.session.value } : {}) } }), probeOrRefuse(targetEnd, { harnesses: [harness], cwd: targetCwd, piModels: entry?.chosenBy === 'pair' })]);
+    const [sourceProbe, targetProbe, claim] = await Promise.all([probeOrRefuse(sourceEnd, { harnesses: [harness], leftBehind: leftBehindRequest, watchesOf: child.id, workflowsOf: { childId: child.id, ...(child.session ? { session: child.session.value } : {}) } }), probeOrRefuse(targetEnd, { harnesses: [harness], cwd: targetCwd, piModels: entry?.chosenBy === 'pair' }), crossingClaim(child, { host: target, dir: targetCwd }, deps.remoteMainWorktree)]);
     const unreachable = [sourceProbe, targetProbe].filter((probe): probe is string => typeof probe === 'string');
     const sourceInfo = typeof sourceProbe === 'string' ? undefined : sourceProbe;
     const targetInfo = typeof targetProbe === 'string' ? undefined : targetProbe;
@@ -559,7 +566,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
     const settle = { childId: child.id, files: () => [...written.values()] };
     // The processes accept_loss lets the closing of an adopted child's pane end, named in the reply (issue #858).
     const liftedProcesses = holdsPane && request.acceptLoss && sourceInfo?.leftBehind ? sourceInfo.leftBehind.jobs.map((job) => `process ${job.pid} (\`${job.command}\`)`) : [];
-    const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}), ...(child.route ? { route: child.route } : {}) });
+    const noticeText = policy.notice?.({ source, target, sourceCwd: child.cwd ?? targetCwd, targetCwd, at: askedAt.toISOString(), by, ...(request.reason ? { reason: request.reason } : {}), state, ...(modelChange ? { model: modelChange } : {}), ...(child.route ? { route: child.route } : {}), ...(claim.dropped ? { claimDropped: claim.dropped } : {}) });
 
     // The mark keeps a resume, a restart and the watcher off the child while it
     // crosses, and tells a daemon that starts after this one stopped how far the
@@ -582,6 +589,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
         source: { ...(child.cwd ? { cwd: child.cwd } : {}), paneId: child.paneId, ...(child.tabId ? { tabId: child.tabId } : {}), ...(child.workspaceId ? { workspaceId: child.workspaceId } : {}), ...(child.session ? { session: child.session } : {}), ...(child.transcript ? { transcript: child.transcript } : {}), ...(child.exitedAt ? { exitedAt: child.exitedAt } : {}) },
         target: { cwd: targetCwd },
         sourceFile: bundle.sourceFile,
+        claim,
         by,
         ...(request.reason ? { reason: request.reason } : {}),
       });
@@ -627,6 +635,8 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       const at = new Date().toISOString();
       const moved: ChildRecord = { ...(readParent(parentId)?.children.find((record) => record.id === child.id) ?? child) };
       relocated(moved, { host: target, cwd: targetCwd, session: byPath ? { kind: 'path', value: sessionFile } : { kind: 'id', value: resumable.value } });
+      // In the write that names the destination, so no request the child makes there finds a claim nobody checked.
+      claimPlace(moved, claim.kept);
       // The run on the source ended when its tab closed, or before, for a stopped child.
       runEnds(moved, { at: child.exitedAt ?? at });
       transcriptLeft(moved);
@@ -719,11 +729,12 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       // A session that runs on a pair other than the one it started on says so
       // afterwards, on its own record, whichever model a later restart gives it.
       if (modelChange) record.modelChanges = [...(record.modelChanges ?? []), { at: doneAt, from: modelChange.from, to: modelChange.to, by }];
-      recordDeparture(record, { host: source, at: doneAt, ...(child.cwd ? { cwd: child.cwd } : {}), verb, ...(request.reason ? { reason: request.reason } : {}) });
+      recordDeparture(record, { host: source, at: doneAt, ...(child.cwd ? { cwd: child.cwd } : {}), verb, ...(request.reason ? { reason: request.reason } : {}) }, claim.left);
     });
+    const claimDropped = claimDroppedLine(child.name, claim, targetCwd, child.cwd);
     const outcome = policy.outcome(notice);
     const untold = notice && !noticeTaken(notice) ? (notice.notTaken ?? notice.delivery.unanswered ?? 'Bellwether did not see its model read it and begin a turn on it') : undefined;
-    appendLog({ at: doneAt, parent: parentId, child: child.id, name: child.name, harness, state, outcome, from: source, to: target, by, reason: request.reason, sourceFile: bundle.sourceFile, targetFile: sessionFile, cwd: targetCwd, bytes, pane: started?.paneId, ...(modelChange ? { model: modelChange } : {}), ...(leftBehind.length && request.acceptLoss ? { leftBehind } : {}), ...(untold ? { undelivered: untold } : {}) });
+    appendLog({ at: doneAt, parent: parentId, child: child.id, name: child.name, harness, state, outcome, from: source, to: target, by, reason: request.reason, sourceFile: bundle.sourceFile, targetFile: sessionFile, cwd: targetCwd, bytes, pane: started?.paneId, ...(modelChange ? { model: modelChange } : {}), ...(leftBehind.length && request.acceptLoss ? { leftBehind } : {}), ...(claim.dropped ? { claimDropped: claim.dropped } : {}), ...(untold ? { undelivered: untold } : {}) });
     log(`${verb}: ${child.name} ${outcome} from ${where(source)} to ${where(target)}, pane ${started?.paneId}${modelChange ? `, on ${modelChange.to} in place of ${modelChange.from}` : ''}${request.reason ? `, because ${request.reason}` : ''}${untold ? `, not told: ${untold}` : ''}`);
     const saved = readParent(parentId)?.children.find((record) => record.id === child.id) ?? (started as ChildRecord);
     return {
@@ -738,6 +749,7 @@ export async function carryChild(deps: CarryDeps, parentId: string, request: Car
       leftBehind: request.acceptLoss ? leftBehind : [],
       ...(modelChange ? { model: modelChange } : {}),
       ...(notice ? { notice } : {}),
+      ...(claimDropped ? { claimDropped } : {}),
       ...(adoptedPane ? { closedPane: { ...adoptedPane, ...(drafted === undefined ? {} : { draft: drafted }), ...(draftUnknown === undefined ? {} : { draftUnknown }), ...(liftedProcesses.length ? { processes: liftedProcesses } : {}) } } : {}),
       link: herdrLink('pane', saved.paneId),
     };

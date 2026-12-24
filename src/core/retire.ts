@@ -34,7 +34,7 @@ import { applyDisposition, disposeChildren, recordDisposition, type DispositionA
 import type { FreeHooks } from './free.ts';
 import { listParents, readParent, updateChild } from './registry.ts';
 import type { InFlight } from './requests.ts';
-import type { CallerIdentity, ChildRecord, FarWorktree, LeftWorktree, ParentRecord, RetireIntent } from './types.ts';
+import type { CallerIdentity, ChildRecord, CrossingClaim, FarWorktree, LeftWorktree, ParentRecord, RetireIntent } from './types.ts';
 import { RETIRE_TOOL } from './tool-names.ts';
 export { RETIRE_TOOL };
 
@@ -170,7 +170,8 @@ function leftHere(child: ChildRecord): string[] {
 /**
  * Whether the record says a directory the child sits in is the child's own
  * worktree, which retirement may remove (issues #341, #328). The spawn's
- * `owns_worktree` is what puts it there, and a move keeps it.
+ * `owns_worktree` is what puts it there. A move keeps it only on a destination
+ * that `crossingClaim` judged to be no main worktree.
  */
 export function ownsWorktree(child: Pick<ChildRecord, 'ownsWorktree'>): boolean {
   return child.ownsWorktree === true;
@@ -233,6 +234,86 @@ export async function refuseMainClaim(claim: { name: string; verb: 'started' | '
   if (!main) return;
   const where = here ? main.worktree : `${main.worktree} on machine ${claim.host}`;
   throw new Error(`${lead} owns_worktree claims a directory for the child alone, and ${where} is the repository's main worktree (${main.why}), which other sessions share. Make a worktree for the child on a branch of its own, such as \`git -C ${main.worktree} worktree add -b <branch> <dir>\`, and pass that directory as cwd, or omit owns_worktree to start the child in ${dir} without the claim.`);
+}
+
+/**
+ * Whether a child's claim crosses with it to the directory it moves to (issue
+ * #939). The claim was made for the place it leaves, so the machine that holds
+ * the destination judges it, as at a spawn. A main worktree drops the claim,
+ * and so does a directory nobody could check: a claim that is lost leaves a
+ * directory behind, and a wrong one can remove a shared checkout. A child that
+ * comes back to a place it left as its own takes that claim up again, under
+ * the same check. One that comes back to a place it left as not its own never
+ * does: it may have switched branches there, so git no longer shows the
+ * checkout as shared. A child with no claim to carry asks nothing.
+ */
+export async function crossingClaim(child: Pick<ChildRecord, 'ownsWorktree' | 'departures' | 'movedFrom'>, to: { host: string; dir?: string | undefined }, far?: FarMainWorktree): Promise<CrossingClaim> {
+  const left = ownsWorktree(child);
+  const { host, dir } = to;
+  const known = dir === undefined ? undefined : departuresOf(child).find((entry) => entry.host === host && entry.cwd !== undefined && path.resolve(entry.cwd) === path.resolve(dir));
+  if (!dir || (!left && known?.owned !== true)) return { left, kept: false };
+  const on = host === LOCAL_HOST ? '' : ` on machine ${host}`;
+  if (known && known.owned !== true) return { left, kept: false, dropped: `the record says ${dir}${on} was not the child's own worktree when the child left it at ${known.at}` };
+  let main: MainWorktree | undefined;
+  try {
+    if (!path.isAbsolute(dir)) throw new Error('it is not an absolute path');
+    if (host !== LOCAL_HOST && !far) throw new Error('this session holds no connection to that machine');
+    main = host === LOCAL_HOST ? await mainWorktreeAt(dir) : await far?.(host, dir);
+  } catch (error) {
+    return { left, kept: false, dropped: `Bellwether could not check that ${dir}${on} is not a repository's main worktree: ${(error as Error).message.replace(/[.\s]*$/, '')}` };
+  }
+  if (!main) return { left, kept: true };
+  return { left, kept: false, dropped: `${dir} is in the repository's main worktree ${main.worktree} (${main.why})${on}, which other sessions share` };
+}
+
+/**
+ * What a crossing's mark says of the claim. A mark from a daemon that predates
+ * the check carries no word of it, and the record still holds the claim made
+ * for the source, so nobody judged the destination.
+ */
+export function markedClaim(child: Pick<ChildRecord, 'ownsWorktree' | 'moving'>): CrossingClaim {
+  if (child.moving?.claim) return child.moving.claim;
+  const left = ownsWorktree(child);
+  return { left, kept: false, ...(left ? { dropped: `the daemon that began the crossing did not check whether ${child.moving?.target?.cwd ?? 'the destination'} is a repository's main worktree` } : {}) };
+}
+
+/** Write whether the record claims the directory it now names, in the same write that names it. */
+export function claimPlace(record: ChildRecord, owns: boolean): void {
+  const entry = writableRetirement(record);
+  if (owns) entry.ownsWorktree = true;
+  else delete entry.ownsWorktree;
+}
+
+/** The line a parent reads when a child's claim did not cross with it, or undefined when nothing was dropped. */
+export function claimDroppedLine(name: string, claim: CrossingClaim, to: string, from?: string): string | undefined {
+  if (!claim.dropped) return undefined;
+  return `${name}'s worktree claim did not cross, so retirement leaves ${to} in place: ${claim.dropped}.${claim.left && from ? ` The claim still covers ${from}, which it left.` : ''}`;
+}
+
+/** The root of the worktree a directory on this machine sits in, found as git finds it, or undefined outside any. */
+function worktreeRootOf(dir: string): string | undefined {
+  for (let at = realpath(dir); ; at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, '.git'))) return at;
+    if (at === path.dirname(at)) return undefined;
+  }
+}
+
+/**
+ * Whether a claim still holds for the directory a person reopened the child's
+ * session in (issue #939). A folder of the claimed worktree is the same place.
+ * Anywhere else is not: nobody made that directory for the child. This runs
+ * inside a record write, so it reads this machine's disk and asks no other
+ * machine, where only a folder below the claimed directory counts.
+ */
+export function claimCovers(child: Pick<ChildRecord, 'host' | 'cwd'>, dir: string): boolean {
+  const claimed = child.cwd;
+  if (!claimed) return false;
+  if (path.resolve(claimed) === path.resolve(dir)) return true;
+  if (hostOf(child) !== LOCAL_HOST) return inside(path.resolve(dir), path.resolve(claimed));
+  // Without the claimed directory, the walk up from its path would find whichever repository surrounds it.
+  if (!fs.existsSync(claimed)) return false;
+  const root = worktreeRootOf(claimed);
+  return root === undefined ? worktreeRootOf(dir) === undefined && inside(realpath(dir), realpath(claimed)) : worktreeRootOf(dir) === root;
 }
 
 /**
@@ -676,7 +757,7 @@ function unreadableStash(repo: string, branch: string, error: string): string {
 }
 
 /** The fields this module owns, which the ownership gate reads (step 5 of docs/design-matrix.md). */
-export const RETIREMENT_FIELDS = ['retireRequestedAt', 'retireIntent', 'retireStage', 'retiredAt', 'retireOutcome', 'retireReason', 'retireProof', 'retireHead'] as const;
+export const RETIREMENT_FIELDS = ['ownsWorktree', 'retireRequestedAt', 'retireIntent', 'retireStage', 'retiredAt', 'retireOutcome', 'retireReason', 'retireProof', 'retireHead'] as const;
 type RetirementField = (typeof RETIREMENT_FIELDS)[number];
 
 /** The record as this module alone may write it. */

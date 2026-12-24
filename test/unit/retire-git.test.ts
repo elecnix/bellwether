@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { worktreesAtRisk } from '../../src/core/move-leftovers.ts';
-import { realRetireOps, retireForRelay, runCommand, workChecks, type Runner } from '../../src/core/retire.ts';
+import { claimCovers, realRetireOps, retireForRelay, runCommand, workChecks, type Runner } from '../../src/core/retire.ts';
 
 const GIT = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'init.defaultBranch=main'];
 
@@ -38,6 +39,28 @@ function repository(t: test.TestContext): { root: string; repo: string; feat: st
 function withPrs(prs: { number: number; state: string; headRefOid: string }[]): Runner {
   return (command, args, cwd) => (command === 'gh' ? Promise.resolve({ code: 0, stdout: JSON.stringify(prs), stderr: '' }) : runCommand(command, args, cwd));
 }
+
+test('a claim covers the worktree it was made for and every folder in it, and no other directory (issue #939)', (t) => {
+  const { root, repo, feat } = repository(t);
+  const sub = path.join(feat, 'sub');
+  fs.mkdirSync(sub);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, feat), true);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, sub), true);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: sub }, feat), true, 'the worktree a claimed folder sits in');
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, repo), false);
+  // A worktree inside the claimed one is another worktree.
+  const nested = path.join(feat, 'nested');
+  git(repo, 'worktree', 'add', '-q', '-b', 'nested', nested);
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: feat }, nested), false);
+  // A claimed folder that is no worktree, with the shared checkout inside it.
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: root }, repo), false);
+  // A claimed directory that is gone proves nothing about the repository around it.
+  assert.equal(claimCovers({ host: LOCAL_HOST, cwd: path.join(repo, 'gone') }, repo), false);
+  assert.equal(claimCovers({ host: LOCAL_HOST }, repo), false);
+  // Another machine's disk is out of sight.
+  assert.equal(claimCovers({ host: 'box', cwd: '/w/feat' }, '/w/feat/sub'), true);
+  assert.equal(claimCovers({ host: 'box', cwd: '/w/feat' }, '/w/main'), false);
+});
 
 test('inspect tells a main worktree from a linked one, in a plain and a bare repository', async (t) => {
   const { root, repo, feat } = repository(t);

@@ -50,6 +50,8 @@ A session crosses to the other machine, but its processes and worktrees remain o
 
 Bellwether refuses too when it cannot tell, which happens if herdr does not report the pane's shell and foreground process, or if Bellwether on the source predates this check.
 
+When the spawn claimed the child's directory with `owns_worktree`, the other machine checks the destination before the source changes. A linked worktree keeps the claim. For a repository's main worktree, which other sessions share, the move goes on without it ([#939](https://github.com/elecnix/bellwether/issues/939)). Bellwether also drops the claim when nobody could check the directory, as on a machine whose Bellwether is older than 0.1.48, and the reply gives the reason. Retirement still removes the claimed worktree on the source. After a failed move, the child has its claim again. If it later returns to a worktree it left as its own, it takes the claim up again once the same check passes.
+
 After the move, a `request_retirement` from the child reaches the parent's daemon. That daemon retires each worktree the child left on the parent's machine, including one from an earlier move. For a worktree on another machine, it asks the daemon there to take the proofs and retire it. The record keeps every place the child left under `departures`, and the newest as `movedFrom` ([Retiring a child there](remote-machines.md#retiring-a-child-there)).
 
 To move anyway, pass `accept_loss`, or `--accept-loss` to `bellwether move`. With that flag, the reply lists what the move left behind, and the `moved` line in `move.log` keeps the same list under `leftBehind`. Bellwether never changes a worktree or stops a job during a move.

@@ -10,7 +10,7 @@ import test from 'node:test';
 import { recordDeparture } from '../../src/core/departures.ts';
 import { relocated } from '../../src/core/incarnation.ts';
 import { emptyParent, readParent, saveParent } from '../../src/core/registry.ts';
-import { requestRetirement, retireOnStop } from '../../src/core/retire.ts';
+import { claimPlace, requestRetirement, retireOnStop } from '../../src/core/retire.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
 import { fakeGit, type FakeGit } from '../fixtures/fake-git.ts';
 import { isolate } from '../fixtures/isolated.ts';
@@ -108,12 +108,13 @@ test('request_retirement takes a worktree only as an absolute path', async (t) =
 test('a departure keeps whether the record said the place was the child\'s (issue #341)', () => {
   const record = { id: 'c', name: 'x', host: 'local', cwd: '/a/feat', ownsWorktree: true } as ChildRecord;
   relocated(record, { host: 'b', cwd: '/b/feat' });
-  recordDeparture(record, { host: 'local', at: '2026-11-29T00:00:00.000Z', cwd: '/a/feat', verb: 'move' });
-  assert.equal(record.departures?.[0]?.owned, true, 'the place it left was the child\'s to retire');
+  claimPlace(record, false);
+  recordDeparture(record, { host: 'local', at: '2026-11-29T00:00:00.000Z', cwd: '/a/feat', verb: 'move' }, true);
+  assert.equal(record.departures?.[0]?.owned, true, 'the place it left was the child\'s to retire, whatever the record claims now');
 
   const undeclared = { id: 'c2', name: 'y', host: 'local', cwd: '/a/feat' } as ChildRecord;
   relocated(undeclared, { host: 'b', cwd: '/b/feat' });
-  recordDeparture(undeclared, { host: 'local', at: '2026-11-29T00:00:00.000Z', cwd: '/a/feat', verb: 'move' });
+  recordDeparture(undeclared, { host: 'local', at: '2026-11-29T00:00:00.000Z', cwd: '/a/feat', verb: 'move' }, false);
   assert.equal(undeclared.departures?.[0]?.owned, undefined, 'a place no record declared is not');
 });
 

@@ -28,6 +28,8 @@ export interface NoticeInput {
   model?: ModelChange;
   /** The route this session runs on, which it keeps at the destination. */
   route?: ChildRoute;
+  /** Why the agent's worktree claim did not cross, when it had one (issue #939). */
+  claimDropped?: string;
 }
 
 /** A host as the notice names it: a saved herdr machine by its label, and this machine by its hostname, since the agent will not be on this machine when it reads it. */
@@ -46,6 +48,7 @@ export function teleportNotice(input: NoticeInput): string {
     `${before} were teleported from machine ${input.from.machine}, directory ${input.from.cwd}, to machine ${input.to.machine}, directory ${input.to.cwd}, at ${input.at}, at ${input.requester === 'self' ? 'your own' : "your parent's"} request${why}.`,
     ...(model ? ['', model] : []),
     ...(route ? ['', route] : []),
+    ...(input.claimDropped ? ['', `Retirement will leave ${input.to.cwd} in place: ${input.claimDropped}.`] : []),
     '',
     `Your conversation crossed. Your worktree, the shell jobs you ran and any file outside the session did not cross: ${input.requester === 'self' ? `you prepared ${input.to.cwd} yourself before you asked` : `your parent prepared ${input.to.cwd} for you`}. A background command you started before the teleport will not report back. Check the state of ${input.to.cwd} before you rely on anything you did there.`,
   ].join('\n');

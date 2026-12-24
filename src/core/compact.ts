@@ -96,8 +96,12 @@ export interface RelayCompactAsk {
   instructions?: string;
 }
 
-/** What the daemon on the child's machine answers: the proof is in the transcript there. */
-export type RelayCompactAnswer = { compacted: true; at: string } | { compacted: false; reason: string };
+/**
+ * What the daemon on the child's machine answers: the proof is in the
+ * transcript there. A daemon that predates `relay-compact.unknown` sends no
+ * outcome, whether it refused or asked the session and saw no proof.
+ */
+export type RelayCompactAnswer = { compacted: true; at: string } | { compacted: false; reason: string; outcome?: CompactGaveUp['outcome'] };
 
 /** What the compact code reads from the daemon: the deferred-job hooks a restart has, plus the pi adapter door and the relay ask. */
 export interface CompactHooks extends RestartHooks {
@@ -558,14 +562,26 @@ async function sessionInPane(herdr: HerdrClient, paneId: string): Promise<string
  * transcript. Used by the deferred job here, and on a child's machine by
  * `compactForRelay`.
  */
-async function compactAct(target: {
+async function compactAct(target: Act): Promise<ActResult> {
+  const progress = { asked: false };
+  try {
+    return await askForBoundary(target, progress);
+  } catch (error) {
+    // Only a throw that came before the ask proves the session was never asked.
+    return { compacted: false, outcome: progress.asked ? 'unknown' : 'not-run', reason: `the compaction of ${target.place.label} failed: ${(error as Error).message}` };
+  }
+}
+
+interface Act {
   herdr: HerdrClient;
   place: Place;
   plan: Plan;
   instructions?: string;
   hooks: CompactHooks;
   boundMs: number;
-}): Promise<ActResult> {
+}
+
+async function askForBoundary(target: Act, progress: { asked: boolean }): Promise<ActResult> {
   const { herdr, place, plan, instructions, hooks, boundMs } = target;
   const { compact } = plan;
   // A request an older Bellwether recorded, or one another machine sent, was never checked against this harness's limit.
@@ -593,6 +609,7 @@ async function compactAct(target: {
       return { compacted: false, outcome: 'not-run', reason: held ? `pane ${place.paneId} holds another session than ${place.label}'s, so Bellwether typed nothing` : `herdr reports no session in pane ${place.paneId}, so Bellwether cannot tell it is still ${place.label}'s and typed nothing` };
     }
     const command = compact.command ? compact.command(instructions) : instructions ? `/compact ${instructions}` : '/compact';
+    progress.asked = true;
     try {
       // TODO(api): Claude Code has no compaction API, so Bellwether types /compact into the session's own pane through herdr's agent.prompt. A compaction request in Claude Code's MCP server, or a `pane.compact` verb in herdr, would retire this call and the pane read the gate above makes.
       // Pane feature: the operator asked for agent_compact, and /compact typed into the session's own input box is the only way to ask Claude Code to compact; the gate above sends it only to an idle pane with no dialog and an empty input box.
@@ -605,6 +622,7 @@ async function compactAct(target: {
     const key: CompactSessionKey = { parentId: place.parentId, ...(place.childId ? { childId: place.childId } : {}) };
     const why = hooks.door ? hooks.door.reach(key) : 'this daemon holds no door into a session\'s extension';
     if (why) return { compacted: false, outcome: 'not-run', reason: `the session's extension cannot compact it: ${why}` };
+    progress.asked = true;
     void (hooks.door as CompactDoor).ask(key, instructions).then(
       (ack) => {
         if (!ack.compacted) failed = { outcome: 'not-run', reason: `its extension could not compact it: ${ack.reason}` };
@@ -668,7 +686,7 @@ async function waitAndCompact(client: HerdrClient | undefined, where: Where, pla
     return hooks.herdrFor ? await hooks.herdrFor(LOCAL_HOST) : undefined;
   };
   const asker = `The compaction of ${place.label} you asked for at ${requestedAt}`;
-  const stall = (gaveUp: CompactGaveUp, herdr?: HerdrClient, logged: 'refused' | 'stalled' = 'stalled'): void => {
+  const stall = (gaveUp: CompactGaveUp, herdr?: HerdrClient, logged: 'refused' | 'stalled' = 'stalled', nudged: string | false = nudge): void => {
     const at = new Date().toISOString();
     const said = by === 'parent' ? compactEnding(asker, gaveUp, 'other') : undefined;
     let stalled = false;
@@ -677,7 +695,7 @@ async function waitAndCompact(client: HerdrClient | undefined, where: Where, pla
     });
     if (!stalled) return;
     // Told after the write: the message goes on the same record, and a write inside this one would be lost.
-    const told = stallText(by, requestedAt, gaveUp, nudge);
+    const told = stallText(by, requestedAt, gaveUp, nudged);
     if (told) tellText(told, place, hooks, herdr ?? client);
     logCompact({ outcome: gaveUp.outcome === 'unknown' ? 'unknown' : logged, target: where.kind, name: place.name, reason: gaveUp.reason });
     hooks.log?.(compactEnding(`deferred compaction of ${place.label}`, gaveUp, 'other'));
@@ -725,14 +743,20 @@ async function waitAndCompact(client: HerdrClient | undefined, where: Where, pla
     });
     if (!taken) return;
     let result: ActResult;
+    // An older machine's answer may be a plain refusal, so nobody is nudged on it.
+    let unconfirmed = false;
     if (far) {
       if (!hooks.relayCompact || !child) {
         result = { compacted: false, outcome: 'not-run', reason: `this daemon holds no relay to machine ${place.host} to compact it there` };
       } else {
         try {
           const answer = await hooks.relayCompact(place.host, { parentId: where.parentId, childId: child.id, name: child.name, kind: child.kind, paneId: child.paneId, ...(child.cwd ? { cwd: child.cwd } : {}), ...(sessionOf(child) ? { session: sessionOf(child) as ChildSession } : {}), ...(instructions ? { instructions } : {}) });
-          // The answer carries no outcome, so one from an act there that asked and saw no boundary reads as not run here, with its reason.
-          result = answer.compacted ? { compacted: true, at: answer.at } : { compacted: false, outcome: 'not-run', reason: answer.reason };
+          if (answer.compacted) result = { compacted: true, at: answer.at };
+          else if (answer.outcome) result = { compacted: false, outcome: answer.outcome, reason: answer.reason };
+          else {
+            unconfirmed = true;
+            result = { compacted: false, outcome: 'unknown', reason: `machine ${place.host} runs a release that cannot tell whether it asked the session to compact. It answered: "${answer.reason.replace(/\.$/, '')}"` };
+          }
         } catch (error) {
           result = { compacted: false, outcome: error instanceof RelayAnswerLost ? 'unknown' : 'not-run', reason: `the daemon on machine ${place.host} did not answer the compaction: ${(error as Error).message}` };
         }
@@ -763,7 +787,7 @@ async function waitAndCompact(client: HerdrClient | undefined, where: Where, pla
       }
       return;
     }
-    stall(result, await clientNow().catch(() => undefined), 'refused');
+    stall(result, await clientNow().catch(() => undefined), 'refused', unconfirmed ? false : nudge);
   } finally {
     if (hooks.signal?.aborted) {
       updateHolder(where, (entry) => {
@@ -780,14 +804,25 @@ async function waitAndCompact(client: HerdrClient | undefined, where: Where, pla
  * against this machine's herdr and transcript, and the answer says whether
  * the new boundary appeared.
  */
-export async function compactForRelay(ask: RelayCompactAsk, options: { herdr?: HerdrClient; door?: CompactDoor; log?: (message: string) => void } = {}): Promise<RelayCompactAnswer> {
+export async function compactForRelay(ask: RelayCompactAsk, options: { herdr?: HerdrClient; door?: CompactDoor; log?: (message: string) => void; proofTimeoutMs?: number } = {}): Promise<RelayCompactAnswer> {
+  // Nothing is typed or asked while the act is prepared, so a throw here proves the session was never asked.
+  let act: Act | { compacted: false; outcome: 'not-run'; reason: string };
+  try {
+    act = prepareRelayAct(ask, options);
+  } catch (error) {
+    return { compacted: false, outcome: 'not-run', reason: `the compaction there failed before it asked the session: ${(error as Error).message}` };
+  }
+  return 'compacted' in act ? act : compactAct(act);
+}
+
+function prepareRelayAct(ask: RelayCompactAsk, options: Parameters<typeof compactForRelay>[1] = {}): Act | { compacted: false; outcome: 'not-run'; reason: string } {
   const record = readRelayRecord(ask.childId);
-  if (!record || record.parentId !== ask.parentId || record.retiredAt) return { compacted: false, reason: `this machine holds no running child ${ask.childId} for parent ${ask.parentId}` };
+  if (!record || record.parentId !== ask.parentId || record.retiredAt) return { compacted: false, outcome: 'not-run', reason: `this machine holds no running child ${ask.childId} for parent ${ask.parentId}` };
   let instructions: string | undefined;
   try {
     instructions = checkInstructions(ask.instructions);
   } catch (error) {
-    return { compacted: false, reason: (error as Error).message };
+    return { compacted: false, outcome: 'not-run', reason: (error as Error).message };
   }
   const place: Place = {
     where: { kind: 'child', parentId: ask.parentId, childId: ask.childId },
@@ -803,18 +838,16 @@ export async function compactForRelay(ask: RelayCompactAsk, options: { herdr?: H
     ...(ask.session ? { session: ask.session } : {}),
   };
   const found = compactEntryOf(place.harness);
-  if (!found) return { compacted: false, reason: `${place.label}'s harness ${place.harness} has no compaction Bellwether knows` };
+  if (!found) return { compacted: false, outcome: 'not-run', reason: `${place.label}'s harness ${place.harness} has no compaction Bellwether knows` };
   const located = found.entry.conversation.locate(place.session?.value, place.cwd);
-  if (!located.path) return { compacted: false, reason: `Bellwether found no transcript of ${place.label} to prove the compaction: ${located.missing}` };
+  if (!located.path) return { compacted: false, outcome: 'not-run', reason: `Bellwether found no transcript of ${place.label} to prove the compaction: ${located.missing}` };
   const plan: Plan = { entry: found.entry, compact: found.compact, proofFile: located.path };
   const hooks: CompactHooks = {
     ...(options.door ? { door: options.door } : {}),
     ...(options.log ? { log: options.log } : {}),
   };
   const herdr = options.herdr ?? new HerdrClient({ socketPath: resolveSocketPath() });
-  const result = await compactAct({ herdr, place, plan, ...(instructions ? { instructions } : {}), hooks, boundMs: COMPACT_ACT_BOUND_MS });
-  options.log?.(`relay-compact of ${place.label}: ${result.compacted ? `compacted at ${result.at}` : result.reason}`);
-  return result.compacted ? result : { compacted: false, reason: result.reason };
+  return { herdr, place, plan, ...(instructions ? { instructions } : {}), hooks, boundMs: options.proofTimeoutMs ?? COMPACT_ACT_BOUND_MS };
 }
 
 /**

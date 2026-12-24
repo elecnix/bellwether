@@ -51,7 +51,7 @@ import { RelayOutbox, forwardWaiting, type RelaySubscriber } from './relay.ts';
 import { RelayAnswerLost } from '../core/relay-answer.ts';
 import { checkNudge, restartNamed, RESTART_TOOL, RestartRefused, acceptRestartFromAfar, learnRelayRestart, restartAgainForRelay, restartForRelay, restartNoticeFor, restartNoticeTold, settleRestartDoubt, type RelayRestartAnswer, type SelfRestartAsk } from '../core/restart.ts';
 import { typedMessage } from '../core/message-text.ts';
-import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, requireTypedFits, COMPACT_TOOL, type CompactAck, type CompactDoor } from '../core/compact.ts';
+import { acceptCompactFromAfar, checkCompactNudge, checkInstructions, compactForRelay, requireTypedFits, COMPACT_TOOL, type CompactAck, type CompactDoor, type RelayCompactAnswer } from '../core/compact.ts';
 import type { SelfCompactAsk } from './protocol.ts';
 import { COMPACT_ACT_BOUND_MS } from '../core/requests.ts';
 import { checkChannelChange } from '../core/channels.ts';
@@ -3440,14 +3440,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       if (request.type === 'relay-compact') {
         // A parent's daemon on another machine asks this daemon to compact its child here.
-        let answer: { compacted: true; at: string } | { compacted: false; reason: string };
+        let answer: RelayCompactAnswer;
         const freed = freeingRefusal({ childId: request.childId }, 'a compaction');
-        if (freed) answer = { compacted: false, reason: freed };
+        if (freed) answer = { compacted: false, outcome: 'not-run', reason: freed };
         else {
           try {
             answer = await compactForRelay({ parentId: request.parentId, childId: request.childId, name: request.name, kind: request.kind, paneId: request.paneId, ...(request.cwd ? { cwd: request.cwd } : {}), ...(request.session ? { session: request.session } : {}), ...(request.instructions ? { instructions: request.instructions } : {}) }, { door: compactDoor, log });
           } catch (error) {
-            answer = { compacted: false, reason: `the compaction there failed: ${(error as Error).message}` };
+            // The act answers for its own throws, and nothing here says how far this one got.
+            answer = { compacted: false, outcome: 'unknown', reason: `the compaction there failed: ${(error as Error).message}` };
           }
         }
         log(`relay-compact of child ${request.childId} for ${request.parentId}: ${answer.compacted ? `compacted at ${answer.at}` : answer.reason}`);

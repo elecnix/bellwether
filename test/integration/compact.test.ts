@@ -13,14 +13,16 @@ import test from 'node:test';
 import { HerdrApiError, HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { bellwetherHome } from '../../src/core/paths.ts';
+import { RelayLinks } from '../../src/daemon/relay-links.ts';
 import { emptyParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
-import { COMPACT_NUDGE, acceptCompactFromAfar, armCompactFromAfar, armPendingCompacts, compactLines, type CompactHooks } from '../../src/core/compact.ts';
+import { COMPACT_NUDGE, acceptCompactFromAfar, armCompactFromAfar, armPendingCompacts, compactForRelay, compactLines, type CompactHooks } from '../../src/core/compact.ts';
 import { pruneState } from '../../src/core/hygiene.ts';
 import { RelayAnswerLost } from '../../src/core/relay-answer.ts';
+import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
 import { compactAnswered, compactRequested, compactTaken } from '../../src/core/requests.ts';
 import type { RestartHooks } from '../../src/core/restart.ts';
 import type { Inbox } from '../../src/core/send.ts';
@@ -492,7 +494,7 @@ test('a far child whose own compaction lost its answer reads that the result is 
   const text = ctx.pushed[0]?.text ?? '';
   assert.doesNotMatch(text, /did not run/, text);
   assert.match(text, /^The compaction you asked for at .* has an unknown result: .*the connection to machine child-box ended/, text);
-  assert.match(text, /check whether a summary replaced your context, and call agent_compact again only if none did/, text);
+  assert.match(text, /don't ask for another compaction on this message alone\. First check whether a summary replaced your context: if one did, the compaction ran\./, text);
   assert.match(text, /The request left this note for after a compaction: "Carry on with the parser\."$/, text);
   assert.equal(readParent(id)?.children[0]?.compactTell, undefined, 'the parent did not ask');
 
@@ -520,7 +522,7 @@ test('a far compaction that was never sent, or that the far machine refused, sti
     async () => {
       throw new Error('machine child-box runs a daemon that predates relay-compact');
     },
-    async () => ({ compacted: false, reason: 'its input box holds a draft' }),
+    async () => ({ compacted: false, outcome: 'not-run', reason: 'its input box holds a draft' }),
   ];
   for (const relayCompact of acts) {
     const ctx = context(id, rig, { relayCompact });
@@ -532,6 +534,90 @@ test('a far compaction that was never sent, or that the far machine refused, sti
     assert.match(compactLines([readParent(id) as ParentRecord])[0] ?? '', /did not run/);
     assert.deepEqual(ctx.pushed, [], 'a child nothing touched is left alone');
   }
+});
+
+test('a far machine whose release cannot say whether it asked leaves the compaction unconfirmed, and nobody nudges the child', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const id = farRig(rig, folder('work'));
+  const older: NonNullable<CompactHooks['relayCompact']> = async () => ({ compacted: false, reason: 'no new compact_boundary appeared' });
+  const ctx = context(id, rig, { relayCompact: older });
+  await ctx.tool('agent_compact', { child: 'worker' });
+  await ctx.jobs.get('compact:child:child-worker');
+  const record = readParent(id)?.children[0];
+  const told = record?.compactTell?.text ?? '';
+  assert.doesNotMatch(told, /did not run/, told);
+  assert.match(told, /has an unknown result: machine child-box runs a release that cannot tell whether it asked the session to compact\. It answered: "no new compact_boundary appeared"\. .*check its context or transcript first/, told);
+  assert.equal(record?.compactStalled?.outcome, 'unknown');
+  assert.deepEqual(ctx.pushed, [], 'it may have been a plain refusal');
+
+  // A session that asked for itself still reads what came of it, without the nudge.
+  const own = context(id, rig, { relayCompact: older, deferTimeoutMs: 300 });
+  acceptCompactFromAfar(id, 'child-worker', {}, 'r-1', own.hooks);
+  assert.ok(armCompactFromAfar(id, 'child-worker', own.hooks));
+  await own.jobs.get('compact:child:child-worker');
+  assert.equal(own.pushed.length, 1);
+  assert.match(own.pushed[0]?.text ?? '', /has an unknown result: machine child-box/);
+  assert.doesNotMatch(own.pushed[0]?.text ?? '', /Please continue/);
+});
+
+test('the far act answers unknown only once it may have asked the session', async (t) => {
+  isolate(t, 'bellwether-compact-');
+  const rig = await herdr(t);
+  const cwd = folder('work');
+  transcript('sess-kid', cwd);
+  const id = farRig(rig, cwd);
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'child-worker', name: 'worker', kind: 'claude', parentId: id, cwd, registeredAt: new Date().toISOString() });
+  const ask = { parentId: id, childId: 'child-worker', name: 'worker', kind: 'claude', paneId: 'w1:p3', cwd, session: { kind: 'id' as const, value: 'sess-kid' } };
+  const act = () => compactForRelay(ask, { herdr: rig.client, proofTimeoutMs: 100 });
+
+  const silent = await act();
+  assert.ok(!silent.compacted && silent.outcome === 'unknown', JSON.stringify(silent));
+  assert.match(silent.reason, /no new compact_boundary appeared/);
+
+  const prompt = rig.client.agentPrompt;
+  rig.client.agentPrompt = () => {
+    throw new Error('the example herdr client broke');
+  };
+  const typing = await act();
+  assert.ok(!typing.compacted && typing.outcome === 'unknown', JSON.stringify(typing));
+  rig.client.agentPrompt = prompt;
+
+  // A throw that comes before the keys proves nothing was typed.
+  const typed = calls(rig.fake, 'agent.prompt').length;
+  const request = rig.client.request.bind(rig.client);
+  let looks = 0;
+  rig.client.request = ((method: string, ...rest: [Record<string, unknown>]) => {
+    // The gate's own look goes through, and the check of the session right before the keys breaks.
+    if (method === 'agent.get' && (looks += 1) > 1) throw new Error('the example herdr client broke');
+    return request(method, ...rest);
+  }) as typeof rig.client.request;
+  const before = await act();
+  assert.ok(!before.compacted && before.outcome === 'not-run', JSON.stringify(before));
+  assert.match(before.reason, /the compaction of .* failed: the example herdr client broke/);
+  assert.equal(calls(rig.fake, 'agent.prompt').length, typed);
+  rig.client.request = request;
+
+  // So does one while the act is still being prepared.
+  const unprepared = { ...ask, get session(): never { throw new Error('the example setup broke'); } };
+  const early = await compactForRelay(unprepared, { herdr: rig.client, proofTimeoutMs: 100 });
+  assert.ok(!early.compacted && early.outcome === 'not-run', JSON.stringify(early));
+  assert.match(early.reason, /before it asked the session: the example setup broke/);
+  assert.equal(calls(rig.fake, 'agent.prompt').length, typed);
+
+  // A pi extension whose door breaks as it takes the ask may have the request already.
+  const file = path.join(cwd, 'pi-kid.jsonl');
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'session', id: 'pi-kid', cwd })}\n`);
+  saveRelayRecord({ schema: RELAY_SCHEMA, childId: 'child-pi', name: 'helper', kind: 'pi', parentId: id, cwd, registeredAt: new Date().toISOString() });
+  const door = {
+    reach: () => undefined,
+    ask: () => {
+      throw new Error('the example door broke');
+    },
+  };
+  const asked = await compactForRelay({ ...ask, childId: 'child-pi', name: 'helper', kind: 'pi', session: { kind: 'path', value: file } }, { herdr: rig.client, door, proofTimeoutMs: 100 });
+  assert.ok(!asked.compacted && asked.outcome === 'unknown', JSON.stringify(asked));
+  assert.match(asked.reason, /the example door broke/);
 });
 
 test('a /compact that herdr provably never typed did not run, and one it may have typed is unknown', async (t) => {
@@ -577,4 +663,18 @@ test('a compaction whose daemon stopped mid-act is unknown, whether the next ser
   take(Date.now() - 3_600_000);
   await pruneState({ connected: new Set(), now: Date.now() });
   unknown();
+});
+
+test('an outcome this release does not know, in a far answer, is read as unknown', async () => {
+  const links = new RelayLinks({ resolve: async (label) => ({ id: label, label, target: label, session: 'default', enabled: true }) });
+  let answer: Record<string, unknown> = {};
+  (links as unknown as { ask: () => Promise<string> }).ask = async () => JSON.stringify({ compacted: false, reason: 'an example reason', ...answer });
+  const heard = async (outcome?: unknown) => {
+    answer = outcome === undefined ? {} : { outcome };
+    return links.compact('child-box', { parentId: 'p-1', childId: 'child-worker', name: 'worker', kind: 'claude', paneId: 'w1:p3' });
+  };
+  assert.deepEqual(await heard('not-run'), { compacted: false, reason: 'an example reason', outcome: 'not-run' });
+  assert.deepEqual(await heard('unknown'), { compacted: false, reason: 'an example reason', outcome: 'unknown' });
+  assert.deepEqual(await heard('example-later-word'), { compacted: false, reason: 'an example reason', outcome: 'unknown' });
+  assert.deepEqual(await heard(), { compacted: false, reason: 'an example reason' }, 'an older machine names none');
 });

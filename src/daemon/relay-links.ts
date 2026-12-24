@@ -658,7 +658,11 @@ export class RelayLinks {
       // An answer nobody can read says as little as none, so it takes the throw below.
     }
     if (answer.compacted === true && typeof answer.at === 'string' && answer.at) return { compacted: true, at: answer.at };
-    if (answer.compacted === false && typeof answer.reason === 'string' && answer.reason) return { compacted: false, reason: answer.reason };
+    if (answer.compacted === false && typeof answer.reason === 'string' && answer.reason) {
+      // An outcome this release does not know proves nothing either way.
+      const outcome = answer.outcome === undefined ? undefined : answer.outcome === 'not-run' ? 'not-run' : 'unknown';
+      return { compacted: false, reason: answer.reason, ...(outcome ? { outcome } : {}) };
+    }
     // The act there ran to some end that this answer does not name.
     throw new RelayAnswerLost(`machine ${host} answered the compaction without a boundary or a reason`);
   }

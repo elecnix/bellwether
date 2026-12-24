@@ -12,8 +12,9 @@
 \* The act on a far child runs on its machine, and the relay can lose its answer
 \* (LoseAnswer) or the parent's daemon can stop (Stop) while that act goes on,
 \* so it can still type and compact after the request ended here. A far act that
-\* typed, saw no boundary in its bound and said so is outside the spec: the
-\* answer it sends has no field for that, and the parent reads it as not run.
+\* typed and saw no boundary in its bound says so in its answer (FarExpire). A
+\* far machine of an older release (Older) sends its reason alone, for that and
+\* for a refusal alike, so the parent cannot tell the two apart.
 \*
 \* What the spec judges:
 \*   NeverTypesInATurn    nothing is typed while the session's turn runs
@@ -31,9 +32,11 @@
 \*   Proof         "answered" waits for the boundary
 \*   Dedupe        the record keeps the receipt it took past the request's end
 \*   Unknown       an act that ends with no proof either way is told as unknown
+\*   Unconfirmed   an answer that does not say which it was is told as unknown
+\* Older is no fault: it is a far machine whose release predates the outcome.
 EXTENDS Naturals
 
-CONSTANTS CheckStatus, CheckDraft, Claim, Resume, Proof, Dedupe, Unknown
+CONSTANTS CheckStatus, CheckDraft, Claim, Resume, Proof, Dedupe, Unknown, Older, Unconfirmed
 
 VARIABLES
   asked,     \* the session asked to be compacted
@@ -72,6 +75,9 @@ Kept == UNCHANGED <<token, adrift>>
 
 \* How a request ends when the session may have been asked and no proof came.
 NoProof == IF Unknown THEN "unknown" ELSE "stalled"
+
+\* How a request ends on an answer from an older far machine, which gives a reason and no outcome.
+NoOutcome == IF Unconfirmed THEN "unknown" ELSE "stalled"
 
 \* ---------------- the session asks ----------------
 \* A far session's request goes to the outbox first; a near one is Deliver at once.
@@ -123,12 +129,19 @@ Type == /\ (rec = "acted" /\ waiters > 0) \/ adrift
         /\ UNCHANGED <<adrift, asked, outbox, receipt, rec, waiters, draft, boundary>>
 
 \* A refusal of an act adrift reaches nobody, so the request stays as it ended.
-Refuse == /\ token > 0
+Refuse == /\ token > 0 /\ (~Older \/ adrift)
           /\ draft \/ turn = "working"
           /\ \/ rec = "acted" /\ waiters > 0 /\ rec' = "stalled" /\ waiters' = 0
              \/ adrift /\ waiters = 0 /\ UNCHANGED <<rec, waiters>>
           /\ token' = 0
           /\ Same /\ UNCHANGED <<adrift, asked, outbox, receipt, turn, draft>>
+
+\* The gate of an older far machine refuses, and its answer does not say that nothing was typed.
+OlderRefuse == /\ Older /\ token > 0
+               /\ draft \/ turn = "working"
+               /\ rec = "acted" /\ waiters > 0 /\ rec' = NoOutcome /\ waiters' = 0
+               /\ token' = 0
+               /\ Same /\ UNCHANGED <<adrift, asked, outbox, receipt, turn, draft>>
 
 \* The harness finishes the compaction, or never does.
 Compacts == /\ typed > 0 /\ ~boundary
@@ -147,6 +160,11 @@ Expire == /\ waiters > 0
              \/ rec = "acted" /\ typed > 0 /\ rec' = NoProof
           /\ waiters' = 0
           /\ Same /\ Kept /\ UNCHANGED <<asked, outbox, receipt, turn, draft>>
+
+\* The bound passes on a far machine that typed, and its answer comes back.
+FarExpire == /\ rec = "acted" /\ waiters > 0 /\ typed > 0
+             /\ rec' = (IF Older THEN NoOutcome ELSE NoProof) /\ waiters' = 0
+             /\ Same /\ Kept /\ UNCHANGED <<asked, outbox, receipt, turn, draft>>
 
 \* The relay to a far machine loses the answer. The act there goes on.
 LoseAnswer == /\ rec = "acted" /\ waiters > 0
@@ -170,8 +188,8 @@ Arm == /\ waiters = 0
                               ELSE waiters' = 1 /\ token' = 1 /\ UNCHANGED rec
        /\ Same /\ UNCHANGED <<adrift, asked, outbox, receipt, turn, draft>>
 
-Next == \/ Ask \/ Deliver \/ TurnEnds \/ TurnStarts \/ Drafts \/ Take \/ Type \/ Refuse
-        \/ Compacts \/ Answer \/ Expire \/ LoseAnswer \/ Stop \/ Arm
+Next == \/ Ask \/ Deliver \/ TurnEnds \/ TurnStarts \/ Drafts \/ Take \/ Type \/ Refuse \/ OlderRefuse
+        \/ Compacts \/ Answer \/ Expire \/ FarExpire \/ LoseAnswer \/ Stop \/ Arm
 
 Spec == Init /\ [][Next]_vars
 

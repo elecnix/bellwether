@@ -11,6 +11,7 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { cardOfSession, ensureEntry } from '../../src/core/knowledge-lineage.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { newPluginToken, tokenHash } from '../../src/core/plugins.ts';
+import { lastPaneRefusal } from '../../src/core/pane-agent.ts';
 import { emptyParent, mutateParent, readParent, saveParent } from '../../src/core/registry.ts';
 import { runAgentRestart } from '../../src/core/restart.ts';
 import { resumeSession } from '../../src/core/session-resume.ts';
@@ -25,13 +26,16 @@ import '../fixtures/quiet-machine.ts';
 
 const SESSION = 'example-root-session';
 
+/** What a start asks herdr about the last pane. */
+type Asked = 'pane.get' | 'pane.process_info' | 'agent.list';
+
 interface Place {
   world: FakeWorld;
   pane: FakePane;
   /** Pane ids herdr still answers for though its list has the pane under another. */
   moved: Map<string, string>;
   /** Have herdr fail each question of this kind. */
-  mute: (method: 'pane.get' | 'pane.process_info') => void;
+  mute: (method: Asked, times?: number) => void;
 }
 
 /** The wait for herdr to name a session, short because herdr names none in the first start. */
@@ -44,12 +48,14 @@ async function starting(t: test.TestContext) {
   const world = fakeWorld('w1', naming);
   world.add({ pane_id: 'w1:p0' });
   const moved = new Map<string, string>();
-  const muted = new Set<string>();
+  const muted = new Map<string, number>();
   const fake = await startFakeHerdr({
     respond: (request) => {
       const named = String(request.params['pane_id']);
       const pane = world.panes.get(moved.get(named) ?? named);
-      if (muted.has(request.method)) return { error: { code: 'internal', message: 'herdr is starting' } };
+      const silent = muted.get(request.method) ?? 0;
+      if (silent > 0) muted.set(request.method, silent - 1);
+      if (silent > 0) return { error: { code: 'internal', message: 'herdr is starting' } };
       if (request.method === 'pane.get') return pane ? { result: { type: 'pane_info', pane } } : { error: { code: 'pane_not_found', message: 'no such pane' } };
       if (request.method === 'pane.process_info' && pane) return world.respond({ ...request, params: { ...request.params, pane_id: pane.pane_id } });
       return world.respond(request);
@@ -89,7 +95,7 @@ async function starting(t: test.TestContext) {
   delete naming.sessionReportsAfterMs;
   const pane = world.panes.get(readParent(record.id)?.paneId ?? '');
   assert.ok(pane && !pane.agent_session, 'the record names the pane it opened, and herdr named no session there');
-  return { place: { world, pane, moved, mute: (method) => void muted.add(method) } satisfies Place, record, first, inbox, command, consult, restart, starts };
+  return { place: { world, pane, moved, mute: (method, times = Number.POSITIVE_INFINITY) => void muted.set(method, times) } satisfies Place, record, direct, first, inbox, command, consult, restart, starts };
 }
 
 /** What the pane of the first start shows by the time somebody asks again. */
@@ -193,4 +199,28 @@ test('a resume does not report another session in the new pane when herdr named 
   const { first } = await starting(t);
   assert.doesNotMatch(first, /another session/, first);
   assert.match(first, /herdr has named no session/, first);
+});
+
+test('the look asks herdr once more when a question fails, and refuses when both fail', { timeout: 60_000 }, async (t) => {
+  for (const method of ['pane.get', 'pane.process_info', 'agent.list'] as const) {
+    for (const times of [1, 2]) {
+      await t.test(`${method} fails ${times === 1 ? 'once' : 'twice'}`, async (t) => {
+        const { place, record, direct } = await starting(t);
+        // The pane holds another session, so every question gets asked and the start is free to go.
+        Object.assign(place.pane, { agent_session: { agent: 'pi', kind: 'id', source: 'herdr:pi', value: 'example-other-session' } });
+        place.mute(method, times);
+        const refused = await lastPaneRefusal(direct, readParent(record.id)?.paneId, SESSION);
+        if (times === 1) assert.equal(refused, undefined);
+        else assert.match(refused ?? '', /herdr could not say what runs in pane/);
+      });
+    }
+  }
+});
+
+test('a resume starts the session after one failed answer about its last pane', { timeout: 30_000 }, async (t) => {
+  const it = await starting(t);
+  ENDS[1]?.then(it.place);
+  it.place.mute('pane.process_info', 1);
+  const answer = await it.command();
+  assert.equal(it.starts(), 2, answer);
 });

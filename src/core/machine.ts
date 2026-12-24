@@ -2,6 +2,7 @@
 // runs `herdr --session <s> remote-api-bridge` over SSH on the saved profile's
 // target, and speaks the socket protocol over that process's stdio. Bellwether
 // does the same, so a subscription to a remote pane works like a local one.
+import { cutStart } from './cut-text.ts';
 import { toolPath } from './tool-path.ts';
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -62,7 +63,7 @@ export function bridgeDialer(profile: Pick<MachineProfile, 'target' | 'session' 
     child.stdin.on('error', () => {});
     child.stdout.on('data', (chunk: Buffer) => events.emit('data', chunk));
     child.stderr.on('data', (chunk: Buffer) => {
-      stderr = `${stderr}${chunk.toString('utf8')}`.slice(-2000);
+      stderr = cutStart(`${stderr}${chunk.toString('utf8')}`, 2000);
     });
     // Wait for the process to close rather than for stdout to end, so a failed
     // bridge reports its stderr instead of a bare closed connection.

@@ -7,8 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { addedDirs, argWords, asksLate, auditArgs, checkArgChange, decideArgs, describeLaunchArgs, launchArgsDoctorLines, planTokens, resumedPlan, spawnPlan } from '../../src/core/launch-args.ts';
+import { addedDirs, argWords, asksLate, auditArgs, checkArgChange, crossingPlan, decideArgs, describeLaunchArgs, launchArgsDoctorLines, planTokens, resumedPlan, spawnPlan } from '../../src/core/launch-args.ts';
 import { claude } from '../../src/core/harnesses/claude.ts';
+import { pi } from '../../src/core/harnesses/pi.ts';
+import { routeLaunch } from '../../src/core/routes.ts';
+import { childArgs } from '../../src/core/spawn.ts';
 import type { ArgPlan } from '../../src/core/types.ts';
 
 const SELF = { kind: 'self' as const, who: 'itself' };
@@ -421,4 +424,112 @@ test('the audit words keep a caller-supplied document out of the log, as its byt
   // A path is not a document, and passes as it is.
   assert.equal(auditArgs(['--settings=/srv/example/settings.json', '--permission-mode', 'acceptEdits']), '--settings=/srv/example/settings.json --permission-mode acceptEdits');
   assert.equal(auditArgs([]), 'none');
+});
+
+/** The words after Bellwether's own on the line of a pi child that restarts with this plan, as the record stores it. */
+function piLine(plan: ArgPlan | undefined): string[] {
+  const stored = plan && (JSON.parse(JSON.stringify(plan)) as ArgPlan);
+  const line = childArgs('pi', { args: planTokens('pi', stored) }, {}, { resume: ['--session', '/sessions/one.jsonl'] });
+  return line.slice(line.indexOf('--session') + 2);
+}
+
+function piRestart(plan: ArgPlan, change: { add?: string[]; remove?: string[] }): ArgPlan {
+  return decideArgs({ kind: 'pi', name: 'worker', plan }, checkArgChange(change.add, change.remove), SELF, AT).plan;
+}
+
+test('a restart of a pi child puts a flag=value argument on the line as two words', () => {
+  const plan = piRestart({ spawn: ['--verbose'] }, { add: ['--thinking=low'] });
+  assert.deepEqual(plan.added, ['--thinking', 'low'], 'the record holds two words');
+  assert.deepEqual(piLine(plan), ['--verbose', '--thinking', 'low']);
+  assert.deepEqual(piLine(piRestart({}, { add: ['--append-system-prompt=a=b c'] })), ['--append-system-prompt', 'a=b c'], 'only the first equals sign parts them');
+  // The change replaces and removes the argument, whichever form each side has.
+  assert.deepEqual(piLine(piRestart(plan, { add: ['--thinking=high'] })), ['--verbose', '--thinking', 'high']);
+  for (const named of ['--thinking=low', '--thinking low', '--thinking']) assert.deepEqual(piLine(piRestart(plan, { remove: [named] })), ['--verbose'], named);
+});
+
+test('a pi child whose record holds flag=value as one word comes back with two words', () => {
+  for (const plan of [{ added: ['--thinking=low'] }, { spawn: ['--thinking=low'] }] as ArgPlan[]) {
+    assert.deepEqual(piLine(plan), ['--thinking', 'low'], 'a restart that changes nothing');
+    assert.deepEqual(decideArgs({ kind: 'pi', name: 'worker', plan }, undefined, SELF, AT).plan, 'added' in plan ? { added: ['--thinking', 'low'] } : { spawn: ['--thinking', 'low'] }, 'the plan that crosses to another machine');
+    assert.deepEqual(piLine(piRestart(plan, { add: ['--verbose'] })), ['--thinking', 'low', '--verbose']);
+    assert.deepEqual(piLine(piRestart(plan, { remove: ['--thinking'] })), []);
+    assert.deepEqual(piLine(resumedPlan('pi', plan, ['--thinking=high'], 'worker was not resumed:')), ['--thinking', 'high']);
+  }
+});
+
+test('a spawn and a resume of a pi child put flag=value on the line as two words', () => {
+  assert.deepEqual(childArgs('pi', { args: ['--thinking=low', '--', '--mode=text'] }).slice(-4), ['--thinking', 'low', '--', '--mode=text'], 'nothing after -- is a flag');
+  assert.deepEqual(spawnPlan('pi', ['--thinking=low']), { spawn: ['--thinking', 'low'] });
+  // Claude Code reads both forms, and keeps the one it was given.
+  assert.deepEqual(childArgs('claude', { args: ['--effort=low'] }).slice(-1), ['--effort=low']);
+});
+
+test('a pi flag that Bellwether does not know stays one word, so its value never runs as a prompt', () => {
+  // pi hands --name=value to its extensions, and --verbose takes no value, so `true` alone would be a prompt.
+  for (const token of ['--example-flag=low', '--example-flag=-5', '--example-flag=', '--verbose=true']) assert.deepEqual(piLine(piRestart({}, { add: [token] })), [token]);
+  const added = piRestart({}, { add: ['--example-flag=low'] });
+  assert.deepEqual(piLine(piRestart(added, { add: ['--example-flag=high'] })), ['--example-flag=high']);
+  assert.deepEqual(piLine(piRestart(added, { remove: ['--example-flag'] })), []);
+  assert.deepEqual(piLine(resumedPlan('pi', added, ['--example-flag=high'], 'worker was not resumed:')), ['--example-flag=high']);
+  // A stored plan whose restart took the flag off or replaced it.
+  assert.deepEqual(piLine({ spawn: ['--example-flag=low'], removed: ['--example-flag'] }), []);
+  assert.deepEqual(piLine({ spawn: ['--example-flag=low'], added: ['--example-flag=high'] }), ['--example-flag=high']);
+  // A flag of pi's own takes the next word whatever it starts with.
+  assert.deepEqual(piLine(piRestart({}, { add: ['--append-system-prompt=- be brief'] })), ['--append-system-prompt', '- be brief']);
+});
+
+test('the refusal of a flag and value joined by a space recommends the entries that harness reads, and they work', () => {
+  const said = (kind: string, add: string[]): string => {
+    try {
+      decideArgs({ kind, name: 'worker' }, { add }, SELF, AT);
+    } catch (error) {
+      return (error as Error).message;
+    }
+    throw new Error('the change was taken');
+  };
+  const message = said('pi', ['--thinking low']);
+  assert.match(message, /To add it, pass --thinking and low as two entries\.$/);
+  assert.doesNotMatch(message, /--thinking=low/);
+  assert.deepEqual(piLine(piRestart({}, { add: ['--thinking', 'low'] })), ['--thinking', 'low']);
+  assert.doesNotMatch(said('pi', ['--thinking']), /--thinking=/, 'nor for a value that is missing');
+  assert.match(said('claude', ['--effort low']), /pass it as one entry, --effort=low/);
+  // Bellwether cannot tell whether a flag it does not know takes a value, so it goes in as one entry, which pi hands to its extensions.
+  assert.match(said('pi', ['--example-flag low']), /pass it as one entry, --example-flag=low/);
+});
+
+test('the pi entry declares every flag that `pi --help` 1.7.0 prints with a required value', () => {
+  const help = fs.readFileSync(new URL('../fixtures/pi-help-1.7.0.txt', import.meta.url), 'utf8');
+  const required = [...help.matchAll(/^ {2}(-[^\s,]+(?:, -[^\s,]+)*) <[^>]+>/gm)].flatMap((match) => (match[1] as string).split(', '));
+  assert.ok(required.length > 20, `the help parses: ${required.length} flags`);
+  assert.deepEqual(required.filter((flag) => !pi.arguments?.values.includes(flag)), []);
+});
+
+test('what a restart decided crosses to an older daemon as a line it launches word for word', () => {
+  // A daemon from before 0.1.48 launches `spawn` as it is when a plan names nothing added or removed. It
+  // knows neither --name nor --exclude-tools as a flag with a value, and it drops an added word that repeats.
+  for (const [spawn, change] of [
+    [['--name', 'work', '--verbose'], { remove: ['--name'] }],
+    [['--name', 'work', '--verbose'], { add: ['--name', 'play'] }],
+    [['--exclude-tools=bash'], { add: ['--verbose'], remove: ['--exclude-tools'] }],
+    [['--verbose'], { add: ['--name=high', '--thinking=high'] }],
+    [['--verbose'], { add: ['--append-system-prompt= be brief'] }],
+  ] as [string[], { add?: string[]; remove?: string[] }][]) {
+    const plan = piRestart({ spawn }, change);
+    const crossed = crossingPlan('pi', plan);
+    assert.deepEqual(crossed, { spawn: piLine(plan), changes: plan.changes }, JSON.stringify(change));
+  }
+  const plain: ArgPlan = { spawn: ['--verbose'] };
+  assert.equal(crossingPlan('pi', plain), plain, 'a plan no restart changed crosses as the record holds it');
+});
+
+test("a route's own arguments for pi go on the line as two words", () => {
+  const { argv } = routeLaunch({ launcher: ['example-router'], harnessArgs: { pi: ['--thinking=low'] } } as unknown as Parameters<typeof routeLaunch>[0], { name: 'example' }, 'pi', ['--approve']);
+  assert.deepEqual(argv, ['example-router', 'pi', '--thinking', 'low', '--approve']);
+});
+
+test('an added value that looks like a flag takes no flag of that name off the line', () => {
+  const plan: ArgPlan = { spawn: ['--verbose'] };
+  assert.deepEqual(piLine(piRestart(plan, { add: ['--append-system-prompt=--verbose'] })), ['--verbose', '--append-system-prompt', '--verbose'], 'a restart');
+  assert.deepEqual(piLine(resumedPlan('pi', plan, ['--append-system-prompt=--verbose'], 'worker was not resumed:')), ['--verbose', '--append-system-prompt', '--verbose'], 'a resume');
+  assert.deepEqual(restarted({ spawn: ['--verbose'] }, { add: ['--append-system-prompt', '--verbose'] }), ['--verbose', '--append-system-prompt', '--verbose'], 'a harness that reads both forms');
 });

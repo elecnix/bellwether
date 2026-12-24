@@ -43,6 +43,7 @@ const ADAPTER_MODULES: readonly string[] = [
   'src/daemon/lock.ts',
   'src/daemon/starter.ts',
   // Leaves of src/core/ that hold no state.
+  'src/core/cut-text.ts',
   'src/core/daemon-record.ts',
   'src/core/depth-env.ts',
   'src/core/harnesses/kinds.ts',

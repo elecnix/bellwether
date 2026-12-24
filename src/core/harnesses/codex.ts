@@ -71,6 +71,8 @@ function hasFlag(extra: string[], short: string, long: string): boolean {
 const codexArguments: HarnessArguments = {
   values: ['-m', '--model', '-c', '--config', '-s', '--sandbox', '-a', '--ask-for-approval', '-C', '--cd', '--profile', '--add-dir', '--enable', '--disable', '-i', '--image'],
   lists: ['-i', '--image'],
+  // Codex parses its line with clap 4, which takes both forms of a long flag.
+  readsEquals: true,
   repeats: ['--add-dir', '--enable', '--disable'],
   owned: {
     '-m': 'use model',

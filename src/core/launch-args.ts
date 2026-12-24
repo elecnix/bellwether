@@ -18,7 +18,10 @@
 // that word may be its value, and a harness reads a word left behind as a
 // prompt. Every refusal shows the words on the line and the request that
 // works. The `--flag value` and `--flag=value` forms name the same argument,
-// and the plan keeps each one in the form it was given.
+// and the plan keeps each one in the form it was given, unless the harness
+// entry says the harness doesn't read `--flag=value`. Then the plan and every
+// launch line hold a flag that the entry declares and its value as two words
+// (`splitFlags`, issue #933).
 //
 // An add that names a flag the line already carries replaces it. A resume
 // replaces it too, unless the harness entry says the flag repeats.
@@ -30,6 +33,7 @@
 // change, with who asked and what it added and removed, and nothing else
 // about permissions.
 import { createHash } from 'node:crypto';
+import { flagName, splitFlags } from './args.ts';
 import { readSettingsDocument, type SettingsDocument } from './claude-hooks.ts';
 import { requireHarness } from './harnesses/index.ts';
 import type { HarnessArguments } from './harnesses/types.ts';
@@ -54,18 +58,30 @@ function specOf(kind: string): HarnessArguments | undefined {
   return requireHarness(kind).arguments;
 }
 
-/** The flag this token names, in any form the harness reads, or undefined for a bare word. A negative number is a value. */
-function flagName(token: string): string | undefined {
-  if (!token.startsWith('-') || token.length < 2 || /^-\d/.test(token)) return undefined;
-  const eq = token.startsWith('--') ? token.indexOf('=') : -1;
-  return eq > 0 ? token.slice(0, eq) : token;
-}
-
 /** What the filter reads of a harness entry: which flags take a value, and which take a list. */
 type FlagValues = Pick<HarnessArguments, 'values' | 'lists'>;
 
 /** What a change to a plan reads of a harness entry. */
 type LineSpec = FlagValues & Pick<HarnessArguments, 'repeats' | 'removalNotes'>;
+
+/** A line's arguments in the form this harness reads (`splitFlags`). */
+export function harnessWords(kind: string, tokens: readonly string[]): string[] {
+  return splitFlags(tokens, specOf(kind));
+}
+
+/** A plan with its arguments in the form this harness reads. The same plan comes back when nothing changes. */
+function harnessPlan(kind: string, plan: ArgPlan): ArgPlan {
+  const spawn = plan.spawn && harnessWords(kind, plan.spawn);
+  const added = plan.added && harnessWords(kind, plan.added);
+  if (spawn?.length === plan.spawn?.length && added?.length === plan.added?.length) return plan;
+  return { ...plan, ...(spawn ? { spawn } : {}), ...(added ? { added } : {}) };
+}
+
+/** How to pass a flag and its value in add_args, in a form that this harness reads and Bellwether takes. */
+function addRequest(spec: HarnessArguments, flag: string, value: string): string {
+  const twoEntries = !flag.startsWith('--') || (spec.readsEquals === false && spec.values.includes(flag));
+  return twoEntries ? `pass ${flag} and ${value} as two entries` : `pass it as one entry, ${flag}=${value}`;
+}
 
 /** Whether a token is a word that no flag of its own explains, so a harness could read it as a prompt. */
 function bareWord(token: string | undefined): token is string {
@@ -84,6 +100,18 @@ function flagEnd(tokens: readonly string[], index: number, spec: FlagValues): nu
   let end = index + 1;
   if (spec.lists?.includes(token)) while (bareWord(tokens[end + 1])) end += 1;
   return end;
+}
+
+/** The flags that a line names, up to the `--` that ends them. A value that looks like a flag is not one. */
+function flagNames(tokens: readonly string[], spec: FlagValues): string[] {
+  const names = new Set<string>();
+  for (let index = 0; index < tokens.length && tokens[index] !== '--'; index += 1) {
+    const name = flagName(tokens[index] as string);
+    if (name === undefined) continue;
+    names.add(name);
+    index = flagEnd(tokens, index, spec);
+  }
+  return [...names];
 }
 
 /** The tokens of one line with these flags taken out, each with all its values. Everything after `--` stays as it is. */
@@ -284,15 +312,27 @@ function beforeEnd(tokens: readonly string[]): readonly string[] {
 
 /** What a plan leaves of the spawn's arguments, less each flag a restart took off or replaced. */
 function spawnLeft(plan: ArgPlan, spec: FlagValues): string[] {
-  const replaced = (plan.added ?? []).map(flagName).filter((name): name is string => name !== undefined);
-  return withoutFlags(plan.spawn ?? [], new Set([...(plan.removed ?? []), ...replaced]), spec);
+  return withoutFlags(plan.spawn ?? [], new Set([...(plan.removed ?? []), ...flagNames(plan.added ?? [], spec)]), spec);
 }
 
 /** The arguments a plan puts on the launch line, after the harness's own: the spawn's, less what a restart took off or replaced, then what one added. */
 export function planTokens(kind: string, plan: ArgPlan | undefined): string[] {
   if (!plan) return [];
   const spec = specOf(kind) ?? { values: [] };
-  return joinArgs(spawnLeft(plan, spec), plan.added ?? []);
+  const read = harnessPlan(kind, plan);
+  return joinArgs(spawnLeft(read, spec), read.added ?? []);
+}
+
+/**
+ * The plan as it crosses to the daemon on a child's machine. What a restart
+ * added or removed crosses as the finished line, in `spawn`, which every
+ * daemon launches word for word. An older daemon would work the line out from
+ * its own list of flags, where a flag it lacks loses its name and leaves its
+ * value behind as a prompt. It also drops an added word that repeats.
+ */
+export function crossingPlan(kind: string, plan: ArgPlan): ArgPlan {
+  if (!plan.added?.length && !plan.removed?.length) return plan;
+  return { spawn: planTokens(kind, plan), ...(plan.changes ? { changes: plan.changes } : {}) };
 }
 
 /** A --settings value as inline JSON, or the refusal that says why it cannot be read. */
@@ -337,13 +377,13 @@ export function readArgChange(kind: string, change: ArgChange, where: { host?: s
     const token = (change.add as string[])[index] as string;
     if (flagName(token) === undefined || token === '--') {
       const before = add.at(-1);
-      const joined = before?.tokens.length === 1 && before.flag.startsWith('--') && before.tokens[0] === before.flag ? ` If it is the value of ${before.flag}, pass it as one entry, ${before.flag}=${token}.` : '';
+      const joined = before?.tokens.length === 1 && before.flag.startsWith('--') && before.tokens[0] === before.flag ? ` If it is the value of ${before.flag}, ${addRequest(spec, before.flag, token)}.` : '';
       throw new ArgRefused(`add_args takes flags, such as --permission-mode bypassPermissions, and ${JSON.stringify(token)} is not one.${joined}`);
     }
     const spaced = /^(-[^\s=]+)\s+(.+)$/s.exec(token);
     if (spaced) {
       const [, name, rest] = spaced as unknown as [string, string, string];
-      throw new ArgRefused(`${JSON.stringify(token)} holds a flag and its value with a space between them, which the harness would read as one word. ${name.startsWith('--') ? `To add it, pass it as one entry, ${name}=${rest}.` : `To add it, pass ${name} and ${rest} as two entries.`}`);
+      throw new ArgRefused(`${JSON.stringify(token)} holds a flag and its value with a space between them, which the harness would read as one word. To add it, ${addRequest(spec, name, rest)}.`);
     }
     const eq = token.startsWith('--') ? token.indexOf('=') : -1;
     let flag: string;
@@ -356,7 +396,7 @@ export function readArgChange(kind: string, change: ArgChange, where: { host?: s
       if (spec.values.includes(flag)) {
         value = (change.add as string[])[index + 1];
         if (value === undefined || value === '' || value === '--') {
-          throw new ArgRefused(`${flag} takes a value, and add_args names none after it. Add the flag and its value as two entries, a ${flag} and a value, or as one entry ${flag}=<value>.`);
+          throw new ArgRefused(`${flag} takes a value, and add_args names none after it. Add the flag and its value as two entries, a ${flag} and a value${spec.readsEquals === false ? '' : `, or as one entry ${flag}=<value>`}.`);
         }
         index += 1;
       }
@@ -375,8 +415,8 @@ export function readArgChange(kind: string, change: ArgChange, where: { host?: s
       throw new ArgRefused(`${flag} is named twice in add_args, so the restart would not know which value to put on the line. Name it once.`);
     }
     seen.add(flag);
-    // The argument stays in the form the caller gave, so the harness reads --flag=value as one word.
-    add.push({ flag, tokens: value === undefined ? [flag] : eq > 0 ? [`${flag}=${value}`] : [flag, value] });
+    // The argument stays in the form the caller gave, unless the harness doesn't read that form.
+    add.push({ flag, tokens: harnessWords(kind, value === undefined ? [flag] : eq > 0 ? [`${flag}=${value}`] : [flag, value]) });
   }
   const remove: string[] = [];
   const asked = (change.remove ?? []).map((raw) => raw.trim());
@@ -435,7 +475,7 @@ export interface ArgDecision {
  */
 export function decideArgs(subject: { kind: string; name: string; plan?: ArgPlan; argv?: readonly string[]; host?: string; cwd?: string }, change: ArgChange | undefined, who: ArgWho, at: string): ArgDecision {
   const kind = subject.kind;
-  const plan = subject.plan ?? {};
+  const plan = harnessPlan(kind, subject.plan ?? {});
   const spec: LineSpec = specOf(kind) ?? { values: [] };
   const current = planTokens(kind, plan);
   if (!change || (!change.add?.length && !change.remove?.length)) {
@@ -525,7 +565,7 @@ export function spawnBase(kind: string, args: readonly string[] | undefined): st
   const spec = specOf(kind);
   if (!spec) return [...args];
   const owned = new Set(Object.keys(spec.owned));
-  return withoutFlags(args, owned, spec);
+  return withoutFlags(harnessWords(kind, args), owned, spec);
 }
 
 /**
@@ -634,11 +674,12 @@ export function resumeOwnedArgs(kind: string, args: readonly string[], lead: str
  * values cannot be counted cannot be replaced either, so it is refused in a
  * sentence that begins with `lead`.
  */
-export function resumedPlan(kind: string, previous: ArgPlan | undefined, args: readonly string[], lead: string): ArgPlan | undefined {
+export function resumedPlan(kind: string, stored: ArgPlan | undefined, args: readonly string[], lead: string): ArgPlan | undefined {
+  const previous = stored && harnessPlan(kind, stored);
   const given = spawnBase(kind, args);
   if (!given.length) return previous;
   const spec: LineSpec = specOf(kind) ?? { values: [] };
-  const names = [...new Set(beforeEnd(given).map(flagName).filter((name): name is string => name !== undefined))];
+  const names = flagNames(given, spec);
   const repeats = (flag: string): boolean => Boolean(spec.lists?.includes(flag) || spec.repeats?.includes(flag));
   const before = previous?.added ?? [];
   const replaced = new Set(names.filter((flag) => !repeats(flag)));

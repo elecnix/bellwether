@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cut } from '../_lib/plugin1.js';
 
 /** The harness names the inbox uses, and the name Bellwether's registry id starts with. */
 export const HARNESSES = /** @type {const} */ ({ claude: 'claude-code', pi: 'pi' });
@@ -183,7 +184,7 @@ export function resumeRequestOf(start) {
   const refuse = (/** @type {string} */ reason, /** @type {string} */ detail) => ({ refused: { reason, detail } });
   if (start['by'] !== 'person') return refuse('not allowed', 'this spawner starts a session only when the person asks');
   const harness = Object.hasOwn(HARNESSES, start['harness']) ? HARNESSES[/** @type {keyof typeof HARNESSES} */ (start['harness'])] : undefined;
-  if (!harness) return refuse('harness missing', `this spawner starts claude and pi sessions, and ${String(start['harness']).slice(0, 32)} is neither`);
+  if (!harness) return refuse('harness missing', `this spawner starts claude and pi sessions, and ${cut(String(start['harness']), 32)} is neither`);
   if (typeof start['session'] !== 'string' || !SESSION.test(start['session'])) return refuse('not allowed', 'the session id is not one a harness takes');
   const card = typeof start['card'] === 'string' ? start['card'].slice(0, 200) : undefined;
   // No text of its own: the inbox delivers the person's answer once the session connects. A request with
@@ -211,10 +212,10 @@ export function resumeRequestOf(start) {
 export function refusalOf(given) {
   const at = given.indexOf(': ');
   const head = at > 0 ? given.slice(0, at) : given;
-  const detail = (at > 0 ? given.slice(at + 2) : given).slice(0, DETAIL_MAX);
+  const detail = cut(at > 0 ? given.slice(at + 2) : given, DETAIL_MAX);
   if (/session file is gone|transcript .*is gone/.test(detail)) return { reason: 'transcript gone', detail };
   if (head === 'not allowed' && /whose own daemon resumes it there/.test(detail)) return { reason: 'no such agent', detail };
-  return { reason: head.slice(0, 64), detail };
+  return { reason: cut(head, 64), detail };
 }
 
 export const sleep = (/** @type {number} */ ms, /** @type {AbortSignal} */ signal) =>
@@ -544,7 +545,7 @@ export class InboxSpawner {
     };
     if ('refused' in request) return step({ type: 'start-refused', ...request.refused });
     const byId = typeof start['machine'] === 'string' && this.machineIds.some((one) => one.id === start['machine']);
-    if (!byId && start['host'] !== this.self && !this.hosts.includes(String(start['host']))) return step({ type: 'start-refused', reason: 'not allowed', detail: `this spawner does not serve ${String(start['host']).slice(0, 64)}, and the card carries no machine id it approved` });
+    if (!byId && start['host'] !== this.self && !this.hosts.includes(String(start['host']))) return step({ type: 'start-refused', reason: 'not allowed', detail: `this spawner does not serve ${cut(String(start['host']), 64)}, and the card carries no machine id it approved` });
     if (!record.steps.length) step({ type: 'start-accepted' });
     const work = this.o
       .resume(request, (queued) => {
@@ -554,7 +555,7 @@ export class InboxSpawner {
         if (answer.outcome === 'resumed') step({ type: 'start-started', host: this.self, place: answer.paneId ? `pane ${answer.paneId}` : `session ${answer.session ?? start['session']}` });
         else if (answer.outcome === 'refused') step({ type: 'start-refused', ...refusalOf(answer.reason) });
       })
-      .catch((/** @type {Error} */ error) => step({ type: 'start-failed', reason: 'spawner error', detail: error.message.slice(0, DETAIL_MAX) }))
+      .catch((/** @type {Error} */ error) => step({ type: 'start-failed', reason: 'spawner error', detail: cut(error.message, DETAIL_MAX) }))
       .finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, work);
     await work;

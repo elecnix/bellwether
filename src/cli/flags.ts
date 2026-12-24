@@ -122,12 +122,16 @@ export function restartToolInput(positional: string[], flags: Flags): Record<str
   const entries = (name: string): string[] => (str(flags, name) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
   const argList = (name: string): string[] => {
     const value = flags[name];
-    const list = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+    return Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  };
+  // Each `--add-arg` is one argv word, as `--args` is, so a value stays with its flag.
+  const added = (): string[] => {
+    const list = argList('add-arg');
     for (const arg of list) {
       const equals = arg.indexOf('=');
       const beforeEquals = equals === -1 ? arg : arg.slice(0, equals);
       if (arg.startsWith('-') && /\s/.test(beforeEquals)) {
-        throw new Error(`--${name} takes one argument per flag, and "${arg}" holds several; repeat it for each one, as in \`--${name} --permission-mode --${name} bypassPermissions\``);
+        throw new Error(`--add-arg takes one argument per flag, and "${arg}" holds several; repeat it for each one, as in \`--add-arg --permission-mode --add-arg bypassPermissions\``);
       }
     }
     return list;
@@ -138,8 +142,8 @@ export function restartToolInput(positional: string[], flags: Flags): Record<str
     target,
     ...(entries('add-channel').length ? { add_channels: entries('add-channel') } : {}),
     ...(entries('remove-channel').length ? { remove_channels: entries('remove-channel') } : {}),
-    // Each `--add-arg` is one argv word, as `--args` is, so a value stays with its flag.
-    ...(argList('add-arg').length ? { add_args: argList('add-arg') } : {}),
+    ...(added().length ? { add_args: added() } : {}),
+    // A `--remove-arg` names a flag alone or with its value, as remove_args does (issue #932).
     ...(argList('remove-arg').length ? { remove_args: argList('remove-arg') } : {}),
     ...(flags['no-nudge'] === true ? { nudge: false } : {}),
     ...(typeof text === 'string' ? { nudge_text: text } : {}),

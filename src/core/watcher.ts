@@ -6,6 +6,7 @@
 // events, so a subscription opened after the snapshot would miss whatever
 // happened in between. After a disconnect the watcher takes a fresh snapshot
 // for the same reason.
+import { cutStart } from './cut-text.ts';
 import { farChildrenSession } from './herdr-link.ts';
 import { sessionOf } from './holder.ts';
 import { childExited } from './delivery.ts';
@@ -2878,8 +2879,8 @@ export class Watcher {
   }
 }
 
-function trim(value: string, limit = 3000): string {
-  return value.trim().slice(-limit);
+export function trim(value: string, limit = 3000): string {
+  return cutStart(value.trim(), limit);
 }
 
 /** Read a byte range of a file, for the part appended since the last look. */

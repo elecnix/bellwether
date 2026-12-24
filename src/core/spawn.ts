@@ -24,7 +24,7 @@ import { resolveInactiveMs } from './inactivity.ts';
 import { removeChildFiles } from './mcp-config.ts';
 import { argValue } from './args.ts';
 import { serversRefusal } from './tool-source.ts';
-import { joinArgs, asksLate, auditArgs, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
+import { joinArgs, asksLate, auditArgs, harnessWords, spawnArgsRefusal, spawnPlan } from './launch-args.ts';
 import { writeDaemonLog } from './daemon-record.ts';
 import { launchList } from './channel-config.ts';
 import { fallbackChannels, launchChannels } from './channels.ts';
@@ -169,7 +169,7 @@ export const STARTUP_TIMEOUT_MS = 30_000;
 export function childArgs(kind: string, options: Pick<SpawnOptions, 'model' | 'provider' | 'args'>, files: ChildFiles = {}, extra: { session?: ChildRecord['session']; resume?: string[]; origin?: ChildRecord['origin']; channels?: readonly string[]; admitted?: readonly string[] } = {}): string[] {
   const entry = requireHarness(kind);
   const { briefFile: _brief, ...withoutBrief } = files;
-  return entry.launchArgs({ model: options.model, provider: options.provider, extra: options.args, files: entry.brief.launch ? files : withoutBrief, ...extra });
+  return entry.launchArgs({ model: options.model, provider: options.provider, extra: options.args && harnessWords(kind, options.args), files: entry.brief.launch ? files : withoutBrief, ...extra });
 }
 
 /**

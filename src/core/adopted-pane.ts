@@ -6,6 +6,7 @@
 // the harness in the foreground, holds no unsent text, and runs nothing else
 // in its tree unless accept_loss says so. These functions judge the facts the
 // carry reads on the source machine, so each refusal can be tested alone.
+import { cutText } from './cut-text.ts';
 import { machineName } from './move-plan.ts';
 import type { ProcessInfo } from './start-check.ts';
 
@@ -15,7 +16,7 @@ const QUOTE_MAX = 80;
 /** One line for a refusal or a reply, shortened from a draft or a command line. */
 export function shortenLine(text: string, max = QUOTE_MAX): string {
   const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
+  return flat.length > max ? `${cutText(flat, max - 3)}...` : flat;
 }
 
 /** How many other panes a tab holds, and that the close spares them. Undefined when herdr's pane list could not be read. */

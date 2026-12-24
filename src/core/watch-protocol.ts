@@ -6,6 +6,7 @@
 // its standard output. The `lines` protocol turns each line of output into
 // one event instead. Everything here is pure, so the supervisor and the
 // tests share one reading of a frame.
+import { cutText } from './cut-text.ts';
 import type { WatchCursor } from './watch-types.ts';
 
 /** Who made a tool call, as a plugin hears it: the session's registry id, its pane and harness, and its child id when it has one. */
@@ -159,8 +160,8 @@ export function parsePluginFrame(line: string): PluginFrame {
     case 'result': {
       const request = shortString(frame, 'request', 200) as string;
       if (typeof frame['ok'] !== 'boolean') throw bad('result needs ok as a boolean');
-      const text = typeof frame['text'] === 'string' ? frame['text'].slice(0, 8_000) : undefined;
-      const error = typeof frame['error'] === 'string' ? frame['error'].slice(0, 2_000) : undefined;
+      const text = typeof frame['text'] === 'string' ? cutText(frame['text'], 8_000) : undefined;
+      const error = typeof frame['error'] === 'string' ? cutText(frame['error'], 2_000) : undefined;
       return { type: 'result', request, ok: frame['ok'], ...(text !== undefined ? { text } : {}), ...(error !== undefined ? { error } : {}) };
     }
     case 'done':

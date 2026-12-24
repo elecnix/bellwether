@@ -19,6 +19,8 @@ function storeOf(child: Pick<ChildRecord, 'store' | 'host'>): string | undefined
 
 const kiloArguments: HarnessArguments = {
   values: ['--model', '--session', '--prompt'],
+  // kilo parses its line with yargs, which takes both forms.
+  readsEquals: true,
   owned: {
     '--model': 'use model',
     '--session': 'Bellwether names the session the harness reopens, and to start another session, use agent_spawn with resume',

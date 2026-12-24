@@ -1,6 +1,7 @@
 // parent_report: a child appends one JSON line to its parent's spool file.
 // A file keeps the child and the parent independent: either process can die
 // and the report still waits for the other one.
+import { cutText } from './cut-text.ts';
 import { LOCAL_HOST } from './machine.ts';
 import path from 'node:path';
 import { mcpDir, registryPath, relayChildPath } from './paths.ts';
@@ -265,5 +266,5 @@ export function notePromptForCaller(caller: CallerIdentity, notice: { open: bool
 
 function clipLine(line: string): string {
   const flat = line.replace(/\s+/g, ' ');
-  return flat.length > MODAL_LINE_LIMIT ? `${flat.slice(0, MODAL_LINE_LIMIT - 1)}…` : flat;
+  return flat.length > MODAL_LINE_LIMIT ? `${cutText(flat, MODAL_LINE_LIMIT - 1)}…` : flat;
 }

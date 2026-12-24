@@ -4,6 +4,7 @@
 // output is data"), and both adapters compose their notification with it, so
 // the Claude Code channel and the pi extension say the same thing.
 import crypto from 'node:crypto';
+import { cutText } from './cut-text.ts';
 import { lateNote } from './notice.ts';
 
 /** How many events of one watch an adapter puts in the session at once. The rest wait unread. */
@@ -62,7 +63,7 @@ export function cleanText(text: string): string {
 
 /** One line of at most `max` characters, cleaned the same way. */
 export function cleanLine(value: string, max: number): string {
-  return cleanText(value).replace(/\s+/g, ' ').trim().slice(0, max);
+  return cutText(cleanText(value).replace(/\s+/g, ' ').trim(), max);
 }
 
 /** At most twelve fields, each a key of lower case and underscores and a one-line string of at most 200 characters. */

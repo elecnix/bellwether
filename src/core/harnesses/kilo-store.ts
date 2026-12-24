@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { cutText } from '../cut-text.ts';
 import { channelEntry, MCP_SERVER_NAME } from '../mcp-config.ts';
 import { mcpConfigPath, mcpDir } from '../paths.ts';
 import type { VersionProbe } from './types.ts';
@@ -110,7 +111,7 @@ export function probeKilo(env: NodeJS.ProcessEnv = process.env): Promise<KiloPro
       const version = parseKiloVersion(printed);
       const tail = launcher ? { launcher } : {};
       if (version) resolve({ version, binary, ...tail });
-      else resolve({ unreadable: (printed.trim() || error?.message || 'nothing').slice(0, 200), binary, ...tail });
+      else resolve({ unreadable: cutText(printed.trim() || error?.message || 'nothing', 200), binary, ...tail });
     });
   });
 }

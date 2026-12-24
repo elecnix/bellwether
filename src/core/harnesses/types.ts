@@ -435,6 +435,13 @@ export interface HarnessArguments {
    */
   lists?: readonly string[];
   /**
+   * Whether the harness reads `--flag=value` as a flag with its value. Where
+   * it doesn't, every launch line and record holds a flag from `values` and its
+   * value as two words. Absent means nobody checked, and Bellwether keeps the form the
+   * caller gave.
+   */
+  readsEquals?: boolean;
+  /**
    * The flags among `values`, beyond `lists`, that a line can carry more than
    * once with each value in effect. A resume that names any other flag again
    * replaces the earlier value.

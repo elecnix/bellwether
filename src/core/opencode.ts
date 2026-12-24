@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { cutText } from './cut-text.ts';
 import { channelEntry, MCP_SERVER_NAME } from './mcp-config.ts';
 import { mcpConfigPath, mcpDir } from './paths.ts';
 import { nodeCommand, stablePath } from './stable-path.ts';
@@ -123,7 +124,7 @@ export function probeOpenCode(env: NodeJS.ProcessEnv = process.env): Promise<Ope
       const printed = `${stdout}\n${stderr}`;
       const version = parseOpenCodeVersion(printed);
       if (version) resolve({ version, binary });
-      else resolve({ unreadable: (printed.replace(/\u001b\[[0-9;]*m/g, '').trim() || error?.message || 'nothing').slice(0, 200), binary });
+      else resolve({ unreadable: cutText(printed.replace(/\u001b\[[0-9;]*m/g, '').trim() || error?.message || 'nothing', 200), binary });
     });
   });
 }

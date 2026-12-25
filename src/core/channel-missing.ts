@@ -6,7 +6,7 @@
 // saw it happen writes `channelMissing` on the record; a session a person
 // started has only its transcript, where Claude Code lists the server as failed.
 import { readAppended, MAX_READ_BYTES } from './transcript-cursor.ts';
-import { claudeTranscriptPath } from './transcript.ts';
+import { locateClaudeTranscript } from './transcript.ts';
 import { PLUGIN_FAILURE_WINDOW_MS, skippedServers } from './plugin-cache.ts';
 import { sessionPane, type HerdrView } from './pane-fate.ts';
 import { parentId as registryIdOf } from './paths.ts';
@@ -14,8 +14,8 @@ import { sessionOf } from './holder.ts';
 import type { ChannelMissing, ParentRecord } from './types.ts';
 
 /** What Claude Code's transcript says about Bellwether's plugin server, from the last few megabytes of it. */
-export function skippedBellwether(file: string): ChannelMissing | undefined {
-  const tail = readAppended(file, undefined, { tail: MAX_READ_BYTES });
+export function skippedBellwether(file: string | undefined): ChannelMissing | undefined {
+  const tail = file ? readAppended(file, undefined, { tail: MAX_READ_BYTES }) : undefined;
   if (!tail) return undefined;
   const skipped = skippedServers(tail.lines).filter((server) => server.name.startsWith('plugin:bellwether:')).at(-1);
   if (!skipped) return undefined;
@@ -29,17 +29,17 @@ export function skippedBellwether(file: string): ChannelMissing | undefined {
  * Bellwether channel never came up. A session with a connection has its
  * channel, whatever an older record says.
  */
-export function channelMissingLines(parents: readonly ParentRecord[], view: HerdrView | undefined, options: { connected: ReadonlySet<string>; isLocal: (record: ParentRecord) => boolean; transcriptOf?: (session: string, cwd: string) => string }): string[] {
+export function channelMissingLines(parents: readonly ParentRecord[], view: HerdrView | undefined, options: { connected: ReadonlySet<string>; isLocal: (record: ParentRecord) => boolean }): string[] {
   const lines: string[] = [];
   for (const record of parents) {
     const holder = sessionOf(record);
-    // Only a restart that loaded Bellwether's plugin writes channelMissing, and only a Claude Code session has a transcript at that path.
+    // Only a restart that loaded Bellwether's plugin writes channelMissing, and only a Claude Code transcript lists a failed server.
     if (!holder || record.id !== registryIdOf(holder.harness, holder.session)) continue;
     if (options.connected.has(record.id) || record.restartFailed || !options.isLocal(record)) continue;
     const where = view ? sessionPane(record, view) : undefined;
     if (where && !where.running) continue;
     const pane = record.paneId ?? record.channelMissing?.pane ?? '(unknown)';
-    const missing = record.channelMissing ?? (where?.running && record.cwd ? skippedBellwether((options.transcriptOf ?? claudeTranscriptPath)(holder.session, record.cwd)) : undefined);
+    const missing = record.channelMissing ?? (where?.running ? skippedBellwether(locateClaudeTranscript(holder.session, record.cwd).path) : undefined);
     if (!missing) continue;
     const since = record.channelMissing ? `since a restart at ${missing.at}` : `(its transcript lists the server as failed at ${missing.at})`;
     const again = missing.clearAt && Date.parse(missing.clearAt) > Date.now() ? ` after ${missing.clearAt}, when Claude Code tries that server again` : '';

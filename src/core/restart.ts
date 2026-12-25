@@ -96,7 +96,7 @@ import { learnLaunch } from './knowledge-lineage.ts';
 import { peerBookHolding, sessionAddresses } from './peers.ts';
 import { BARE, ROUTE_ENV, ROUTE_KEY_FILE_ENV, ROUTE_TIER_ENV, launchLine, routeEnvironment, routeLabel, routeLaunch, routeOfAnyArgv, routeServingModel, routeSettings, routesFor, shellQuote, type InPlaceStart, type RouteChange } from './routes.ts';
 import { watchStartup, type StartupWatch } from './startup-dialogs.ts';
-import { claudeTranscriptPath, sessionFrom } from './transcript.ts';
+import { locateClaudeTranscript, sessionFrom } from './transcript.ts';
 import { readAppended } from './transcript-cursor.ts';
 import { PLUGIN_FAILURE_WINDOW_MS, pluginCacheWindow, skippedServers, type PluginFailure } from './plugin-cache.ts';
 import { harnessFor, harnessNamed, requireHarness, resolveTranscript, panelessRefusal } from './harnesses/index.ts';
@@ -2602,8 +2602,10 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // stands now, so only what this start wrote can name a skipped server (issue #860).
   const helloWatch = new AbortController();
   const hello = hooks.sessionHello && loadsBellwetherPlugin(launched.channels) ? hooks.sessionHello(record.id, helloWatch.signal) : undefined;
-  const transcriptFile = hello && record.cwd ? claudeTranscriptPath(plan.session, record.cwd) : undefined;
-  const transcriptBefore = transcriptFile ? readAppended(transcriptFile, undefined, { tail: 0 })?.cursor : undefined;
+  // Claude Code can keep the session under another folder than the record names, and writes no file before the first turn.
+  const transcriptFile = (): string | undefined => (hello ? locateClaudeTranscript(plan.session, record.cwd).path : undefined);
+  const fileBefore = transcriptFile();
+  const transcriptBefore = fileBefore ? readAppended(fileBefore, undefined, { tail: 0 })?.cursor : undefined;
 
   // The harness starts only now, so one process holds the session at a time.
   let startup: StartupWatch | undefined;
@@ -2698,7 +2700,8 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       });
       channel = { connected: true, ...(options.channelRetry ? { retried: `Claude Code skipped Bellwether's server at the first start, in pane ${options.channelRetry.firstPane} (${options.channelRetry.error.replace(/[.\s]+$/, '')}), so Bellwether waited for that cached failure to end and started the session again, and its adapter said hello.` } : {}) };
     } else {
-      const lines = transcriptFile ? (readAppended(transcriptFile, transcriptBefore)?.lines ?? []) : [];
+      const written = fileBefore ?? transcriptFile();
+      const lines = written ? (readAppended(written, transcriptBefore)?.lines ?? []) : [];
       const skipped = skippedServers(lines).find((server) => server.name.startsWith('plugin:bellwether:'));
       const clearAt = skipped?.cached ? Date.parse(skipped.at ?? at) + PLUGIN_FAILURE_WINDOW_MS : undefined;
       if (skipped && clearAt !== undefined) logRestart({ outcome: 'channel-skipped', target: 'parent', parent: record.id, newPane, session: plan.session, error: skipped.error });

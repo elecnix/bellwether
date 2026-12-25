@@ -17,6 +17,7 @@ import { emptyParent, mutateParent, readParent, saveParent } from '../../src/cor
 import { hostName } from '../../src/core/spawn.ts';
 import { channelWords, restartNoticeTold, restartParent, type RestartHooks } from '../../src/core/restart.ts';
 import { channelMissingLines } from '../../src/core/channel-missing.ts';
+import { herdrView } from '../../src/core/pane-fate.ts';
 import { claudeMcpLogRoot, mcpLogDir, PLUGIN_FAILURE_WINDOW_MS } from '../../src/core/plugin-cache.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { CLAUDE_PLUGIN_CHANNEL } from '../../src/core/harnesses/claude.ts';
@@ -107,6 +108,52 @@ test('a start Claude Code skipped Bellwether in goes once more after the window,
   assert.match(channelWords(outcome), /skipped Bellwether's server at the first start, in pane w1:p7 .*recent failure cached.*its adapter said hello/);
   assert.equal(readParent(parentId)?.channelMissing, undefined);
 });
+
+/** Folders a record can name while Claude Code keeps the session under `cwd`: one a resume moved it to, and a link to `cwd`. */
+const OTHER_FOLDERS: Record<string, (cwd: string) => string> = {
+  'another folder than the session began in': (cwd) => {
+    const moved = `${cwd}-moved`;
+    fs.mkdirSync(moved);
+    return moved;
+  },
+  'its folder through a symbolic link': (cwd) => {
+    const link = `${cwd}-link`;
+    fs.symlinkSync(cwd, link);
+    return link;
+  },
+};
+
+for (const [name, folderOf] of Object.entries(OTHER_FOLDERS)) {
+  test(`a session whose record names ${name} starts once more after Claude Code skipped Bellwether`, async (t) => {
+    const { client, fake, parentId, cwd } = await rig(t);
+    // The session ran before, so its file stands already.
+    skippedInTranscript(cwd, Date.now() + PLUGIN_FAILURE_WINDOW_MS);
+    const recorded = folderOf(cwd);
+    mutateParent(parentId, (record) => void (record.cwd = recorded));
+    let hellos = 0;
+    const sessionHello: RestartHooks['sessionHello'] = (_id, signal) => {
+      hellos += 1;
+      if (hellos > 1) return Promise.resolve(true);
+      setTimeout(() => skippedInTranscript(cwd, Date.now() - PLUGIN_FAILURE_WINDOW_MS + 1_500), 100);
+      return new Promise((resolve) => signal.addEventListener('abort', () => resolve(false), { once: true }));
+    };
+    const outcome = await restartParent(client, parentId, hooks(sessionHello), { waitForPlugins: true });
+    assert.equal(harnessStarts(fake).length, 2, 'the session started twice');
+    assert.equal(outcome.channel?.connected, true);
+  });
+
+  test(`doctor names a session without its channel whose record names ${name}`, async (t) => {
+    const { client, parentId, cwd } = await rig(t);
+    skippedInTranscript(cwd, Date.now());
+    const recorded = folderOf(cwd);
+    mutateParent(parentId, (record) => void (record.cwd = recorded));
+    const record = readParent(parentId);
+    assert.ok(record);
+    const lines = channelMissingLines([record], await herdrView(client, await client.paneList()), { connected: new Set(), isLocal: () => true });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0] as string, /its transcript lists the server as failed/);
+  });
+}
 
 for (const leaves of [true, false]) test(`a second start repeats ${leaves ? 'the route its session left, and never calls that model a recorded one' : 'that its model came from the record'}, also to a session that read the first notice`, async (t) => {
   const { client, fake, parentId, cwd } = await rig(t);

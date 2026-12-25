@@ -65,10 +65,10 @@ function typedLines(fake: FakeHerdr): string[] {
 
 /** A parent daemon in this process whose service runs the real tools, with the far machine reached through the relay links. */
 function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks): ServiceFactory {
-  return (_parent, id): ParentService => {
+  return (_parent, id, deps): ParentService => {
     const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: () => {}, relayState: (host) => links.state(host) });
     watcher.start();
-    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), restart: { waitTimeoutMs: 2_000, startupTimeoutMs: 5_000, redrawMs: 10 } };
+    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), ...(deps.inbox ? { inbox: deps.inbox } : {}), restart: { waitTimeoutMs: 2_000, startupTimeoutMs: 5_000, redrawMs: 10 } };
     return {
       tool: (name, args, caller) => runBellwetherTool(ctx, name, args, caller),
       markRead: () => {},
@@ -835,4 +835,93 @@ test('an old far daemon starts a restart that moves the child onto a route on th
   assert.equal(ask?.bareModel, undefined, 'and never the recorded model');
   assert.equal(child().route?.name, 'example-router', 'the record takes the route the restart named');
   assert.equal(child().bareModel, undefined, 'and no longer holds the bare model');
+});
+
+/** Where the child's machine keeps its relay record. */
+function relayFile(space: Room): string {
+  return path.join(space.childHome, 'relay', 'children', `${CHILD_ID}.json`);
+}
+
+/**
+ * A restart keeps the child's pane and fails there, because the harness stops
+ * at a question herdr doesn't recognize. The next list drops the child, so its
+ * machine removes the relay record. Then the session comes up in that pane
+ * after all, and its adapter connects (issue #1045).
+ */
+async function lateChild(t: test.TestContext, space: Room): Promise<{ adapter: DaemonClient; got: string[] }> {
+  const pane = space.world.panes.get(PANE);
+  assert.ok(pane);
+  Object.assign(pane, { screen: CLAUDE_EMPTY, foreground: 'program' });
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) => {
+    if (harnessStart(request) === undefined) return answer(request);
+    delete pane.agent;
+    delete pane.agent_session;
+    Object.assign(pane, { agent_status: 'unknown', foreground: 'program' });
+    return { error: { code: 'agent_start_failed', message: 'example: no agent detected' } };
+  };
+  await assert.rejects(space.parent.tool('agent_restart', { target: NAME }));
+  space.world.answer = answer;
+  assert.ok(child().exitedAt, 'the failed restart marks the child exited');
+  await space.parent.tool('agent_list', {});
+  await until("the child's machine to remove its relay record", () => !fs.existsSync(relayFile(space)));
+  Object.assign(pane, { agent: 'claude', agent_status: 'idle', agent_session: { agent: 'claude', kind: 'id', source: 'herdr:claude', value: SESSION }, screen: CLAUDE_EMPTY, foreground: 'program' });
+  space.far.send({ event: 'pane_agent_status_changed', data: { pane_id: PANE, agent_status: 'idle' } });
+  const got: string[] = [];
+  const adapter = await DaemonClient.connect({ harness: 'claude-code', session: SESSION, cwd: child().cwd ?? '', host: 'child-box', paneId: PANE, depth: 1, childId: CHILD_ID, reportsTo: PARENT_ID, accepts: ['tools', 'message'], herdrSocket: space.far.socketPath }, { socketPath: path.join(space.childHome, 'daemon.sock'), home: space.childHome, spawn: false });
+  t.after(() => adapter.close());
+  adapter.onMessage((message) => {
+    got.push(message.text);
+    void adapter.messageAck(message.id, 'read', { via: 'claude-channel' });
+  });
+  return { adapter, got };
+}
+
+test('a resume that finds a far child alive after a failed restart registers it on its machine again, so its reports and messages get through', async (t) => {
+  const space = await room(t);
+  const { adapter, got } = await lateChild(t, space);
+  const starts = harnessStarts(space.far).length;
+
+  const reply = await space.parent.tool('agent_spawn', { resume: NAME, prompt: 'example first message' });
+
+  assert.match(reply, /treated it as alive/);
+  assert.equal(harnessStarts(space.far).length, starts, 'no second copy starts');
+  assert.ok(fs.existsSync(relayFile(space)), "the child's machine has its relay record again");
+  await until('the prompt to reach the session', () => got.includes('example first message'));
+  await adapter.tool('parent_report', { status: 'progress', text: 'example report after the resume' });
+
+  // Registering is for a missing record alone: a second resume leaves the one there as it is.
+  const before = fs.readFileSync(relayFile(space), 'utf8');
+  await space.parent.tool('agent_spawn', { resume: NAME });
+  assert.equal(JSON.parse(fs.readFileSync(relayFile(space), 'utf8')).registeredAt, JSON.parse(before).registeredAt);
+  assert.equal(harnessStarts(space.far).length, starts);
+});
+
+test("a resume that finds a far child alive doesn't say it is back while its machine doesn't answer, and a later resume registers it", async (t) => {
+  const space = await room(t);
+  await lateChild(t, space);
+  const confirm = space.links.confirm.bind(space.links);
+  space.links.confirm = () => Promise.reject(new Error('machine child-box did not answer a confirmation within 10000 ms'));
+
+  const refused = await space.parent.tool('agent_spawn', { resume: NAME }).then((reply) => `REPLIED ${reply}`, (error: Error) => error.message);
+  assert.doesNotMatch(refused, /^REPLIED/);
+  assert.match(refused, /machine child-box did not answer a confirmation/);
+  assert.match(refused, /call agent_spawn with resume again/i);
+  assert.equal(fs.existsSync(relayFile(space)), false);
+
+  space.links.confirm = confirm;
+  await space.parent.tool('agent_spawn', { resume: NAME });
+  assert.ok(fs.existsSync(relayFile(space)));
+});
+
+test('a resume that finds a far child alive takes nothing from another session that adopted its pane meanwhile', async (t) => {
+  const space = await room(t);
+  await lateChild(t, space);
+  const other = path.join(space.childHome, 'relay', 'children', 'child-other.json');
+  fs.writeFileSync(other, JSON.stringify({ schema: RELAY_SCHEMA, childId: 'child-other', name: 'example-other', kind: 'claude', parentId: 'claude-code-other-parent', registeredAt: new Date().toISOString(), adopted: true, paneId: PANE, session: SESSION }));
+
+  const refused = await space.parent.tool('agent_spawn', { resume: NAME }).then((reply) => `REPLIED ${reply}`, (error: Error) => error.message);
+  assert.doesNotMatch(refused, /^REPLIED/);
+  assert.match(refused, /claude-code-other-parent/);
+  assert.equal(fs.existsSync(relayFile(space)), false, 'two parents never hold one pane');
 });

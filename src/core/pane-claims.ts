@@ -5,6 +5,7 @@
 // the one place that can answer for its panes, whichever machine asks.
 import { AuthorityConflict, heldByAdoption, judgeHolders, type PaneHolder } from './authority.ts';
 import { LOCAL_HOST } from './machine.ts';
+import type { RelayRegistration } from './relay-register.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 import { watchersOfPane } from './registry.ts';
 import { RELAY_SCHEMA, listRelayRecords, readRelayRecord, removeRelayRecord, saveRelayRecord, type RelayRecord } from './relay-records.ts';
@@ -73,6 +74,8 @@ export interface StartedAsk {
   parentId: string;
   childId: string;
   paneId: string;
+  /** What a missing record of the child would say, from a resume that found it alive in its pane (issue #1045). Without it, the question changes nothing. */
+  register?: Pick<RelayRegistration, 'name' | 'kind' | 'cwd' | 'stuckMs' | 'inactiveMs' | 'judgeEpoch'>;
 }
 
 /**
@@ -89,24 +92,42 @@ export type StartedHold = { state: 'running' } | { state: 'held' | 'ended' | 'un
 /** The session herdr reports in a pane, or `gone` when the pane has no agent. */
 export type PaneSessionReader = (herdr: string, paneId: string) => Promise<{ session?: string } | 'gone'>;
 
-/** Answer a parent on another machine that asks whether the child it started here still holds its pane. */
-export async function startedHold(ask: StartedAsk, readPane: PaneSessionReader): Promise<StartedHold> {
-  const pane = `pane ${ask.paneId}`;
-  const record = readRelayRecord(ask.childId);
-  if (!record || record.retiredAt || record.adopted || record.parentId !== ask.parentId) return { state: 'unheld', reason: `this machine holds no record of child ${ask.childId} for parent ${ask.parentId}` };
-  // A freed child holds its pane for nobody, whatever its adapter still says from there (issue #564).
-  if (record.freed) return { state: 'unheld', reason: `parent ${record.parentId} freed child ${ask.childId} at ${record.freed.at}, so this machine holds no running child under that id` };
-  if ([...startedPanes.values()].some((entry) => entry.childId === ask.childId && entry.paneId === ask.paneId)) return { state: 'running' };
-  // The child's own adapter is not connected, so its relay record no longer holds the pane, and any other holder does.
+/** Whoever holds a child's pane here, worded for its parent, or nothing when the pane is free. */
+function heldElsewhere(paneId: string): StartedHold | undefined {
+  const pane = `pane ${paneId}`;
   let holder: Claimant | undefined;
   try {
-    holder = claimantOf(ask.paneId);
+    holder = claimantOf(paneId);
   } catch (error) {
     if (!(error instanceof AuthorityConflict)) throw error;
     return { state: 'held', reason: error.message.replace(/\.$/, '') };
   }
   if (holder?.where === 'here') return { state: 'held', reason: `${pane} is a child of ${holder.parentId}, a parent on that machine, as ${holder.name}` };
   if (holder) return { state: 'held', reason: `${pane} is a child of ${holder.record.parentId}, a parent on another machine, as ${holder.record.name}` };
+  return undefined;
+}
+
+/**
+ * Answer a parent on another machine that asks whether the child it started
+ * here still holds its pane. `register` writes the record of a child this
+ * machine has none of. It runs in the same step as the look at the pane's
+ * holder, so no adoption lands between the two (model/FarRegister.tla).
+ */
+export async function startedHold(ask: StartedAsk, readPane: PaneSessionReader, register?: () => void): Promise<StartedHold> {
+  const pane = `pane ${ask.paneId}`;
+  if (register && !readRelayRecord(ask.childId)) {
+    const other = heldElsewhere(ask.paneId);
+    if (other) return other;
+    register();
+  }
+  const record = readRelayRecord(ask.childId);
+  if (!record || record.retiredAt || record.adopted || record.parentId !== ask.parentId) return { state: 'unheld', reason: `this machine holds no record of child ${ask.childId} for parent ${ask.parentId}` };
+  // A freed child holds its pane for nobody, whatever its adapter still says from there (issue #564).
+  if (record.freed) return { state: 'unheld', reason: `parent ${record.parentId} freed child ${ask.childId} at ${record.freed.at}, so this machine holds no running child under that id` };
+  if ([...startedPanes.values()].some((entry) => entry.childId === ask.childId && entry.paneId === ask.paneId)) return { state: 'running' };
+  // The child's own adapter is not connected, so its relay record no longer holds the pane, and any other holder does.
+  const other = heldElsewhere(ask.paneId);
+  if (other) return other;
   const left = startedLeft.get(ask.childId);
   if (!left || left.paneId !== ask.paneId || !left.herdr) return { state: 'absent', reason: `its adapter is not connected from ${pane}, and this machine's daemon has not seen it there since that daemon started` };
   let seen: { session?: string } | 'gone';

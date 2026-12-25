@@ -157,6 +157,8 @@ const PR_RESUME_MARKS = 1020;
 const PR_COMMAND_PID = 1024;
 /** The folder of `bellwether resume --cwd` reaches the daemon. SET-BEFORE-PUSH: this is the issue's number, and `prs` needs the pull request's. */
 const PR_RESUME_CWD = 1032;
+/** A resume registers a live far child again. SET-BEFORE-PUSH: this is the issue's number, and `prs` needs the pull request's. */
+const PR_FAR_REGISTER = 1045;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
@@ -863,6 +865,10 @@ const BASE: readonly Feature[] = [
   ...brought('argument', 6, '0.1.49', {
     'resume.cwd': '`bellwether resume --cwd` starts a session in the folder it runs in now, when the one on its record is gone, and the record keeps that folder.',
   }, [PR_RESUME_CWD]),
+  // A far daemon that predates the field would drop it and write nothing, so the parent's daemon refuses it by name.
+  ...brought('argument', 6, '0.1.49', {
+    'relay-confirm.register': "A resume that finds a child alive on another machine has that machine write its missing relay record again, so the child's reports and messages get through.",
+  }, [PR_FAR_REGISTER]),
 ];
 
 /**

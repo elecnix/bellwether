@@ -36,6 +36,7 @@ import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { tree } from '../fixtures/tree.ts';
 import { answerLost, runFailedToRestart } from '../../src/core/incarnation.ts';
+import { judgedFarEnded } from '../../src/core/turn.ts';
 import { FEATURES } from '../../src/daemon/features.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
@@ -64,11 +65,11 @@ function typedLines(fake: FakeHerdr): string[] {
 }
 
 /** A parent daemon in this process whose service runs the real tools, with the far machine reached through the relay links. */
-function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks): ServiceFactory {
+function serviceFactory(clientFor: (host: string) => Promise<HerdrClient>, near: HerdrClient, links: RelayLinks, sessions = false): ServiceFactory {
   return (_parent, id, deps): ParentService => {
     const watcher = new Watcher({ client: near, clientFor, parentId: id, onEntries: () => {}, relayState: (host) => links.state(host) });
     watcher.start();
-    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), ...(deps.inbox ? { inbox: deps.inbox } : {}), restart: { waitTimeoutMs: 2_000, startupTimeoutMs: 5_000, redrawMs: 10 } };
+    const ctx: ToolContext = { client: near, clientFor, parentId: id, watcher, remote: remoteOps(resolve, {}, links), relayState: (host) => links.state(host), ...(sessions && deps.inbox ? { inbox: deps.inbox } : {}), restart: { waitTimeoutMs: 2_000, startupTimeoutMs: 5_000, redrawMs: 10 } };
     return {
       tool: (name, args, caller) => runBellwetherTool(ctx, name, args, caller),
       markRead: () => {},
@@ -93,6 +94,8 @@ interface Room {
 }
 
 interface RoomOptions {
+  /** Whether a message goes to the child's session, which needs an adapter there that answers. */
+  sessions?: boolean;
   /**
    * What the child's machine defines in its routes file. Written to its home,
    * and named to its shell, so a restart there resolves a route from its own
@@ -189,7 +192,7 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
 
   const links = new RelayLinks({ resolve, initialDelayMs: 50, maxDelayMs: 200, readTimeoutMs: 10_000, heartbeatMs: 1_000 });
   const socketPath = path.join(parentHome, 'daemon.sock');
-  const daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links), pruneEveryMs: false });
+  const daemon = await startDaemon({ socketPath, home: parentHome, links, factory: serviceFactory(clientFor, nearClient, links, options.sessions), pruneEveryMs: false });
   const parent = await DaemonClient.connect({ harness: 'claude-code', session: 'the-parent', cwd: '/work', host: 'parent-box', paneId: 'w1:p1', depth: 0, herdrSocket: near.socketPath }, { socketPath, home: parentHome, spawn: false });
   t.after(async () => {
     await parent.close();
@@ -837,6 +840,9 @@ test('an old far daemon starts a restart that moves the child onto a route on th
   assert.equal(child().bareModel, undefined, 'and no longer holds the bare model');
 });
 
+/** The child's line in agent_list once its run ended. */
+const listedExited = new RegExp(`${NAME}.*exited`);
+
 /** Where the child's machine keeps its relay record. */
 function relayFile(space: Room): string {
   return path.join(space.childHome, 'relay', 'children', `${CHILD_ID}.json`);
@@ -878,7 +884,9 @@ async function lateChild(t: test.TestContext, space: Room): Promise<{ adapter: D
 }
 
 test('a resume that finds a far child alive after a failed restart registers it on its machine again, so its reports and messages get through', async (t) => {
-  const space = await room(t);
+  const space = await room(t, { sessions: true });
+  // That machine handed judging back once, so a judge there counts from the second epoch on.
+  updateChild(PARENT_ID, CHILD_ID, (entry) => judgedFarEnded(entry, 1));
   const { adapter, got } = await lateChild(t, space);
   const starts = harnessStarts(space.far).length;
 
@@ -887,6 +895,7 @@ test('a resume that finds a far child alive after a failed restart registers it 
   assert.match(reply, /treated it as alive/);
   assert.equal(harnessStarts(space.far).length, starts, 'no second copy starts');
   assert.ok(fs.existsSync(relayFile(space)), "the child's machine has its relay record again");
+  assert.equal(JSON.parse(fs.readFileSync(relayFile(space), 'utf8')).judgeEpoch, 2, 'the parent listens to the judge there');
   await until('the prompt to reach the session', () => got.includes('example first message'));
   await adapter.tool('parent_report', { status: 'progress', text: 'example report after the resume' });
 
@@ -898,8 +907,9 @@ test('a resume that finds a far child alive after a failed restart registers it 
 });
 
 test("a resume that finds a far child alive doesn't say it is back while its machine doesn't answer, and a later resume registers it", async (t) => {
-  const space = await room(t);
+  const space = await room(t, { sessions: true });
   await lateChild(t, space);
+  const failed = child();
   const confirm = space.links.confirm.bind(space.links);
   space.links.confirm = () => Promise.reject(new Error('machine child-box did not answer a confirmation within 10000 ms'));
 
@@ -907,15 +917,20 @@ test("a resume that finds a far child alive doesn't say it is back while its mac
   assert.doesNotMatch(refused, /^REPLIED/);
   assert.match(refused, /machine child-box did not answer a confirmation/);
   assert.match(refused, /call agent_spawn with resume again/i);
+  assert.equal(child().exitedAt, failed.exitedAt, 'nobody confirmed the child, so it still counts as exited');
+  assert.deepEqual(child().restartFailed, failed.restartFailed, 'the record still names the pane the failed restart left open');
+  assert.match(await space.parent.tool('agent_list', {}), listedExited, 'agent_list shows no live child');
   assert.equal(fs.existsSync(relayFile(space)), false);
 
   space.links.confirm = confirm;
   await space.parent.tool('agent_spawn', { resume: NAME });
   assert.ok(fs.existsSync(relayFile(space)));
+  assert.equal(child().exitedAt, undefined);
+  assert.doesNotMatch(await space.parent.tool('agent_list', {}), listedExited);
 });
 
 test('a resume that finds a far child alive takes nothing from another session that adopted its pane meanwhile', async (t) => {
-  const space = await room(t);
+  const space = await room(t, { sessions: true });
   await lateChild(t, space);
   const other = path.join(space.childHome, 'relay', 'children', 'child-other.json');
   fs.writeFileSync(other, JSON.stringify({ schema: RELAY_SCHEMA, childId: 'child-other', name: 'example-other', kind: 'claude', parentId: 'claude-code-other-parent', registeredAt: new Date().toISOString(), adopted: true, paneId: PANE, session: SESSION }));
@@ -924,4 +939,5 @@ test('a resume that finds a far child alive takes nothing from another session t
   assert.doesNotMatch(refused, /^REPLIED/);
   assert.match(refused, /claude-code-other-parent/);
   assert.equal(fs.existsSync(relayFile(space)), false, 'two parents never hold one pane');
+  assert.match(await space.parent.tool('agent_list', {}), listedExited);
 });

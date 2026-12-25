@@ -476,3 +476,24 @@ export async function askStartedHold(remote: RemoteOps, parentId: string, child:
   if (!remote.confirm) throw new Error(`this session holds no connection to machine ${host}`);
   return remote.confirm(host, { parentId, childId: child.id, paneId: child.paneId });
 }
+
+/**
+ * Make sure the machine a far child runs on has its relay record, for a
+ * resume that found the child alive there (issue #1045). That machine removes
+ * the record of a child the parent's list left out, as it does after a failed
+ * restart, and refuses the child's reports and messages from then on. A record
+ * that is there keeps what it says. An adopted child's record is its claim.
+ */
+export async function keepRegistered(remote: RemoteOps, parentId: string, child: ChildRecord): Promise<StartedHold> {
+  const host = hostOf(child);
+  if (heldByAdoption(child)) {
+    await reclaimRemote(remote, parentId, child);
+    return { state: 'running' };
+  }
+  if (!remote.confirm) throw new Error(`this session holds no connection to machine ${host}`);
+  // The parent ignores a judge whose epoch is older than its record names, and
+  // a new record would start at the first one, so nobody would tell a turn.
+  const judgeEpoch = Math.max((child.farReleased ?? 0) + 1, child.judgedFar?.epoch ?? 1);
+  const register = { ...(judgeEpoch > 1 ? { judgeEpoch } : {}), name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.stuckMs === undefined ? {} : { stuckMs: child.stuckMs }), ...(child.inactiveMs === undefined || child.inactiveMs === DEFAULT_INACTIVE_MS ? {} : { inactiveMs: child.inactiveMs }) };
+  return remote.confirm(host, { parentId, childId: child.id, paneId: child.paneId, register });
+}

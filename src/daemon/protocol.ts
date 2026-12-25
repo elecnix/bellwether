@@ -582,6 +582,11 @@ export interface RelayAdoptRequest {
  * answer is a result whose text is the JSON of `StartedHold`. Added without a
  * protocol bump: a daemon that predates it answers unknown_type, and the
  * parent leaves the child as it is.
+ *
+ * With `register`, from a resume that found the child alive in its pane, the
+ * daemon first writes the child's relay record when it has none and nobody
+ * else holds the pane (issue #1045). A daemon that predates the field would
+ * write nothing, so the parent's daemon refuses to send it there.
  */
 export interface RelayConfirmRequest {
   type: 'relay-confirm';
@@ -589,6 +594,7 @@ export interface RelayConfirmRequest {
   parentId: string;
   childId: string;
   paneId: string;
+  register?: { name: string; kind: string; cwd?: string; stuckMs?: number; inactiveMs?: number; judgeEpoch?: number };
 }
 
 /**
@@ -2362,7 +2368,17 @@ export function parseRequest(line: string): DaemonRequest {
       const childId = text(value['childId']);
       const paneId = text(value['paneId']);
       if (!id || !parentId || !childId || !paneId) throw new ProtocolError('invalid_confirm', 'a relay confirm needs an id, a parent id, a child id and a pane');
-      return { type: 'relay-confirm', id, parentId, childId, paneId };
+      const missing = value['register'];
+      if (typeof missing !== 'object' || missing === null) return { type: 'relay-confirm', id, parentId, childId, paneId };
+      const fields = missing as Record<string, unknown>;
+      const name = text(fields['name']);
+      const kind = text(fields['kind']);
+      if (!name || !kind) throw new ProtocolError('invalid_confirm', 'a relay confirm that registers a child needs its name and kind');
+      const cwd = text(fields['cwd']);
+      const stuckMs = positiveMs(fields['stuckMs']);
+      const inactiveMs = positiveMs(fields['inactiveMs']);
+      const judgeEpoch = positiveMs(fields['judgeEpoch']);
+      return { type: 'relay-confirm', id, parentId, childId, paneId, register: { name, kind, ...(cwd ? { cwd } : {}), ...(judgeEpoch === undefined ? {} : { judgeEpoch }), ...(stuckMs === undefined ? {} : { stuckMs }), ...(inactiveMs === undefined ? {} : { inactiveMs }) } };
     }
     case 'relay-message':
     case 'relay-message-again': {

@@ -3397,6 +3397,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           reply({ type: 'result', id: request.id, text: JSON.stringify({ state: 'unheld', reason: freed }) });
           return;
         }
+        const missing = request.register;
+        const register = missing && (() => {
+          registerRelayChild({ childId: request.childId, parentId: request.parentId, ...missing, registeredAt: new Date().toISOString() });
+          log(`relay-confirm: registered child ${request.childId} of parent ${request.parentId} again, which its parent found alive in pane ${request.paneId}`);
+        });
         const answer = await startedHold(request, async (socketPath, paneId) => {
           try {
             const result = await new HerdrClient({ socketPath }).request('agent.get', { target: paneId });
@@ -3407,7 +3412,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             if (error instanceof HerdrApiError && (error.code === 'agent_not_found' || error.code === 'pane_not_found')) return 'gone';
             throw error;
           }
-        });
+        }, register);
         log(`relay-confirm: child ${request.childId} of ${request.parentId} in pane ${request.paneId}: ${answer.state}${'reason' in answer ? `, ${answer.reason}` : ''}`);
         reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
         return;

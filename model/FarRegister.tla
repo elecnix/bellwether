@@ -14,16 +14,17 @@
 \* one request or one prune at a time.
 \*
 \* The machine may stop answering at any step, and its answer may get lost after it
-\* wrote. The resume then says so. A second resume starts over, whatever the first
-\* one left. While the record is gone, another session there may adopt the pane.
+\* wrote. The resume then says so and puts the end back on the parent's record. A
+\* second resume starts over, whatever the first one left. While the record is gone, another session there may adopt the pane.
 \*
 \* NoRegister: the code before this change, which clears the end and asks nothing.
 \* AskFirst: the resume asks, and registers, before it clears the end, so the list
 \* there still leaves the child out while it asks.
+\* KeepCleared: a resume that nobody answered leaves the end cleared.
 \* Blind: the daemon there writes the record without a look at who holds the pane.
 EXTENDS Naturals
 
-CONSTANTS NoRegister, AskFirst, Blind
+CONSTANTS NoRegister, AskFirst, Blind, KeepCleared
 
 VARIABLES
   ended,   \* the parent's record says that the child ended
@@ -33,9 +34,10 @@ VARIABLES
   answers, \* the other machine answers
   tries,   \* resumes that may still start
   pc,      \* the resume: "idle", "cleared", "sent", "asked", "back", "unsure", "refused"
+  was,     \* whether the record said ended when this resume began
   owed     \* the parent's record changed and the list that follows has not gone out
 
-vars == <<ended, listed, record, taken, answers, tries, pc, owed>>
+vars == <<ended, listed, record, taken, answers, tries, pc, was, owed>>
 
 Init ==
   /\ ended = TRUE
@@ -45,35 +47,37 @@ Init ==
   /\ answers = TRUE
   /\ tries = 2
   /\ pc = "idle"
+  /\ was = TRUE
   /\ owed = FALSE
 
 \* The daemon there removes a record whose child the list leaves out.
 Prune ==
   /\ record /\ ~listed
   /\ record' = FALSE
-  /\ UNCHANGED <<ended, listed, taken, answers, tries, pc, owed>>
+  /\ UNCHANGED <<ended, listed, taken, answers, tries, pc, was, owed>>
 
 \* With no record of the child, nothing there keeps another session off its pane.
 Adopt ==
   /\ ~record /\ ~taken
   /\ taken' = TRUE
-  /\ UNCHANGED <<ended, listed, record, answers, tries, pc, owed>>
+  /\ UNCHANGED <<ended, listed, record, answers, tries, pc, was, owed>>
 
 \* The machine stops answering, and answers again.
 Outage ==
   /\ answers' = ~answers
-  /\ UNCHANGED <<ended, listed, record, taken, tries, pc, owed>>
+  /\ UNCHANGED <<ended, listed, record, taken, tries, pc, was, owed>>
 
 \* The parent's daemon sends its list outside a resume, as after any other tool call.
 SendList ==
   /\ owed /\ answers
   /\ listed' = ~ended
   /\ owed' = FALSE
-  /\ UNCHANGED <<ended, record, taken, answers, tries, pc>>
+  /\ UNCHANGED <<ended, record, taken, answers, tries, pc, was>>
 
 Start ==
   /\ pc \in {"idle", "back", "unsure", "refused"} /\ tries > 0
   /\ tries' = tries - 1
+  /\ was' = ended
   /\ IF AskFirst
        THEN /\ pc' = "sent" /\ UNCHANGED <<ended, owed>>
        ELSE /\ pc' = IF NoRegister THEN "back" ELSE "cleared"
@@ -81,13 +85,18 @@ Start ==
             /\ owed' = (owed \/ ended)
   /\ UNCHANGED <<listed, record, taken, answers>>
 
+\* A resume without a confirmation puts the end back, and the list follows it later.
+PutBack ==
+  /\ ended' = IF was /\ ~KeepCleared THEN TRUE ELSE ended
+  /\ owed' = (owed \/ ended' # ended)
+
 \* The resume sends the list itself, so the machine there has it before the question.
 Send ==
   /\ pc = "cleared"
   /\ IF answers
-       THEN pc' = "sent" /\ listed' = ~ended /\ owed' = FALSE
-       ELSE pc' = "unsure" /\ UNCHANGED <<listed, owed>>
-  /\ UNCHANGED <<ended, record, taken, answers, tries>>
+       THEN pc' = "sent" /\ listed' = ~ended /\ owed' = FALSE /\ UNCHANGED ended
+       ELSE pc' = "unsure" /\ UNCHANGED listed /\ PutBack
+  /\ UNCHANGED <<record, taken, answers, tries, was>>
 
 Ask ==
   /\ pc = "sent"
@@ -96,14 +105,15 @@ Ask ==
        ELSE IF taken /\ ~Blind
          THEN pc' = "refused" /\ UNCHANGED record
          ELSE pc' \in {"asked", "unsure"} /\ record' = TRUE
-  /\ UNCHANGED <<ended, listed, taken, answers, tries, owed>>
+  /\ IF pc' = "asked" THEN UNCHANGED <<ended, owed>> ELSE PutBack
+  /\ UNCHANGED <<listed, taken, answers, tries, was>>
 
 Tell ==
   /\ pc = "asked"
   /\ pc' = "back"
   /\ ended' = FALSE
   /\ owed' = (owed \/ ended)
-  /\ UNCHANGED <<listed, record, taken, answers, tries>>
+  /\ UNCHANGED <<listed, record, taken, answers, tries, was>>
 
 Next == Prune \/ Adopt \/ Outage \/ SendList \/ Start \/ Send \/ Ask \/ Tell
 Spec == Init /\ [][Next]_vars
@@ -114,11 +124,14 @@ BackHasRecord == pc = "back" => record
 \* An answer that says the record is there stays true: no older list can still remove it.
 RecordStays == pc \in {"asked", "back"} => (record /\ listed)
 
+\* A child whose end no machine contradicted still counts as ended.
+UnconfirmedEnded == (pc \in {"unsure", "refused"} /\ was) => ended
+
 \* Two parents never hold one pane there.
 OneHolder == ~(record /\ taken)
 
 TypeOK ==
   /\ ended \in BOOLEAN /\ listed \in BOOLEAN /\ record \in BOOLEAN
-  /\ taken \in BOOLEAN /\ answers \in BOOLEAN /\ owed \in BOOLEAN /\ tries \in 0..2
+  /\ taken \in BOOLEAN /\ answers \in BOOLEAN /\ owed \in BOOLEAN /\ was \in BOOLEAN /\ tries \in 0..2
   /\ pc \in {"idle", "cleared", "sent", "asked", "back", "unsure", "refused"}
 ====

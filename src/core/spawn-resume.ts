@@ -21,8 +21,9 @@ import { agentKinds, harnessFor, panelessRefusal } from './harnesses/index.ts';
 import { BARE, routeLabel } from './routes.ts';
 import { isMoving } from './move-plan.ts';
 import { messageChild, type Inbox } from './send.ts';
+import type { StartedHold } from './pane-claims.ts';
 import type { ChildRecord } from './types.ts';
-import { runContinues, runEnds } from './incarnation.ts';
+import { restoreRun, runContinues, runEnds, snapshotRun } from './incarnation.ts';
 import { parseWorkspaces, placeChild, type WorkspaceEntry, type WorkspacePlacement } from './workspace.ts';
 
 export interface SpawnResumeRequest extends Omit<ResumeOptions, 'workspaceId' | 'placement'> {
@@ -37,6 +38,8 @@ export interface SpawnResumeRequest extends Omit<ResumeOptions, 'workspaceId' | 
   ownsWorktree?: boolean;
   /** The daemon's way into a live child's session, for the prompt. Without it, the prompt is typed into the pane. */
   inbox?: Inbox;
+  /** Makes sure the machine a live far child runs on has its relay record (issue #1045). */
+  keepRegistered?: (child: ChildRecord) => Promise<StartedHold>;
   /** Who sends the prompt, as the child reads it. */
   from?: string;
   /**
@@ -102,6 +105,27 @@ function refuseLiveRouteChange(child: ChildRecord, request: SpawnResumeRequest):
   const wanted = nextLaunch(subjectOf(child), { via: request.via, model: request.model, keyFile: request.keyFile, provider: request.provider }, 'resumed');
   if (routeLabel(wanted.route) === routeLabel(child.route) && wanted.route?.keyFile === child.route?.keyFile) return;
   throw new Error(`${child.name} is alive in pane ${child.paneId} on route ${routeLabel(child.route)}, so a resume would only message it and could not move it to ${routeLabel(wanted.route)}. Call agent_restart on ${child.name} with the same via, which restarts it on the same session, then message it.`);
+}
+
+/**
+ * Ask the machine a live far child runs on to keep its relay record, or to
+ * write it again (issue #1045). Without that record, no report or message gets
+ * through. A child whose recorded end this resume cleared counts as back only on
+ * that machine's word, and the caller puts the end back without it. For any other child, silence is a note, because
+ * the prompt may still reach its pane.
+ */
+async function registeredThere(child: ChildRecord, cleared: boolean, keep: NonNullable<SpawnResumeRequest['keepRegistered']>): Promise<string | undefined> {
+  const place = `machine ${hostOf(child)}`;
+  let hold: StartedHold;
+  try {
+    hold = await keep(child);
+  } catch (error) {
+    const why = (error as Error).message.replace(/\.$/, '');
+    if (!cleared) return `Bellwether could not confirm that ${place} has a record of ${child.name}, so its reports may not arrive: ${why}.`;
+    throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but Bellwether could not confirm that ${place} has a record of it: ${why}. Without that record, no report or message gets through, so the child still counts as exited, and Bellwether sent nothing. Call agent_spawn with resume again once that machine answers.`);
+  }
+  if (hold.state === 'held' || hold.state === 'unheld') throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but ${place} doesn't count it as this session's child: ${hold.reason}. Bellwether sent nothing.`);
+  return undefined;
 }
 
 function paneLabel(pane: HerdrPane): string {
@@ -187,16 +211,28 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
       refuseLiveMove(child, placement, paneLabel(holder));
       // Alive where this session put it: the prompt is an ordinary message.
       let corrected: string | undefined;
+      let putBack: (() => void) | undefined;
       if (child.exitedAt) {
         corrected = `The registry marked ${child.name} exited, but herdr shows its session ${session?.value} in its own pane ${child.paneId}, so Bellwether cleared the exit and treated it as alive.`;
-        // The run never ended, so only its recorded end goes.
+        // The run never ended, so only its recorded end goes. A far child's goes
+        // before its machine is asked, because the list that machine prunes by
+        // comes from this record (model/FarRegister.tla).
+        const ended = snapshotRun(child);
+        putBack = () => {
+          updateChild(parentId, child.id, (entry) => restoreRun(entry, ended));
+        };
         updateChild(parentId, child.id, (entry) => {
           runContinues(entry);
         });
         runContinues(child);
       }
+      const doubt = host !== LOCAL_HOST && request.keepRegistered ? await registeredThere(child, corrected !== undefined, request.keepRegistered).catch((error: unknown) => {
+        // Nobody confirmed the child, so the record says again how it ended, with the pane a failed restart left open.
+        putBack?.();
+        throw error;
+      }) : undefined;
       const reply = request.prompt ? (await messageChild({ herdr: client, parentId, from: request.from ?? parentId, child, text: request.prompt, inbox: request.inbox })).text : `${child.name} is alive in pane ${child.paneId}, and there was no prompt to send.`;
-      return { action: 'messaged', child, reply, link: herdrLink('pane', child.paneId), corrected };
+      return { action: 'messaged', child, reply: doubt ? `${reply}\n${doubt}` : reply, link: herdrLink('pane', child.paneId), corrected };
     }
 
     if (holder) {

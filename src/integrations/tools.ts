@@ -41,6 +41,7 @@ import { RESTART_DEFER_MS, RESTART_TOOL, checkNudge, restartNamed, runAgentResta
 import { COMPACT_TOOL, checkCompactNudge, checkInstructions, compactNamed, runAgentCompact, type CompactHooks } from '../core/compact.ts';
 import { RETIRE_TOOL, goneCwdLine, realRetireOps, requestRetirement, retireLine, retireOnStop, type FarMainWorktree, type RetireOps } from '../core/retire.ts';
 import type { RemoteOps } from '../core/remote.ts';
+import { keepRegistered } from '../core/remote.ts';
 import { lastAssistantMessage } from '../core/transcript.ts';
 import { moveChild } from '../core/move.ts';
 import { endingOf } from '../core/link-ending.ts';
@@ -751,6 +752,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       }
       return resumeKnowledge(ctx, record, caller, target, args);
     }
+    const remote = ctx.remote;
     const result = await spawnResume((host) => clientFor(ctx, host), ctx.parentId, {
       target: optionalString(args['resume']) ?? '',
       prompt: optionalString(args['prompt']),
@@ -772,6 +774,7 @@ export async function runBellwetherTool(ctx: ToolContext, name: string, args: Re
       remoteMainWorktree: mainWorktreeThere(ctx),
       cleanupRemote: remoteCleanup(ctx),
       inbox: ctx.inbox,
+      ...(remote ? { keepRegistered: (child: ChildRecord) => keepRegistered(remote, ctx.parentId, child) } : {}),
       from: senderName(record),
       workspace: optionalString(args['workspace']),
       workspaceLabel: optionalString(args['workspace_label']),

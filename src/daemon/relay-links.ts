@@ -496,11 +496,12 @@ export class RelayLinks {
   /**
    * Ask the daemon on a started child's machine whether the child still holds
    * its pane there (issue #298), over the open connection. A daemon there
-   * that predates the request is refused by name, as `FarPredates`.
+   * that predates the request is refused by name, as `FarPredates`, and so is
+   * one that predates `register`, which it would drop in silence.
    */
   async confirm(host: string, ask: StartedAsk): Promise<StartedHold> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine is watched here');
-    const text = await this.ask(host, 'relay-confirm', (id) => ({ type: 'relay-confirm', id, ...ask }));
+    const text = await this.ask(host, 'relay-confirm', (id) => ({ type: 'relay-confirm', id, ...ask }), undefined, ask.register ? 'relay-confirm.register' : undefined);
     const answer = JSON.parse(text) as { state?: unknown; reason?: unknown };
     if (answer.state === 'running') return { state: 'running' };
     if ((answer.state === 'held' || answer.state === 'ended' || answer.state === 'unheld' || answer.state === 'absent') && typeof answer.reason === 'string' && answer.reason) return { state: answer.state, reason: answer.reason };

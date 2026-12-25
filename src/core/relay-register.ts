@@ -27,6 +27,8 @@ export interface RelayRegistration {
   /** The thresholds the parent set for the child, which this machine judges it by (issue #693). */
   stuckMs?: number;
   inactiveMs?: number;
+  /** The epoch this machine judges the child in, for a record written again: a later one than any the parent's record names (issue #1045). */
+  judgeEpoch?: number;
 }
 
 /**
@@ -69,6 +71,7 @@ export function registeredRecord(existing: RelayRecord | undefined, run: RelayRe
     registeredAt: run.registeredAt,
     ...(run.stuckMs === undefined ? {} : { stuckMs: run.stuckMs }),
     ...(run.inactiveMs === undefined ? {} : { inactiveMs: run.inactiveMs }),
+    ...(run.judgeEpoch === undefined ? {} : { judgeEpoch: run.judgeEpoch }),
     ...(unforwarded > 0 ? { unforwarded } : {}),
   };
 }

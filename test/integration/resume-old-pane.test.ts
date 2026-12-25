@@ -364,6 +364,21 @@ test('agent_restart starts nothing beside the pane the last failed restart left 
   assert.equal(it.child()?.restartFailed?.mayStillRun, opened, 'the record still names the pane');
 });
 
+test("a second restart of a parent session starts nothing beside the pane its failed one left open", async (t) => {
+  const it = await rig(t);
+  const own = root(it);
+  it.world.add({ pane_id: 'w1:p20', tab_id: 'w1:t20', agent: 'claude', agent_status: 'idle', agent_session: { ...OTHER, value: 'sess-root' }, screen: CLAUDE_EMPTY, quitLeaves: 'close' });
+  mutateParent(own.id, (record) => void (record.paneId = 'w1:p20'));
+  const opened = stopsInMovedPane(it);
+  const restart = (): Promise<string> => restartParent(it.client, own.id, { sessionReportMs: 200 }).then(() => 'restarted', (error: Error) => error.message);
+  const failed = await restart();
+  assert.equal(it.starts(), 1, failed);
+  assert.equal(readParent(own.id)?.restartFailed?.mayStillRun, opened(), failed);
+  const again = await restart();
+  assert.equal(it.starts(), 1, `the restart started a second copy beside ${opened()}, and answered: ${again}`);
+  assert.ok(again.includes(opened()), again);
+});
+
 test('agent_restart goes on once the pane the last failed restart left open has closed', async (t) => {
   const it = await rig(t);
   it.world.panes.delete(await failedRestart(it));

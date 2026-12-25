@@ -288,6 +288,36 @@ test('a failed restart on another machine whose new pane may still be open names
   assert.ok(text.endsWith(`. Look at that pane before you start the session again. The session may still run in a pane there, so look at that machine's panes first. Then bring it back with agent_spawn and resume ${SESSION}.`), text);
 });
 
+test('a second restart on another machine starts nothing beside the pane the failed one left open there', async (t) => {
+  const space = await room(t);
+  const answer = space.world.answer.bind(space.world);
+  space.world.answer = (request) =>
+    harnessStart(request) !== undefined
+      ? { error: { code: 'agent_start_failed', message: 'refused the start' } }
+      : request.method === 'pane.close' || (request.method === 'tab.close' && request.params['tab_id'] !== TAB)
+        ? { error: { code: 'busy', message: 'refused the close' } }
+        : answer(request);
+  await assert.rejects(space.parent.tool('agent_restart', { target: NAME }), /refused the start/);
+  const left = child().restartFailed?.mayStillRun;
+  assert.ok(left, "the parent's record names the pane left open there");
+  const pane = space.world.panes.get(left);
+  assert.ok(pane);
+  Object.assign(pane, { agent: 'claude', agent_status: 'blocked', foreground: 'program' });
+  space.world.answer = answer;
+  const starts = harnessStarts(space.far).length;
+
+  const again = await space.parent.tool('agent_restart', { target: NAME }).catch((fault: Error) => fault.message);
+  assert.equal(harnessStarts(space.far).length, starts, `the restart started a second copy beside ${left}, and answered: ${again}`);
+  assert.match(again, /^first-mate runs on machine child-box, and it was not restarted: /);
+  assert.ok(again.includes(left), again);
+  assert.equal(child().restartFailed?.mayStillRun, left, 'the record still names the pane');
+
+  space.world.panes.delete(left);
+  const then = await space.parent.tool('agent_restart', { target: NAME });
+  assert.equal(harnessStarts(space.far).length, starts + 1, then);
+  assert.equal(child().restartFailed, undefined);
+});
+
 test('a failed restart on another machine that kept the old pane never says that this pane is closed', async (t) => {
   const space = await room(t);
   const pane = space.world.panes.get(PANE);

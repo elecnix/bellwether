@@ -258,7 +258,6 @@ A harness can run without a name in herdr, a process file or a connection to the
 - A parent on another machine started a consultation of the session here, and its harness waits at a question ([#1036](https://github.com/elecnix/bellwether/issues/1036)).
 - A move or a teleport that failed brings its session back, and the record of another running child names that session.
 - A start during a move or a teleport failed and left its new pane open. Read the error for that pane.
-- `agent_restart` of a child on another machine follows a failed start that left its new pane open there. A resume of that child looks at the pane, and `agent_restart` doesn't.
 
 Starting is a parent restart with no pane to close. It takes the same lock and writes the same `restartFailed` line when the harness doesn't come up.
 

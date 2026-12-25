@@ -165,9 +165,9 @@ A child the parent started on that machine has no claim there. It holds its pane
 
 A machine whose Bellwether predates `relay-confirm` leaves the child as it is.
 
-That machine removes its record of a child the parent counts as ended, as after a failed restart. The harness can still come up later in the pane that restart kept. `agent_spawn` with `resume` then finds the child alive, and asks the daemon there to write the record again. Reports and messages get through from then on. When another parent has adopted the pane in the meantime, the daemon there refuses, and the resume names that parent.
+That machine removes its record of a child the parent counts as ended, as after a failed restart. The harness can still come up later in the pane that restart kept. `agent_spawn` with `resume` then finds the child alive, and asks the daemon there to write the record again. From then on, reports and messages get through once the child's adapter connects. When another parent has adopted the pane in the meantime, the daemon there refuses, and the resume names that parent.
 
-If that machine doesn't answer, or runs a Bellwether that predates `relay-confirm.register`, the resume says so and doesn't send the prompt. The child still counts as exited. Call it again once the machine answers. [model/FarRegister.tla](https://github.com/elecnix/bellwether/blob/main/model/FarRegister.tla) checks the order of these steps.
+If that machine doesn't answer, the resume says so and doesn't send the prompt. The child still counts as exited. Call it again once the machine answers. A Bellwether there that predates `relay-confirm.register` can't write the record. When the record is missing there, the resume gives the update to install. [model/FarRegister.tla](https://github.com/elecnix/bellwether/blob/main/model/FarRegister.tla) checks the order of these steps.
 
 A `relay-cleanup` can fail at a child's exit, as when the relay is down (issue #258). The claim, or a started child's files, then remain on that machine, and the child's record keeps `cleanupPending`. The parent's watcher runs `relay-cleanup` again, waiting longer after each failure, up to a minute, for 5 minutes after the first failure. That is the same bound a deferred restart waits.
 

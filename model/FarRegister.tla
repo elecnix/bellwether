@@ -15,7 +15,12 @@
 \*
 \* The machine may stop answering at any step, and its answer may get lost after it
 \* wrote. The resume then says so and puts the end back on the parent's record. A
-\* second resume starts over, whatever the first one left. While the record is gone, another session there may adopt the pane.
+\* second resume starts over, whatever the first one left. While the record is gone,
+\* another session there may adopt the pane.
+\*
+\* Two things are left out. The watcher or a stop can end the run while the machine is
+\* asked, and the resume then leaves that end alone. A parent's daemon that stops while
+\* it asks leaves the end cleared, and the next resume asks again.
 \*
 \* NoRegister: the code before this change, which clears the end and asks nothing.
 \* AskFirst: the resume asks, and registers, before it clears the end, so the list

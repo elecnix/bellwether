@@ -19,7 +19,7 @@ test('doctor warns about an adopted child whose far machine lost its claim, and 
 
 test('doctor warns about a spawned child whose far machine lost its record, and says how to register it again', () => {
   const parent = { ...emptyParent('pi', 'lead', '/work'), children: [child({ origin: 'spawn', farRecordLost: { at: '2026-11-28T03:00:00.000Z', host: 'child-box', reason: 'this machine holds no running child c-far' } })] };
-  assert.match(farRecordLines([parent])[0] ?? '', /^warn  far record: far-one .* Stop it and resume its session with agent_spawn to register it there again\.$/);
+  assert.match(farRecordLines([parent])[0] ?? '', /^warn  far record: far-one .* Call agent_spawn with resume on it to register it there again\.$/);
 });
 
 test('doctor says nothing about a child whose records agree, or one that exited', () => {

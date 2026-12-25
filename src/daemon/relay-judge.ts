@@ -160,6 +160,11 @@ export class RelayJudge {
     this.connections.delete(connection);
   }
 
+  /** Whether this judge follows the child in that pane now. */
+  follows(childId: string, paneId: string): boolean {
+    return this.judged.get(childId)?.paneId === paneId;
+  }
+
   /** Whether an adapter connection of the child is open here, whose events fill its turn clock. */
   private connected(childId: string): boolean {
     return [...this.connections.values()].includes(childId);

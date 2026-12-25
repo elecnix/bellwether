@@ -62,7 +62,8 @@
 //   recover-crossing.ts runStarts when the destination runs the session, runContinues when the
 //                       source still runs it, runEnds when neither does
 //   spawn-resume.ts     runContinues, when herdr shows the session in its own pane after the
-//                       registry marked it exited: the run never ended, so only the end goes
+//                       registry marked it exited: the run never ended, so only the end goes. endStands puts it
+//                       back when a far child's machine does not confirm the child
 //
 // A resume that fails puts back every field it cleared, with snapshotRun and
 // restoreRun.
@@ -301,6 +302,18 @@ export function runStarts(record: ChildRecord, start: RunStart): void {
 export function runContinues(record: ChildRecord, where: Place = {}): void {
   clear(record, END_FIELDS);
   place(record, where);
+}
+
+/**
+ * Nobody confirmed that a run goes on whose end `runContinues` cleared, so the
+ * record says again how it ended. Only the end fields go back, because other
+ * writers may have changed the rest since. A record that ended again, or that
+ * names another pane by now, keeps what it says.
+ */
+export function endStands(record: ChildRecord, ended: RunSnapshot): void {
+  if (record.exitedAt || record.paneId !== ended.paneId) return;
+  const end = Object.fromEntries(END_FIELDS.filter((field) => ended[field] !== undefined).map((field) => [field, ended[field]]));
+  Object.assign(writable(record), end);
 }
 
 export interface RunEnd {

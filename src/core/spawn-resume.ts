@@ -7,7 +7,8 @@
 // resume, so two callers bring a child back once.
 import { childPaneRefusal } from './pane-agent.ts';
 import { runningRefusal } from './running-session.ts';
-import { requireAuthority } from './authority.ts';
+import { farRecordHeld, heldByAdoption, requireAuthority } from './authority.ts';
+import { judgedFarEnded } from './turn.ts';
 import path from 'node:path';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
 import { withChildLock } from './child-lock.ts';
@@ -23,7 +24,7 @@ import { isMoving } from './move-plan.ts';
 import { messageChild, type Inbox } from './send.ts';
 import type { StartedHold } from './pane-claims.ts';
 import type { ChildRecord } from './types.ts';
-import { restoreRun, runContinues, runEnds, snapshotRun } from './incarnation.ts';
+import { endStands, runContinues, runEnds, snapshotRun } from './incarnation.ts';
 import { parseWorkspaces, placeChild, type WorkspaceEntry, type WorkspacePlacement } from './workspace.ts';
 
 export interface SpawnResumeRequest extends Omit<ResumeOptions, 'workspaceId' | 'placement'> {
@@ -111,10 +112,10 @@ function refuseLiveRouteChange(child: ChildRecord, request: SpawnResumeRequest):
  * Ask the machine a live far child runs on to keep its relay record, or to
  * write it again (issue #1045). Without that record, no report or message gets
  * through. A child whose recorded end this resume cleared counts as back only on
- * that machine's word, and the caller puts the end back without it. For any other child, silence is a note, because
- * the prompt may still reach its pane.
+ * that machine's word, and the caller puts the end back without it. For any other
+ * child, silence is a note, because the prompt may still reach its pane.
  */
-async function registeredThere(child: ChildRecord, cleared: boolean, keep: NonNullable<SpawnResumeRequest['keepRegistered']>): Promise<string | undefined> {
+async function registeredThere(parentId: string, child: ChildRecord, cleared: boolean, keep: NonNullable<SpawnResumeRequest['keepRegistered']>): Promise<string | undefined> {
   const place = `machine ${hostOf(child)}`;
   let hold: StartedHold;
   try {
@@ -122,9 +123,14 @@ async function registeredThere(child: ChildRecord, cleared: boolean, keep: NonNu
   } catch (error) {
     const why = (error as Error).message.replace(/\.$/, '');
     if (!cleared) return `Bellwether could not confirm that ${place} has a record of ${child.name}, so its reports may not arrive: ${why}.`;
-    throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but Bellwether could not confirm that ${place} has a record of it: ${why}. Without that record, no report or message gets through, so the child still counts as exited, and Bellwether sent nothing. Call agent_spawn with resume again once that machine answers.`);
+    throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but Bellwether could not confirm that ${place} has a record of it: ${why}. Without that record, no report or message gets through, so ${child.name} still counts as exited, and Bellwether sent nothing. Call agent_spawn with resume again once that machine answers.`);
   }
-  if (hold.state === 'held' || hold.state === 'unheld') throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but ${place} doesn't count it as this session's child: ${hold.reason}. Bellwether sent nothing.`);
+  if (hold.state === 'held' || hold.state === 'unheld' || (hold.state === 'ended' && cleared)) throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but ${place} doesn't count it as this session's running child: ${hold.reason}. ${cleared ? `So ${child.name} still counts as exited, and ` : ''}Bellwether sent nothing.${hold.state === 'held' ? ' If that parent lets the pane go, call agent_spawn with resume again.' : ''}`);
+  updateChild(parentId, child.id, (entry) => {
+    farRecordHeld(entry);
+    // With no judge there, this side tells the child's turns again (model/FarJudge.tla, OneJudge).
+    if (hold.judged === false && entry.judgedFar) judgedFarEnded(entry, entry.judgedFar.epoch ?? 1);
+  });
   return undefined;
 }
 
@@ -219,14 +225,14 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
         // comes from this record (model/FarRegister.tla).
         const ended = snapshotRun(child);
         putBack = () => {
-          updateChild(parentId, child.id, (entry) => restoreRun(entry, ended));
+          updateChild(parentId, child.id, (entry) => endStands(entry, ended));
         };
         updateChild(parentId, child.id, (entry) => {
           runContinues(entry);
         });
         runContinues(child);
       }
-      const doubt = host !== LOCAL_HOST && request.keepRegistered ? await registeredThere(child, corrected !== undefined, request.keepRegistered).catch((error: unknown) => {
+      const doubt = host !== LOCAL_HOST && !heldByAdoption(child) && request.keepRegistered ? await registeredThere(parentId, child, corrected !== undefined, request.keepRegistered).catch((error: unknown) => {
         // Nobody confirmed the child, so the record says again how it ended, with the pane a failed restart left open.
         putBack?.();
         throw error;

@@ -3400,6 +3400,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const missing = request.register;
         const register = missing && (() => {
           registerRelayChild({ childId: request.childId, parentId: request.parentId, ...missing, registeredAt: new Date().toISOString() });
+          // The adapter may have said hello while the record was gone, when the judge had no child to follow.
+          for (const [connection, entry] of attached) {
+            if (entry.parent.childId === request.childId && entry.parent.paneId === request.paneId) judge.follow(connection, request.childId, request.paneId, { session: entry.parent.session, herdr: ownPaneHerdr(entry.parent) });
+          }
           log(`relay-confirm: registered child ${request.childId} of parent ${request.parentId} again, which its parent found alive in pane ${request.paneId}`);
         });
         const answer = await startedHold(request, async (socketPath, paneId) => {
@@ -3414,7 +3418,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
         }, register);
         log(`relay-confirm: child ${request.childId} of ${request.parentId} in pane ${request.paneId}: ${answer.state}${'reason' in answer ? `, ${answer.reason}` : ''}`);
-        reply({ type: 'result', id: request.id, text: JSON.stringify(answer) });
+        reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, ...(missing ? { judged: judge.follows(request.childId, request.paneId) } : {}) }) });
         return;
       }
       if (request.type === 'relay-message' || request.type === 'relay-message-again') {

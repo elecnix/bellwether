@@ -502,9 +502,10 @@ export class RelayLinks {
   async confirm(host: string, ask: StartedAsk): Promise<StartedHold> {
     if (host === LOCAL_HOST) throw new Error('a child on this machine is watched here');
     const text = await this.ask(host, 'relay-confirm', (id) => ({ type: 'relay-confirm', id, ...ask }), undefined, ask.register ? 'relay-confirm.register' : undefined);
-    const answer = JSON.parse(text) as { state?: unknown; reason?: unknown };
-    if (answer.state === 'running') return { state: 'running' };
-    if ((answer.state === 'held' || answer.state === 'ended' || answer.state === 'unheld' || answer.state === 'absent') && typeof answer.reason === 'string' && answer.reason) return { state: answer.state, reason: answer.reason };
+    const answer = JSON.parse(text) as { state?: unknown; reason?: unknown; judged?: unknown };
+    const judged = typeof answer.judged === 'boolean' ? { judged: answer.judged } : {};
+    if (answer.state === 'running') return { state: 'running', ...judged };
+    if ((answer.state === 'held' || answer.state === 'ended' || answer.state === 'unheld' || answer.state === 'absent') && typeof answer.reason === 'string' && answer.reason) return { state: answer.state, reason: answer.reason, ...judged };
     throw new Error(`machine ${host} answered the confirmation without a state`);
   }
 
@@ -1678,7 +1679,7 @@ export async function relayInbox(links: Pick<RelayLinks, 'message' | 'adopt' | '
     const lost = `machine ${host} holds no running child ${child.id} for parent ${parentId}`;
     if (!reclaimsFarRecord(child)) {
       farRecordGone(parentId, child, host, answer.reason);
-      return { delivered: false, reason: `${lost}, and only a spawn there registers a spawned child, so doctor names it until it is registered again` };
+      return { delivered: false, reason: `${lost}, so doctor names it until agent_spawn with resume registers it there again` };
     }
     let claimed: RelayAdoptAnswer;
     try {

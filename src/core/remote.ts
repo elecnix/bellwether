@@ -17,7 +17,7 @@ import { resolveMachine, type MachineResolver } from './machine.ts';
 import { describeFailure, runRemoteBellwether, type SshOptions } from './ssh.ts';
 import type { ChildRecord, ParentRecord } from './types.ts';
 import type { ToolSource } from './tool-source.ts';
-import type { PaneClaim, StartedAsk, StartedHold } from './pane-claims.ts';
+import { FarPredates, type PaneClaim, type StartedAsk, type StartedHold } from './pane-claims.ts';
 import type { SessionReach } from './adopted-session.ts';
 import { adoptionClaim } from './adopt.ts';
 import { hostOf } from './machine.ts';
@@ -418,7 +418,7 @@ export function farRecordLines(parents: ParentRecord[]): string[] {
       const lost = child.farRecordLost;
       // A contested record is refused, not typed to, and its authority line names both sources (issue #279).
       if (!lost || lost.contested || child.exitedAt) continue;
-      const fix = reclaimsFarRecord(child) ? `Run agent_adopt ${lost.host}:${child.paneId} to claim it there again.` : 'Stop it and resume its session with agent_spawn to register it there again.';
+      const fix = reclaimsFarRecord(child) ? `Run agent_adopt ${lost.host}:${child.paneId} to claim it there again.` : 'Call agent_spawn with resume on it to register it there again.';
       lines.push(`warn  far record: ${child.name} (child ${child.id} of ${parent.id}) on machine ${lost.host}: that machine has held no record of it since ${lost.at}, so messages to it are typed into its pane (${lost.reason}). ${fix}`);
     }
   }
@@ -482,18 +482,25 @@ export async function askStartedHold(remote: RemoteOps, parentId: string, child:
  * resume that found the child alive there (issue #1045). That machine removes
  * the record of a child the parent's list left out, as it does after a failed
  * restart, and refuses the child's reports and messages from then on. A record
- * that is there keeps what it says. An adopted child's record is its claim.
+ * that is there keeps what it says. An adopted child needs none of this, because
+ * its machine keeps a claim whatever that list says (relay-prune.ts).
  */
 export async function keepRegistered(remote: RemoteOps, parentId: string, child: ChildRecord): Promise<StartedHold> {
   const host = hostOf(child);
-  if (heldByAdoption(child)) {
-    await reclaimRemote(remote, parentId, child);
-    return { state: 'running' };
-  }
-  if (!remote.confirm) throw new Error(`this session holds no connection to machine ${host}`);
-  // The parent ignores a judge whose epoch is older than its record names, and
-  // a new record would start at the first one, so nobody would tell a turn.
-  const judgeEpoch = Math.max((child.farReleased ?? 0) + 1, child.judgedFar?.epoch ?? 1);
+  const { confirm } = remote;
+  if (!confirm) throw new Error(`this session holds no connection to machine ${host}`);
+  // The parent ignores a judge whose epoch is not newer than one it was handed
+  // back, and the removed record's hand-back can still be under way.
+  const judgeEpoch = Math.max(child.farReleased ?? 0, child.judgedFar ? (child.judgedFar.epoch ?? 1) : 0) + 1;
   const register = { ...(judgeEpoch > 1 ? { judgeEpoch } : {}), name: child.name, kind: child.kind, ...(child.cwd ? { cwd: child.cwd } : {}), ...(child.stuckMs === undefined ? {} : { stuckMs: child.stuckMs }), ...(child.inactiveMs === undefined || child.inactiveMs === DEFAULT_INACTIVE_MS ? {} : { inactiveMs: child.inactiveMs }) };
-  return remote.confirm(host, { parentId, childId: child.id, paneId: child.paneId, register });
+  const ask = { parentId, childId: child.id, paneId: child.paneId };
+  try {
+    return await confirm(host, { ...ask, register });
+  } catch (error) {
+    if (!(error instanceof FarPredates)) throw error;
+    // An older daemon there cannot write the record, and still says whether it has one.
+    const hold = await confirm(host, ask);
+    if (hold.state !== 'unheld') return hold;
+    return { state: 'unheld', reason: `${hold.reason}. ${error.message.replace(/\.$/, '')}` };
+  }
 }

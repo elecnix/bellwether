@@ -44,6 +44,7 @@ export const REQUEST_DUTY: Record<(typeof REQUEST_TYPES)[number], RequestDuty> =
   'relay-forward': 'act',
   'relay-read': 'read',
   'relay-adopt': 'act',
+  // With `register` it can write a relay record, before anything else runs, so a drain cannot cut the write.
   'relay-confirm': 'read',
   'relay-status': 'read',
   sessions: 'read',

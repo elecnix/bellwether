@@ -87,7 +87,10 @@ export interface StartedAsk {
  * child, and `absent` when this machine cannot tell, because the session
  * still runs in the pane without the adapter, or this daemon never saw it.
  */
-export type StartedHold = { state: 'running' } | { state: 'held' | 'ended' | 'unheld' | 'absent'; reason: string };
+export type StartedHold = ({ state: 'running' } | { state: 'held' | 'ended' | 'unheld' | 'absent'; reason: string }) & {
+  /** Whether the daemon there follows the child's turns, in the answer to a question with `register`. Without it, the parent judges the child itself. */
+  judged?: boolean;
+};
 
 /** The session herdr reports in a pane, or `gone` when the pane has no agent. */
 export type PaneSessionReader = (herdr: string, paneId: string) => Promise<{ session?: string } | 'gone'>;

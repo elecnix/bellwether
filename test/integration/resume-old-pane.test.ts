@@ -11,10 +11,11 @@ import test from 'node:test';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
-import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
+import { emptyParent, listParents, mutateParent, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { restartFailureLines, restartParent } from '../../src/core/restart.ts';
 import { resumeSession } from '../../src/core/session-resume.ts';
 import { archiveChild } from '../../src/core/exited.ts';
+import { sessionSeen } from '../../src/core/incarnation.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { createHerdrService } from '../../src/daemon/service.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
@@ -505,12 +506,11 @@ for (const [by, start] of Object.entries(BY)) {
   });
 }
 
-test('agent_restart brings back the session a child had before a /clear, although the restart of its newer session failed', async (t) => {
+for (const [by, start] of Object.entries(BY)) test(`${by} brings back the session a child had before a /clear, although the restart of its newer session failed`, async (t) => {
   const it = await rig(t);
   await failedRestart(it);
   const older = ownRecord(it, 'sess-0');
-  const answer = await it.restart(older);
-  assert.doesNotMatch(answer, /its last start as a child failed/);
+  const answer = await start(it, older);
   assert.equal(it.starts(), 2, answer);
   assert.equal(it.child()?.session?.value, 'sess-1', 'the child keeps its newer session');
 });
@@ -537,6 +537,19 @@ for (const [by, start] of Object.entries(BY)) {
     assert.equal(it.starts(), 2, back);
     assert.equal(it.child()?.id, 'child-worker', 'it came back as the child');
   });
+
+  for (const archived of [false, true]) {
+    test(`${by} by the child session's own record compares the session the failure names, ${archived ? 'once the prune has archived the child' : "while the child is on its parent's record"}`, async (t) => {
+      const it = await rig(t);
+      const opened = await failedRestart(it);
+      const own = ownRecord(it);
+      updateChild(it.parentId, 'child-worker', (entry) => sessionSeen(entry, { kind: 'id', value: 'sess-9' }));
+      if (archived) archive(it);
+      const refusal = await start(it, own);
+      assert.equal(it.starts(), 1, `${by} started a second copy beside ${opened}, and answered: ${refusal}`);
+      assert.match(refusal, /child-worker/);
+    });
+  }
 
   test(`${by} brings back the session an archived child had before a /clear`, async (t) => {
     const it = await rig(t);

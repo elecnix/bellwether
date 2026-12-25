@@ -111,19 +111,22 @@ export function sessionPane(record: ParentRecord, view: HerdrView): SessionPane 
  * The parent whose registry lists a session as its child, with that child's
  * record. Such a session comes back through its parent's resume, which keeps
  * its child id and so its reports; a resume by its own record would not.
+ *
+ * After a failed start, the child is that session only when the failure names
+ * it: a session from before a /clear has the same child id and comes back by
+ * its own record.
  */
 export function childOwner(record: ParentRecord, parents: readonly ParentRecord[]): { parent: ParentRecord; child: ChildRecord } | undefined {
   if (!record.childId) return undefined;
-  for (const parent of parents) {
-    const child = parent.children.find((entry) => entry.id === record.childId);
-    if (child) return { parent, child };
-  }
-  // The prune archives a child an hour after its failed start, and its harness may still wait in the pane that start left.
-  // An older session of that child, from before a /clear, has the same child id and still comes back by its own record.
   const session = sessionOf(record)?.session ?? '';
   for (const parent of parents) {
+    const child = parent.children.find((entry) => entry.id === record.childId);
+    if (child && (!child.restartFailed || sameSession(child.restartFailed.session, session))) return { parent, child };
+  }
+  // The prune archives a child an hour after its failed start, and its harness may still wait in the pane that start left.
+  for (const parent of parents) {
     const child = archivedRecord(parent.id, record.childId);
-    if (child?.restartFailed && sameSession(child.session?.value, session)) return { parent, child };
+    if (child?.restartFailed && sameSession(child.restartFailed.session, session)) return { parent, child };
   }
   return undefined;
 }

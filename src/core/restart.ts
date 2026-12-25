@@ -2430,8 +2430,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
   // beside the pane that start may have left open (issue #1043).
   const parents = !live && !options.paneGone ? listParents() : [];
   const owner = childOwner(record, parents);
-  // After a /clear, an older session's record carries the same child id, and that failure isn't its own.
-  if (owner?.child.restartFailed && sameSession(sessionOf(owner.child)?.value, plan.session)) {
+  if (owner?.child.restartFailed) {
     throw new RestartRefused(`session ${record.id} was not restarted, because its last start as a child failed, and a restart by its own record would lose its child id. ${bringBackWords(record, parents)} Resume session ${owner.parent.id} first if its pane is gone too.`);
   }
   // `bellwether resume` asks this itself, and agent_restart acts on the child. A crossing's undo has to bring its own session back.

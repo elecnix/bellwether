@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { HerdrClient } from './herdr-client.ts';
-import { childOwner, herdrView, paneHolding, sameSession } from './pane-fate.ts';
+import { childOwner, herdrView, newerSession, paneHolding, sameSession } from './pane-fate.ts';
 import { parentId as registryIdOf } from './paths.ts';
 import { listParents } from './registry.ts';
 import { restartParent, type RestartHooks } from './restart.ts';
@@ -114,6 +114,8 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   sessionFile(record);
   // A child that came back without its child id would report to nobody.
   const owner = childOwner(record, listParents());
+  const newer = owner && newerSession(record, owner.child);
+  if (owner && newer) throw new ResumeRefused(`session ${record.id} ran as ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, whose record of that child names session ${newer} now. A resume of ${owner.child.name} brings back that session, not this one, and Bellwether started nothing.`);
   if (owner) throw new ResumeRefused(`session ${record.id} is ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, so a resume by its own record would bring it back without its child id, and its reports would reach nobody. Its parent brings it back with agent_spawn and resume ${owner.child.id}; resume session ${owner.parent.id} first if its pane is gone too.`);
   const view = await herdrView(client);
   if (!view) throw new ResumeRefused(`herdr did not list its panes, so Bellwether cannot tell whether session ${record.id} already runs, and opened nothing.`);

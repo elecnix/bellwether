@@ -114,7 +114,8 @@ export function sessionPane(record: ParentRecord, view: HerdrView): SessionPane 
  *
  * After a failed start, the child is that session only when the failure names
  * it: a session from before a /clear has the same child id and comes back by
- * its own record.
+ * its own record. Without a failed start the child id alone decides, because
+ * the session on the child's record can be out of date.
  */
 export function childOwner(record: ParentRecord, parents: readonly ParentRecord[]): { parent: ParentRecord; child: ChildRecord } | undefined {
   if (!record.childId) return undefined;
@@ -131,6 +132,12 @@ export function childOwner(record: ParentRecord, parents: readonly ParentRecord[
   return undefined;
 }
 
+/** The session a child's record names, when it is another one than this record's own, as after a /clear. A resume of the child brings back that one. */
+export function newerSession(record: ParentRecord, child: ChildRecord): string | undefined {
+  const now = child.session?.value;
+  return now && !sameSession(now, sessionOf(record)?.session ?? '') ? now : undefined;
+}
+
 /**
  * What brings a session back: its parent's resume for a child, `bellwether
  * resume` otherwise. The child goes by its id, because its parent can hold
@@ -138,6 +145,8 @@ export function childOwner(record: ParentRecord, parents: readonly ParentRecord[
  */
 export function bringBack(record: ParentRecord, parents: readonly ParentRecord[]): string {
   const owner = childOwner(record, parents);
+  const newer = owner && newerSession(record, owner.child);
+  if (owner && newer) return `It ran as ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, whose record of that child names session ${newer} now.`;
   if (owner) return `It is ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, which brings it back with agent_spawn and resume ${owner.child.id}, keeping that child id.`;
   return `Resume it with \`bellwether resume ${record.id}\`.`;
 }

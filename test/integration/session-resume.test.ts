@@ -320,6 +320,27 @@ test('a session that is a child of a parent here is sent to its parent\'s resume
   assert.match(line, new RegExp(`last pane w74:p2 closed, and herdr removed its workspace w74\\. It is scribe \\(child child-scribe\\) of session ${lead}, which brings it back with agent_spawn and resume child-scribe, keeping that child id\\.$`));
 });
 
+test("an older session of a child is refused with the session the child's record names now, and doctor names no way back that reaches the newer one", async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  piSessionFile(root, 'older-session');
+  const cwd = folder(root);
+  const lead = saveParent(emptyParent('claude-code', 'lead-session', cwd, { host: hostName(), paneId: 'w74:p1', workspaceId: 'w74' })).id;
+  const at = new Date().toISOString();
+  upsertChild(lead, { id: 'child-scribe', name: 'scribe', kind: 'pi', harness: 'pi', paneId: 'w74:p2', workspaceId: 'w74', host: LOCAL_HOST, origin: 'spawn', cwd, startedAt: at, lastStatus: 'unknown', statusChangedAt: at, lastBusyAt: at, exitedAt: at, session: { kind: 'id', value: 'newer-session' }, depth: 1 });
+  const id = saveParent(emptyParent('pi', 'older-session', cwd, { host: hostName(), paneId: 'w74:p2', workspaceId: 'w74', childId: 'child-scribe', depth: 1 })).id;
+
+  const text = await resumeSession(rig.client, id).then(() => '', (error: Error) => error.message);
+  assert.match(text, /names session newer-session now/);
+  assert.doesNotMatch(text, /agent_spawn/);
+  assert.equal(calls(rig.fake, 'tab.create'), 0);
+  const view = await herdrView(rig.client);
+  assert.ok(view);
+  const line = goneSessionLines(listParents(), view, { connected: new Set(), now: Date.now(), isLocal: () => true }).find((entry) => entry.includes(id)) ?? '';
+  assert.match(line, /names session newer-session now\.$/);
+  assert.doesNotMatch(line, /agent_spawn/);
+});
+
 test('agent_restart refuses a session that runs in a pane its record does not name, and closes nothing', async (t) => {
   isolate(t, 'bellwether-resume-');
   const rig = await herdr(t, 'w1');

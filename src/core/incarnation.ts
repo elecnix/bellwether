@@ -312,8 +312,8 @@ export function runContinues(record: ChildRecord, where: Place = {}): void {
  */
 export function endStands(record: ChildRecord, ended: RunSnapshot): void {
   if (record.exitedAt || record.paneId !== ended.paneId) return;
-  const end = Object.fromEntries(END_FIELDS.filter((field) => ended[field] !== undefined).map((field) => [field, ended[field]]));
-  Object.assign(writable(record), end);
+  const back = Object.fromEntries(END_FIELDS.filter((field) => ended[field] !== undefined).map((field) => [field, ended[field]]));
+  Object.assign(writable(record), back);
 }
 
 export interface RunEnd {

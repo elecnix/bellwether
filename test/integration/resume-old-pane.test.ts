@@ -14,6 +14,7 @@ import { localMachineId } from '../../src/core/machine-identity.ts';
 import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { restartFailureLines, restartParent } from '../../src/core/restart.ts';
 import { resumeSession } from '../../src/core/session-resume.ts';
+import { archiveChild } from '../../src/core/exited.ts';
 import { hostName } from '../../src/core/spawn.ts';
 import { createHerdrService } from '../../src/daemon/service.ts';
 import { claudeTranscriptPath } from '../../src/core/transcript.ts';
@@ -513,6 +514,39 @@ test('agent_restart brings back the session a child had before a /clear, althoug
   assert.equal(it.starts(), 2, answer);
   assert.equal(it.child()?.session?.value, 'sess-1', 'the child keeps its newer session');
 });
+
+/** Move the exited child out of its parent's record, as the prune does after an hour. */
+function archive(it: Rig): void {
+  archiveChild(it.parentId, it.child() as ChildRecord, { unreadBrief: false });
+  mutateParent(it.parentId, (record) => void (record.children = []));
+}
+
+for (const [by, start] of Object.entries(BY)) {
+  test(`${by} by the child session's own record opens nothing beside the open pane once the prune has archived the child`, async (t) => {
+    const it = await rig(t);
+    const opened = await failedRestart(it);
+    const own = ownRecord(it);
+    archive(it);
+    const refusal = await start(it, own);
+    assert.equal(it.starts(), 1, `${by} started a second copy beside ${opened}, and answered: ${refusal}`);
+    const beside = await wayBack(it, refusal);
+    assert.equal(it.starts(), 1, beside);
+    assert.ok(beside.includes(opened), beside);
+    it.world.panes.delete(opened);
+    const back = await wayBack(it, refusal);
+    assert.equal(it.starts(), 2, back);
+    assert.equal(it.child()?.id, 'child-worker', 'it came back as the child');
+  });
+
+  test(`${by} brings back the session an archived child had before a /clear`, async (t) => {
+    const it = await rig(t);
+    await failedRestart(it);
+    const older = ownRecord(it, 'sess-0');
+    archive(it);
+    const answer = await start(it, older);
+    assert.equal(it.starts(), 2, answer);
+  });
+}
 
 test("the refusal of agent_restart by the child session's own record says what to do when the parent has gone too", async (t) => {
   const it = await rig(t);

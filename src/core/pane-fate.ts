@@ -6,6 +6,7 @@
 // a record and a view of herdr.
 import path from 'node:path';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
+import { archivedRecord } from './exited.ts';
 import { parentId as registryIdOf } from './paths.ts';
 import { requireSession, sessionOf } from './holder.ts';
 import type { ChildRecord, PaneEnd, ParentRecord } from './types.ts';
@@ -116,6 +117,13 @@ export function childOwner(record: ParentRecord, parents: readonly ParentRecord[
   for (const parent of parents) {
     const child = parent.children.find((entry) => entry.id === record.childId);
     if (child) return { parent, child };
+  }
+  // The prune archives a child an hour after its failed start, and its harness may still wait in the pane that start left.
+  // An older session of that child, from before a /clear, has the same child id and still comes back by its own record.
+  const session = sessionOf(record)?.session ?? '';
+  for (const parent of parents) {
+    const child = archivedRecord(parent.id, record.childId);
+    if (child?.restartFailed && sameSession(child.session?.value, session)) return { parent, child };
   }
   return undefined;
 }

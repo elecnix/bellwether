@@ -67,11 +67,11 @@ function sessionFile(record: ParentRecord): string {
   throw new ResumeRefused(`session ${record.id} names ${holder.harness} session ${holder.session}, and its session file is gone (${found.missing ?? `${found.path} does not exist`}), so there is nothing to resume. Start a new session in ${record.cwd} instead.`);
 }
 
-function shortLabel(record: ParentRecord): string {
+function shortLabel(record: ParentRecord, folder: string): string {
   // Two sessions started a second apart share the front of a time-ordered id, so the label takes its end.
   const holder = requireSession(record, 'Labelling a resumed tab');
   const id = path.basename(holder.session, '.jsonl');
-  return `${path.basename(record.cwd) || holder.harness}-${id.slice(-6)}`;
+  return `${path.basename(folder) || holder.harness}-${id.slice(-6)}`;
 }
 
 export interface ResumeOptions {
@@ -107,6 +107,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   }
   const folder = options.cwd === undefined ? record.cwd : path.resolve(options.cwd);
   if (options.cwd !== undefined) {
+    if (!path.isAbsolute(options.cwd)) throw new ResumeRefused(`--cwd names ${options.cwd}, which is not an absolute path, and the daemon runs in another folder than the command, so session ${record.id} was not resumed and nothing was changed.`);
     if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ResumeRefused(`--cwd names ${folder}, and this machine has no such folder, so session ${record.id} has nowhere to start and nothing was changed.`);
   }
   if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ResumeRefused(`session ${record.id} ran in folder ${folder}, which is gone, so its harness has nowhere to start. Restore the folder, or pass the folder it runs in with --cwd, then resume it.`);
@@ -133,7 +134,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
 
   // Whether something still runs in the pane the record names is the start's to ask, under its lock (issue #1024).
   const lastPane = record.paneId ?? record.restartFailed?.oldPane;
-  const outcome = await restartParent(client, record.id, hooks, { paneGone: true, commandPid: options.commandPid, ...(folder === record.cwd ? {} : { cwd: folder }), label: options.label ?? record.label ?? shortLabel(record) });
+  const outcome = await restartParent(client, record.id, hooks, { paneGone: true, commandPid: options.commandPid, ...(folder === record.cwd ? {} : { cwd: folder }), label: options.label ?? record.label ?? shortLabel(record, folder) });
   const workspace = outcome.workspaceId;
   const moved = workspace && record.workspaceId && workspace !== record.workspaceId ? `, a new workspace, because herdr removed workspace ${record.workspaceId}` : '';
   const before = lastPane ? ` Its last pane was ${lastPane}.` : '';

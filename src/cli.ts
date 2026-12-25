@@ -1277,7 +1277,9 @@ async function resumeCommand(target: string | undefined, flags: Flags): Promise<
   try {
     // Without a flag, the daemon resumes in the session its machine file names (issue #504).
     const ownSocket = str(flags, 'herdr-socket') || str(flags, 'session') ? resolveSocketPath({ socketPath: str(flags, 'herdr-socket'), session: str(flags, 'session') }) : undefined;
-    console.log(await daemonResume({ target, ...ownPaneFields(ownSocket), label: str(flags, 'label'), cwd: str(flags, 'cwd') }, { log: (message) => console.error('[bellwether]', message) }));
+    // The daemon runs in a folder of its own, so a relative one is resolved here.
+    const folder = str(flags, 'cwd');
+    console.log(await daemonResume({ target, ...ownPaneFields(ownSocket), label: str(flags, 'label'), ...(folder ? { cwd: path.resolve(folder) } : {}) }, { log: (message) => console.error('[bellwether]', message) }));
     return 0;
   } catch (error) {
     console.error(`bellwether resume: ${(error as Error).message}`);

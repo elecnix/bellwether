@@ -8,9 +8,11 @@
 // ended, and agent_restart refuses a session running in a pane its record
 // does not name.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { LOCAL_HOST } from '../../src/core/machine.ts';
 import { localMachineId } from '../../src/core/machine-identity.ts';
@@ -242,6 +244,24 @@ test('bellwether resume --cwd reaches the daemon, and a refused one leaves the f
   assert.match(await resume(), new RegExp(`^Resumed session ${id} in folder ${real.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`));
   assert.equal(rig.world.panes.get(readParent(id)?.paneId ?? '')?.cwd, real, 'the harness starts there');
   assert.equal(readParent(id)?.cwd, real, 'the record keeps the folder');
+});
+
+test('bellwether resume --cwd takes a relative folder from where the command runs, not from where the daemon does', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  const session = 'relative-folder-session';
+  piSessionFile(root, session);
+  const gone = path.join(root, 'folder-that-is-gone');
+  const id = saveParent(emptyParent('pi', session, gone, { host: hostName(), machineId: localMachineId(), paneId: 'w74:p2', workspaceId: 'w74' })).id;
+  const real = folder(root, 'the-real-folder');
+  const daemon = await startDaemon({ socketPath: path.join(home, 'daemon.sock'), home, idleMs: 300_000 });
+  t.after(() => daemon.close());
+  await assert.rejects(resumeSession(rig.client, id, {}, { cwd: 'the-real-folder' }), /not an absolute path/);
+  const cli = path.resolve(import.meta.dirname, '../../src/cli.ts');
+  const ran = await promisify(execFile)(process.execPath, ['--disable-warning=ExperimentalWarning', cli, 'resume', id, '--cwd', '.', '--herdr-socket', rig.fake.socketPath], { cwd: real, env: process.env });
+  assert.match(ran.stdout, /^Resumed session /);
+  assert.equal(readParent(id)?.cwd, fs.realpathSync(real));
+  assert.equal(rig.world.panes.get(readParent(id)?.paneId ?? '')?.cwd, fs.realpathSync(real));
 });
 
 test('a resume refused under the lock leaves the folder on the record', async (t) => {

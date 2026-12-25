@@ -21,12 +21,13 @@ import { parentId as registryId } from '../../src/core/paths.ts';
 import { emptyParent, listParents, mutateParent, readParent, saveParent, upsertChild } from '../../src/core/registry.ts';
 import { resumeSession } from '../../src/core/session-resume.ts';
 import { hostName } from '../../src/core/spawn.ts';
+import { claudeTranscriptPath } from '../../src/core/transcript.ts';
 import { Watcher } from '../../src/core/watcher.ts';
 import type { ChildRecord, ParentRecord } from '../../src/core/types.ts';
 import { DaemonClient, daemonResume } from '../../src/daemon/client.ts';
 import { startDaemon } from '../../src/daemon/server.ts';
 import { runBellwetherTool, type ToolContext } from '../../src/integrations/tools.ts';
-import { startFakeHerdr, type FakeHerdr, harnessStarts } from '../fixtures/fake-herdr.ts';
+import { startFakeHerdr, type FakeHerdr, harnessStart, harnessStarts } from '../fixtures/fake-herdr.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { isolate } from '../fixtures/isolated.ts';
 
@@ -262,6 +263,29 @@ test('bellwether resume --cwd takes a relative folder from where the command run
   assert.match(ran.stdout, /^Resumed session /);
   assert.equal(readParent(id)?.cwd, fs.realpathSync(real));
   assert.equal(rig.world.panes.get(readParent(id)?.paneId ?? '')?.cwd, fs.realpathSync(real));
+});
+
+test('a Claude Code session whose start failed in the folder --cwd gave comes back from its record alone', async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  const session = '019ac1d2-7c4f-7700-b9d6-5ed4a695d25c';
+  const gone = path.join(root, 'folder-that-is-gone');
+  // Claude Code keeps the session under the folder it began in, and finds it from any other (test/lab/claude-folder-lab.test.ts).
+  const transcript = claudeTranscriptPath(session, gone);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, '{}\n');
+  const id = saveParent(emptyParent('claude-code', session, gone, { host: hostName(), machineId: localMachineId(), paneId: 'w74:p2', workspaceId: 'w74' })).id;
+  const real = folder(root, 'the-real-folder');
+  const hooks = { sessionReportMs: 200 };
+  const answer = rig.world.answer.bind(rig.world);
+  rig.world.answer = (request) => (harnessStart(request) === undefined ? answer(request) : { error: { code: 'agent_start_failed', message: 'refused the start' } });
+  await assert.rejects(resumeSession(rig.client, id, hooks, { cwd: real }), /refused the start/);
+  assert.equal(rig.world.panes.size, 0, 'the failed start closed its tab');
+  rig.world.answer = answer;
+  const before = harnessStarts(rig.fake).length;
+  assert.match(await resumeSession(rig.client, id, hooks), /^Resumed session /);
+  assert.equal(harnessStarts(rig.fake).length, before + 1);
+  assert.equal(rig.world.panes.get(readParent(id)?.paneId ?? '')?.cwd, real);
 });
 
 test('a resume refused under the lock leaves the folder on the record', async (t) => {

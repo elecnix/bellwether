@@ -114,7 +114,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   sessionFile(record);
   // A child that came back without its child id would report to nobody.
   const owner = childOwner(record, listParents());
-  if (owner) throw new ResumeRefused(`session ${record.id} is ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, so a resume by its own record would bring it back without its child id, and its reports would reach nobody. Its parent brings it back with agent_spawn and resume ${owner.child.name}; resume session ${owner.parent.id} first if its pane is gone too.`);
+  if (owner) throw new ResumeRefused(`session ${record.id} is ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, so a resume by its own record would bring it back without its child id, and its reports would reach nobody. Its parent brings it back with agent_spawn and resume ${owner.child.id}; resume session ${owner.parent.id} first if its pane is gone too.`);
   const view = await herdrView(client);
   if (!view) throw new ResumeRefused(`herdr did not list its panes, so Bellwether cannot tell whether session ${record.id} already runs, and opened nothing.`);
   const holder = paneHolding(view, requireSession(record, 'Resuming a session').session);

@@ -77,7 +77,7 @@ Bellwether restarts a child a parent adopted, and it never closes a pane a perso
 
 One JSON line goes to `~/.bellwether/restart.log`. It records what it stopped and what it started. That line also records the new pane and one field about the session there. `sessionMatched` says whether the session herdr named is the one the restart requested. `sessionReported: false` says herdr named none at all. herdr hears of a session from the harness's own integration, after it reports the agent detected, so a restart waits up to 5 seconds for that report before it compares.
 
-A parent session restarts from its own record, which stores its session id, its working directory and its pane. The daemon closes that pane only when herdr reports the same session id there. When herdr reports another session or another harness in it, the daemon refuses and leaves it open. A session that is itself a child restarts as that child, under its child id.
+A parent session restarts from its own record, which stores its session id, its working directory and its pane. The daemon closes that pane only when herdr reports the same session id there. When herdr reports another session or another harness in it, the daemon refuses and leaves it open. A session that is itself a child restarts as that child, under its child id, unless its last start failed.
 
 Pi sessions restart with the file under `~/.pi/agent/sessions` passed to `--session`, and with every extension its own command line named. Claude Code sessions restart with `--resume`, and with every channel entry the session's own command line loaded, so a session that loaded an inbox plugin beside Bellwether comes back with both. A session Bellwether never started reports its channels at its first connection. One whose adapter reports none gets the `plugin:bellwether@elecnix-plugins` flag the install guide starts a parent with. The daemon sends the accepting key to the channel question in the new pane.
 
@@ -157,6 +157,7 @@ The daemon refuses a restart when:
 - the target is still mid-turn when the wait runs out, unless it is a pane outside every registry
 - the session runs in a pane other than the one its record names
 - the last start of the child failed and left its pane open, and herdr doesn't recognize the program that runs there or can't say what does. Once that program has quit or the pane has closed, a restart from any other pane goes through
+- the target is the own record of a session whose last start as a child failed, because the session would lose its child id. Its parent brings it back with `agent_spawn` and `resume`
 
 By default the wait lasts 30 seconds, and `wait_seconds` raises it. It stays under 45 seconds so the call still answers inside the client's own timeout. One lock per target spans the wait and the restart, so two callers produce one restart. That second caller gets a refusal that reports the process that holds the lock.
 

@@ -120,10 +120,14 @@ export function childOwner(record: ParentRecord, parents: readonly ParentRecord[
   return undefined;
 }
 
-/** What brings a session back: its parent's resume for a child, `bellwether resume` otherwise. */
+/**
+ * What brings a session back: its parent's resume for a child, `bellwether
+ * resume` otherwise. The child goes by its id, because its parent can hold
+ * another child of the same name.
+ */
 export function bringBack(record: ParentRecord, parents: readonly ParentRecord[]): string {
   const owner = childOwner(record, parents);
-  if (owner) return `It is ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, which brings it back with agent_spawn and resume ${owner.child.name}, keeping its child id.`;
+  if (owner) return `It is ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, which brings it back with agent_spawn and resume ${owner.child.id}, keeping that child id.`;
   return `Resume it with \`bellwether resume ${record.id}\`.`;
 }
 

@@ -317,7 +317,7 @@ test('a session that is a child of a parent here is sent to its parent\'s resume
   const view = await herdrView(rig.client);
   assert.ok(view);
   const line = goneSessionLines(listParents(), view, { connected: new Set(), now: Date.now(), isLocal: () => true }).find((entry) => entry.includes(id)) ?? '';
-  assert.match(line, new RegExp(`last pane w74:p2 closed, and herdr removed its workspace w74\\. It is scribe \\(child child-scribe\\) of session ${lead}, which brings it back with agent_spawn and resume scribe, keeping its child id\\.$`));
+  assert.match(line, new RegExp(`last pane w74:p2 closed, and herdr removed its workspace w74\\. It is scribe \\(child child-scribe\\) of session ${lead}, which brings it back with agent_spawn and resume child-scribe, keeping that child id\\.$`));
 });
 
 test('agent_restart refuses a session that runs in a pane its record does not name, and closes nothing', async (t) => {

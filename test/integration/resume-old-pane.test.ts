@@ -443,12 +443,12 @@ test('agent_restart leaves a pane alone that somebody took over after the last f
   assert.notEqual(it.child()?.paneId, 'w1:p3');
 });
 
-/** The registry record of the child's own session, whose pane has closed, and its transcript. */
-function ownRecord(it: Rig): string {
-  const transcript = claudeTranscriptPath('sess-1', it.root);
+/** The registry record of a session the child ran, whose pane has closed, and its transcript. */
+function ownRecord(it: Rig, session = 'sess-1'): string {
+  const transcript = claudeTranscriptPath(session, it.root);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   fs.writeFileSync(transcript, '{}\n');
-  return saveParent(emptyParent('claude-code', 'sess-1', it.root, { childId: 'child-worker', disconnectedAt: new Date().toISOString(), workspaceId: 'w1', host: hostName(), machineId: localMachineId() })).id;
+  return saveParent(emptyParent('claude-code', session, it.root, { childId: 'child-worker', disconnectedAt: new Date().toISOString(), workspaceId: 'w1', host: hostName(), machineId: localMachineId() })).id;
 }
 
 /** Run the way back a refusal names, from the refusal's own words. */
@@ -484,6 +484,43 @@ for (const [end, change] of Object.entries(ENDS)) {
   });
 }
 
+/** What the two starts by a session's own registry id answer. */
+const BY: Record<string, (it: Rig, own: string) => Promise<string>> = {
+  agent_restart: (it, own) => it.restart(own),
+  'bellwether resume': (it, own) => resumeSession(it.client, own, { sessionReportMs: 200 }).then((result) => JSON.stringify(result), (error: Error) => error.message),
+};
+
+for (const [by, start] of Object.entries(BY)) {
+  test(`the way back ${by} names reaches the child itself when its parent has started another one under the same name`, async (t) => {
+    const it = await rig(t);
+    it.world.panes.delete(await failedRestart(it));
+    it.world.add({ pane_id: 'w1:p30', tab_id: 'w1:t30', name: 'worker', agent: 'claude', agent_status: 'idle', agent_session: { ...OTHER, value: 'sess-9' }, screen: CLAUDE_EMPTY });
+    upsertChild(it.parentId, { ...worker(it.root), id: 'child-replacement', paneId: 'w1:p30', session: { kind: 'id', value: 'sess-9' } });
+    const back = await wayBack(it, await start(it, ownRecord(it)));
+    assert.equal(it.starts(), 2, back);
+    const children = readParent(it.parentId)?.children ?? [];
+    assert.equal(children.find((child) => child.id === 'child-worker')?.exitedAt, undefined, back);
+    assert.equal(children.find((child) => child.id === 'child-replacement')?.paneId, 'w1:p30');
+  });
+}
+
+test('agent_restart brings back the session a child had before a /clear, although the restart of its newer session failed', async (t) => {
+  const it = await rig(t);
+  await failedRestart(it);
+  const older = ownRecord(it, 'sess-0');
+  const answer = await it.restart(older);
+  assert.doesNotMatch(answer, /its last start as a child failed/);
+  assert.equal(it.starts(), 2, answer);
+  assert.equal(it.child()?.session?.value, 'sess-1', 'the child keeps its newer session');
+});
+
+test("the refusal of agent_restart by the child session's own record says what to do when the parent has gone too", async (t) => {
+  const it = await rig(t);
+  await failedRestart(it);
+  const refusal = await it.restart(ownRecord(it));
+  assert.ok(refusal.includes(`Resume session ${it.parentId} first if its pane is gone too.`), refusal);
+});
+
 for (const status of ['idle', 'working']) {
   test(`agent_restart by the child session's own record leaves another session alone, ${status} in the pane the failed restart kept`, async (t) => {
     const it = await rig(t);
@@ -494,7 +531,7 @@ for (const status of ['idle', 'working']) {
     const answer = await it.restart(ownRecord(it));
     assert.equal(sent(), before, `the restart sent keys or closed a pane: ${answer}`);
     assert.equal(it.world.panes.get('w1:p3')?.agent_session?.value, 'sess-2');
-    assert.match(answer, /agent_spawn and resume worker/);
+    assert.match(answer, /agent_spawn and resume child-worker/);
   });
 }
 

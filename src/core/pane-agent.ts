@@ -163,6 +163,19 @@ export async function childPaneRefusal(client: HerdrClient, child: ChildRecord, 
   }
 }
 
+/** `childPaneRefusal` for a restart, which quits the harness in the child's own pane itself: it asks only about a pane that a failed start left open. */
+export async function openPaneRefusal(herdr: () => Promise<HerdrClient>, child: ChildRecord, session: string, signal?: AbortSignal): Promise<string | undefined> {
+  const open = child.restartFailed?.mayStillRun;
+  if (!open) return undefined;
+  let client: HerdrClient;
+  try {
+    client = await herdr();
+  } catch (error) {
+    return `Bellwether could not ask herdr there about pane ${open}, which the last failed start left open: ${(error as Error).message}`;
+  }
+  return childPaneRefusal(client, child, session, signal);
+}
+
 /** How long after its start a child's pane can show its shell because the harness hasn't come up yet. */
 const START_GRACE_MS = STARTUP_HOLD_MS;
 

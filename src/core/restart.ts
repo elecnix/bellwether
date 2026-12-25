@@ -644,6 +644,8 @@ export interface RestartOptions {
   closedPane?: string | undefined;
   /** The process of the command that asks for the start, which can run in the session's own old pane. */
   commandPid?: number | undefined;
+  /** For `bellwether resume --cwd`: the folder to start in instead of the record's. The record takes it once the start has a tab. */
+  cwd?: string;
   /**
    * For a consultation: the session comes back to answer questions, not as
    * the work it was retired from, so it reads no notice about a launch nobody
@@ -2369,8 +2371,9 @@ function secondsWords(ms: number): string {
 }
 
 async function restartParentLocked(client: HerdrClient, parentId: string, hooks: RestartHooks, options: RestartOptions): Promise<RestartOutcome> {
-  const record = readParent(parentId);
-  if (!record) throw new RestartRefused(`No Bellwether registry for ${parentId}, so there is no session to restart.`);
+  const kept = readParent(parentId);
+  if (!kept) throw new RestartRefused(`No Bellwether registry for ${parentId}, so there is no session to restart.`);
+  const record = options.cwd ? { ...kept, cwd: options.cwd } : kept;
   const here = hostName() || os.hostname();
   if (!sameMachine(record, here)) {
     const id = localMachineId();
@@ -2572,6 +2575,7 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
     newTab = opened.tabId ?? newPane;
     mutateParent(record.id, (parentRecord) => {
       restartTaken(parentRecord, oldPane);
+      if (options.cwd) parentRecord.cwd = options.cwd;
     });
     // herdr can close the pane and still answer an error, so an error is
     // checked against herdr's pane list before the restart decides (issue #211).

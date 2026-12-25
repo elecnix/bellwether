@@ -23,7 +23,7 @@ import path from 'node:path';
 import type { HerdrClient } from './herdr-client.ts';
 import { childOwner, herdrView, paneHolding, sameSession } from './pane-fate.ts';
 import { parentId as registryIdOf } from './paths.ts';
-import { listParents, mutateParent } from './registry.ts';
+import { listParents } from './registry.ts';
 import { restartParent, type RestartHooks } from './restart.ts';
 import { hostName, herdrLink } from './spawn.ts';
 import { kindOfHarness, requireHarness } from './harnesses/index.ts';
@@ -79,7 +79,8 @@ export interface ResumeOptions {
   label?: string;
   /**
    * The folder the session runs in, when its record names one this machine
-   * does not have. The record keeps it, so a later restart starts there too.
+   * does not have. The record takes it once the start has a tab, so a later
+   * restart starts there too and a refused resume changes nothing (issue #1032).
    */
   cwd?: string;
   /** The process of the command that asks, which can run in the session's own old pane. */
@@ -107,7 +108,6 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
   const folder = options.cwd === undefined ? record.cwd : path.resolve(options.cwd);
   if (options.cwd !== undefined) {
     if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ResumeRefused(`--cwd names ${folder}, and this machine has no such folder, so session ${record.id} has nowhere to start and nothing was changed.`);
-    if (folder !== record.cwd) mutateParent(record.id, (parentRecord) => { parentRecord.cwd = folder; });
   }
   if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new ResumeRefused(`session ${record.id} ran in folder ${folder}, which is gone, so its harness has nowhere to start. Restore the folder, or pass the folder it runs in with --cwd, then resume it.`);
   sessionFile(record);
@@ -133,7 +133,7 @@ export async function resumeSession(client: HerdrClient, target: string, hooks: 
 
   // Whether something still runs in the pane the record names is the start's to ask, under its lock (issue #1024).
   const lastPane = record.paneId ?? record.restartFailed?.oldPane;
-  const outcome = await restartParent(client, record.id, hooks, { paneGone: true, commandPid: options.commandPid, label: options.label ?? record.label ?? shortLabel(record) });
+  const outcome = await restartParent(client, record.id, hooks, { paneGone: true, commandPid: options.commandPid, ...(folder === record.cwd ? {} : { cwd: folder }), label: options.label ?? record.label ?? shortLabel(record) });
   const workspace = outcome.workspaceId;
   const moved = workspace && record.workspaceId && workspace !== record.workspaceId ? `, a new workspace, because herdr removed workspace ${record.workspaceId}` : '';
   const before = lastPane ? ` Its last pane was ${lastPane}.` : '';

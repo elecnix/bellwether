@@ -38,7 +38,6 @@ const NOT_A_CHILD: Record<string, string> = {
   'src/daemon/server.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/restart.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
   'src/core/failed-start.ts parentRecord': 'a parent record, which keeps its own pane and restart failure',
-  'src/core/session-resume.ts parentRecord': 'a parent record, whose folder a resume was told (2026-12-07)',
   'src/core/parent-pane.ts parentRecord': 'a parent record, which follows the pane herdr reports for its session and says when that pane closed (issue #479)',
 };
 

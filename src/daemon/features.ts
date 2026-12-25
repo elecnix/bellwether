@@ -155,6 +155,8 @@ const PR_RESUME_PERSON = 620;
 const PR_RESUME_MARKS = 1020;
 /** The process of the command that asks for a start. SET-BEFORE-PUSH: this is the issue's number, and `prs` needs the pull request's. */
 const PR_COMMAND_PID = 1024;
+/** The folder of `bellwether resume --cwd` reaches the daemon. SET-BEFORE-PUSH: this is the issue's number, and `prs` needs the pull request's. */
+const PR_RESUME_CWD = 1032;
 
 const BASE: readonly Feature[] = [
   // In 0.1.3 or earlier, on protocol 2, the oldest a daemon serves.
@@ -857,6 +859,10 @@ const BASE: readonly Feature[] = [
     'resume.commandPid': "`bellwether resume` typed in the session's own old pane starts the session, because the daemon knows the command from a program that may be the session.",
     'knowledge-consult.commandPid': "`bellwether knowledge consult` typed in the session's own old pane starts the consultation, for the same reason.",
   }, [PR_COMMAND_PID]),
+  // A daemon that predates the field drops it, and refuses the resume because the folder on the record is gone.
+  ...brought('argument', 6, '0.1.49', {
+    'resume.cwd': '`bellwether resume --cwd` starts a session in the folder it runs in now, when the one on its record is gone, and the record keeps that folder.',
+  }, [PR_RESUME_CWD]),
 ];
 
 /**

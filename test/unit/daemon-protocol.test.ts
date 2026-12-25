@@ -3,8 +3,8 @@
 // reach a client connection.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DAEMON_PROTOCOL, MIN_RELAY_PROTOCOL, parseRelayReport, parseRequest, ProtocolError } from '../../src/daemon/protocol.ts';
-import type { HelloRequest } from '../../src/daemon/protocol.ts';
+import { DAEMON_PROTOCOL, formatRequest, MIN_RELAY_PROTOCOL, parseRelayReport, parseRequest, ProtocolError } from '../../src/daemon/protocol.ts';
+import type { HelloRequest, ResumeRequest } from '../../src/daemon/protocol.ts';
 
 const hello: HelloRequest = {
   type: 'hello',
@@ -12,6 +12,11 @@ const hello: HelloRequest = {
   client: '0.1.0',
   parent: { harness: 'pi', session: 'session-1', cwd: '/tmp', host: 'machine', depth: 0, herdrSocket: '/tmp/herdr.sock' },
 };
+
+test('a resume request keeps every field it was sent with (issue #1032)', () => {
+  const request: Required<ResumeRequest> = { type: 'resume', id: 'r1', target: 'pi-example', herdrSocket: '/tmp/herdr.sock', label: 'lead', cwd: '/work/repo', commandPid: 4242 };
+  assert.deepEqual(parseRequest(formatRequest(request)), request);
+});
 
 test('a hello carries every channel entry its command line loaded, once each, and one that names none leaves the list out', () => {
   const hello = (parent: Record<string, unknown>): Record<string, unknown> => ({

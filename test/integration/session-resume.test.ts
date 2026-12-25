@@ -220,6 +220,43 @@ test('a resume takes the folder the session runs in, when its record names one t
   assert.equal(readParent(id)?.cwd, real, 'the record keeps the folder it was given');
 });
 
+test('bellwether resume --cwd reaches the daemon, and a refused one leaves the folder on the record (issue #1032)', async (t) => {
+  const { root, home } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  const session = 'lost-folder-session';
+  piSessionFile(root, session);
+  const gone = path.join(root, 'folder-that-is-gone');
+  const id = saveParent(emptyParent('pi', session, gone, { host: hostName(), machineId: localMachineId(), paneId: 'w74:p2', workspaceId: 'w74' })).id;
+  const real = folder(root, 'the-real-folder');
+  const daemon = await startDaemon({ socketPath: path.join(home, 'daemon.sock'), home, idleMs: 300_000 });
+  t.after(() => daemon.close());
+  const resume = (): Promise<string> => daemonResume({ target: id, herdrSocket: rig.fake.socketPath, cwd: real }, { socketPath: daemon.socketPath, home, spawn: false });
+
+  // A program in the session's last pane stops the start under its lock, after every other check.
+  rig.world.add({ pane_id: 'w74:p2', tab_id: 'w74:t2', workspace_id: 'w74', agent: 'pi', agent_status: 'blocked', cwd: real });
+  await assert.rejects(resume(), /w74:p2/);
+  assert.equal(harnessStarts(rig.fake).length, 0);
+  assert.equal(readParent(id)?.cwd, gone, 'a refused resume changes nothing');
+
+  rig.world.panes.delete('w74:p2');
+  assert.match(await resume(), new RegExp(`^Resumed session ${id} in folder ${real.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}`));
+  assert.equal(rig.world.panes.get(readParent(id)?.paneId ?? '')?.cwd, real, 'the harness starts there');
+  assert.equal(readParent(id)?.cwd, real, 'the record keeps the folder');
+});
+
+test('a resume refused under the lock leaves the folder on the record', async (t) => {
+  const { root } = isolate(t, 'bellwether-resume-');
+  const rig = await herdr(t);
+  const session = 'refused-folder-session';
+  piSessionFile(root, session);
+  const gone = path.join(root, 'folder-that-is-gone');
+  const id = saveParent(emptyParent('pi', session, gone, { host: hostName(), machineId: localMachineId(), paneId: 'w74:p2', workspaceId: 'w74' })).id;
+  rig.world.add({ pane_id: 'w74:p2', tab_id: 'w74:t2', workspace_id: 'w74', agent: 'pi', agent_status: 'blocked' });
+  await assert.rejects(resumeSession(rig.client, id, {}, { cwd: folder(root, 'the-real-folder') }), /w74:p2/);
+  assert.equal(harnessStarts(rig.fake).length, 0);
+  assert.equal(readParent(id)?.cwd, gone);
+});
+
 test('a session that is a child of a parent here is sent to its parent\'s resume, which keeps its child id', async (t) => {
   const { root } = isolate(t, 'bellwether-resume-');
   const rig = await herdr(t);

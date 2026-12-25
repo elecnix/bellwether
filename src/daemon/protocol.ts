@@ -2598,7 +2598,8 @@ export function parseRequest(line: string): DaemonRequest {
       if (!id || !target) throw new ProtocolError('invalid_resume', 'a resume request needs an id and a target');
       const herdrSocket = text(value['herdrSocket']);
       const label = text(value['label']);
-      return { type: 'resume', id, target, ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}), ...commandPidOf(value) };
+      const cwd = text(value['cwd']);
+      return { type: 'resume', id, target, ...(herdrSocket ? { herdrSocket } : {}), ...(label ? { label } : {}), ...(cwd ? { cwd } : {}), ...commandPidOf(value) };
     }
     case 'crossing-copy': {
       const id = text(value['id']);

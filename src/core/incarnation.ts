@@ -336,7 +336,7 @@ export function runFailedToStart(record: ChildRecord, failure: RestartFailure, l
   writable(record).restartFailed = { ...failure, mayStillRun: leftPane, start: true, told: true };
 }
 
-/** A restart closed the child's pane and could not start it again (issue #185). The record names the pane it last ran in, and `leftPane` is the new one when that couldn't be closed (issue #1024). */
+/** A restart closed the child's pane and could not start it again (issue #185). The record names the pane it last ran in, and `leftPane` is the one where the new harness may still run: the new pane when that couldn't be closed (issue #1024), or the one the restart kept. */
 export function runFailedToRestart(record: ChildRecord, failure: RestartFailure, leftPane?: string): void {
   const entry = writable(record);
   entry.paneId = failure.oldPane;

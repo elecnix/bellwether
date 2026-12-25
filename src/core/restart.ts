@@ -90,7 +90,7 @@ import { firstPlacement, tabLanded } from './placement.ts';
 import { busyAt, firstTurn, statusChanged, toolsChosen, transcriptFound } from './turn.ts';
 import { STARTUP_HOLD_MS, STARTUP_TIMEOUT_MS, changeAsk, childArgs, childEnv, childStartFiles, farChildFiles, herdrLink, readsRefusal, hostName, nextLaunch, recordLaunch, recordedModelNote, replaysModel, routeSource, startHarness, startWithRetry, subjectOf, tabStart, type LaunchRecord, type NextLaunch } from './spawn.ts';
 import { foregroundArgvOf } from './start-check.ts';
-import { quitHarness, type QuitResult } from './pane-reuse.ts';
+import { quitHarness, type QuitResult, paneAtShell } from './pane-reuse.ts';
 import { CONSULT_DELIVER_ENV, consultEnvironment, knowledgeKey } from './knowledge.ts';
 import { learnLaunch } from './knowledge-lineage.ts';
 import { peerBookHolding, sessionAddresses } from './peers.ts';
@@ -1124,9 +1124,10 @@ async function restartInPlace(client: HerdrClient, store: RestartStore, child: C
     // A kept pane is never closed: it belongs to the child's tab, or to the
     // person who opened it (issue #419).
     const left = opened ? await undoFailedStart(client, opened, error) : undefined;
+    const keptBusy = inPlace && !(await paneAtShell(client, newPane));
     const message = (error as Error).message;
     const failure: RestartFailure = { at: new Date().toISOString(), oldPane, pane: quit?.ended === 'pane-gone' ? 'closed' : 'open', ...(workspaceId ? { workspaceId } : {}), session: session.value, error: message, reopen: `agent_spawn and resume ${session.value}` };
-    store.update((entry) => markRestartFailed(entry, failure, left ? newPane : undefined));
+    store.update((entry) => markRestartFailed(entry, failure, keptBusy || left ? newPane : undefined));
     hooks.log?.(`restart ${child.name} failed${inPlace ? ` in kept pane ${oldPane}` : ` after closing ${oldPane}`}: ${message}`);
     logRestart({ outcome: 'failed', target: 'child', parent: parentId, child: child.id, name: child.name, oldPane, session: session.value, error: message, ...(inPlace ? { keptPane: true } : {}) });
     const where = paneAfterFailedStart(quit, inPlace, oldPane);

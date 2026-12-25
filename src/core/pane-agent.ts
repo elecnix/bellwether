@@ -173,6 +173,8 @@ export async function openPaneRefusal(herdr: () => Promise<HerdrClient>, child: 
   } catch (error) {
     return `Bellwether could not ask herdr there about pane ${open}, which the last failed start left open: ${(error as Error).message}`;
   }
+  // The start kept the child's own pane, and the restart itself quits a harness that herdr recognizes there.
+  if (open === child.paneId && (await client.agentList(signal).catch(() => [])).some((pane) => pane.paneId === open && pane.agent === child.kind)) return undefined;
   return childPaneRefusal(client, child, session, signal);
 }
 

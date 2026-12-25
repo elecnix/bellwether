@@ -398,6 +398,69 @@ test('agent_restart goes on once the pane the last failed restart left open is a
   assert.equal(it.child()?.restartFailed, undefined);
 });
 
+/** A child whose restart kept its pane and failed, because herdr never reports an agent there. `foreground` is what has the pane by then. */
+async function failedInKeptPane(t: test.TestContext, it: Rig, foreground: 'program' | 'shell' = 'program'): Promise<FakePane> {
+  const pane = it.world.add({ ...PANE, agent: 'claude', agent_status: 'idle', agent_session: { ...OTHER, value: 'sess-1' }, screen: CLAUDE_EMPTY });
+  upsertChild(it.parentId, worker(it.root));
+  const answer = it.world.answer.bind(it.world);
+  it.world.answer = (request) => {
+    const before = it.starts();
+    const said = answer(request);
+    if (it.starts() > 0 && before <= 1 && pane.agent && pane.args) {
+      delete pane.agent;
+      delete pane.agent_session;
+      it.world.emit = () => {};
+      Object.assign(pane, { agent_status: 'unknown', foreground, screen: foreground === 'shell' ? '$ ' : 'Starting' });
+    }
+    return said;
+  };
+  const emit = it.world.emit;
+  const failed = await it.restart('worker');
+  Object.assign(it.world, { answer, emit });
+  t.diagnostic(failed);
+  assert.equal(it.starts(), 1, failed);
+  assert.ok(it.child()?.restartFailed, failed);
+  assert.equal(it.child()?.paneId, 'w1:p3', 'the restart kept the pane');
+  assert.equal(it.world.panes.size, 1, 'and opened no other');
+  return pane;
+}
+
+test('agent_restart starts nothing beside a program in the pane the last failed restart kept', async (t) => {
+  const it = await rig(t);
+  await failedInKeptPane(t, it);
+  const again = await it.restart('worker');
+  assert.equal(it.starts(), 1, `the restart started a second copy beside w1:p3, and answered: ${again}`);
+  assert.ok(again.includes('w1:p3'), again);
+});
+
+test('agent_restart leaves a pane alone that somebody took over after the last failed restart left its shell there', async (t) => {
+  const it = await rig(t);
+  const pane = await failedInKeptPane(t, it, 'shell');
+  Object.assign(pane, { foreground: 'program', screen: 'an example editor' });
+  const again = await it.restart('worker');
+  assert.equal(it.starts(), 2, again);
+  assert.equal(it.world.panes.get('w1:p3')?.screen, 'an example editor');
+  assert.notEqual(it.child()?.paneId, 'w1:p3');
+});
+
+test('agent_restart goes on in the pane the last failed restart kept once its harness runs there, or its shell is back', async (t) => {
+  const now: Record<string, { pane: Partial<FakePane> }> = {
+    'claude, with its session': { pane: { agent: 'claude', agent_status: 'idle', agent_session: { ...OTHER, value: 'sess-1' }, screen: CLAUDE_EMPTY } },
+    'claude, before herdr names its session': { pane: { agent: 'claude', agent_status: 'idle', screen: CLAUDE_EMPTY } },
+    'the shell': { pane: { agent_status: 'unknown', foreground: 'shell', screen: '$ ' } },
+  };
+  for (const [name, { pane }] of Object.entries(now)) {
+    await t.test(name, async (t) => {
+      const it = await rig(t);
+      Object.assign(await failedInKeptPane(t, it), pane);
+      const again = await it.restart('worker');
+      assert.equal(it.starts(), 2, again);
+      assert.match(again, /kept pane w1:p3/);
+      assert.equal(it.child()?.restartFailed, undefined);
+    });
+  }
+});
+
 test('a service that starts for a session without its hello keeps the open pane its failed start left', async (t) => {
   const it = await rig(t);
   const own = root(it);

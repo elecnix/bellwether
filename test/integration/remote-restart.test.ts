@@ -19,7 +19,7 @@ import { HerdrClient } from '../../src/core/herdr-client.ts';
 import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { emptyParent, listParents, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { requestLines, requestsInFlight } from '../../src/core/requests.ts';
-import { RELAY_SCHEMA, saveRelayRecord } from '../../src/core/relay-records.ts';
+import { RELAY_SCHEMA, saveRelayRecord, updateRelayRecord } from '../../src/core/relay-records.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
 import type { ChildRecord } from '../../src/core/types.ts';
@@ -334,6 +334,29 @@ test("a second restart on another machine starts nothing while that machine's he
   assert.match(text, /^first-mate runs on machine child-box, and it was not restarted: Bellwether could not ask herdr there about pane w1:p10, which the last failed start left open: no herdr answers on child-box/);
   assert.equal(harnessStarts(space.far).length, 0);
   assert.equal(child().restartFailed?.mayStillRun, 'w1:p10');
+});
+
+test('a second restart on another machine looks at the pane the failed one kept there', async (t) => {
+  const cases = { 'its harness runs there': true, 'a program herdr does not recognize runs there': false };
+  for (const [name, runs] of Object.entries(cases)) {
+    await t.test(name, async (t) => {
+      const space = await room(t);
+      // That machine drops the record of a child its parent's list leaves out, unless the record is newer than the list.
+      inHome(space.childHome, () => updateRelayRecord(CHILD_ID, (entry) => void (entry.registeredAt = new Date(Date.now() + 60_000).toISOString())));
+      const pane = space.world.panes.get(PANE);
+      assert.ok(pane);
+      Object.assign(pane, { screen: CLAUDE_EMPTY, foreground: 'program' });
+      if (!runs) {
+        delete pane.agent;
+        delete pane.agent_session;
+        pane.agent_status = 'unknown';
+      }
+      updateChild(PARENT_ID, CHILD_ID, (entry) => runFailedToRestart(entry, { at: new Date().toISOString(), oldPane: PANE, session: SESSION, error: 'an example failure', reopen: 'an example command' }, PANE));
+      const text = await space.parent.tool('agent_restart', { target: NAME }).catch((fault: Error) => fault.message);
+      assert.equal(harnessStarts(space.far).length, runs ? 1 : 0, text);
+      assert.match(text, runs ? /kept pane w1:p3/ : /^first-mate runs on machine child-box, and it was not restarted: .* runs in pane w1:p3, where first-mate last ran/);
+    });
+  }
 });
 
 test('a failed restart on another machine that kept the old pane never says that this pane is closed', async (t) => {

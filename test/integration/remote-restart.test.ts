@@ -35,7 +35,7 @@ import { installFakeSsh } from '../fixtures/fake-ssh.ts';
 import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { tree } from '../fixtures/tree.ts';
-import { answerLost } from '../../src/core/incarnation.ts';
+import { answerLost, runFailedToRestart } from '../../src/core/incarnation.ts';
 import { FEATURES } from '../../src/daemon/features.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
@@ -88,6 +88,8 @@ interface Room {
   parent: DaemonClient;
   transcript: string;
   ssh: ReturnType<typeof installFakeSsh>;
+  /** Have every new herdr client for the child's machine fail from here on. */
+  loseFarHerdr: () => void;
 }
 
 interface RoomOptions {
@@ -163,7 +165,13 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
     },
   });
   const nearClient = new HerdrClient({ socketPath: near.socketPath });
-  const clientFor = async (host: string): Promise<HerdrClient> => (host === 'local' ? nearClient : (await resolve(host), farClient));
+  let farHerdr = true;
+  const clientFor = async (host: string): Promise<HerdrClient> => {
+    if (host === 'local') return nearClient;
+    await resolve(host);
+    if (!farHerdr) throw new Error('no herdr answers on child-box');
+    return farClient;
+  };
 
   // Claude Code on the child's machine has written the session's transcript there.
   const transcript = path.join(claudeConfig, 'projects', claudeProjectDir(cwd), `${SESSION}.jsonl`);
@@ -197,7 +205,7 @@ async function room(t: test.TestContext, options: RoomOptions = {}): Promise<Roo
   });
   links.sync();
   await until('the relay to child-box', () => links.state('child-box')?.status === 'connected');
-  return { childHome, far, world, links, parent, transcript, ssh };
+  return { childHome, far, world, links, parent, transcript, ssh, loseFarHerdr: () => void (farHerdr = false) };
 }
 
 async function until<T>(what: string, check: () => T | undefined | false, timeoutMs = 20_000): Promise<T> {
@@ -316,6 +324,16 @@ test('a second restart on another machine starts nothing beside the pane the fai
   const then = await space.parent.tool('agent_restart', { target: NAME });
   assert.equal(harnessStarts(space.far).length, starts + 1, then);
   assert.equal(child().restartFailed, undefined);
+});
+
+test("a second restart on another machine starts nothing while that machine's herdr can't say what the open pane runs", async (t) => {
+  const space = await room(t);
+  updateChild(PARENT_ID, CHILD_ID, (entry) => runFailedToRestart(entry, { at: new Date().toISOString(), oldPane: PANE, session: SESSION, error: 'an example failure', reopen: 'an example command' }, 'w1:p10'));
+  space.loseFarHerdr();
+  const text = await space.parent.tool('agent_restart', { target: NAME }).then(() => '', (fault: Error) => fault.message);
+  assert.match(text, /^first-mate runs on machine child-box, and it was not restarted: Bellwether could not ask herdr there about pane w1:p10, which the last failed start left open: no herdr answers on child-box/);
+  assert.equal(harnessStarts(space.far).length, 0);
+  assert.equal(child().restartFailed?.mayStillRun, 'w1:p10');
 });
 
 test('a failed restart on another machine that kept the old pane never says that this pane is closed', async (t) => {

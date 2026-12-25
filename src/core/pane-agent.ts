@@ -157,7 +157,7 @@ export async function childPaneRefusal(client: HerdrClient, child: ChildRecord, 
     case 'session':
       return `session ${session} already runs in pane ${look.paneId}, so Bellwether started nothing: a second copy would share its session.`;
     case 'unnamed':
-      return `${look.program} runs in pane ${recorded}${now}, where ${child.name} last ran, and herdr names no session there. It may be this child, so Bellwether started nothing. A resume goes through once that program has quit or the pane has closed.`;
+      return `${look.program} runs in pane ${recorded}${now}, where ${child.name} last ran, and herdr names no session there. It may be this child, so Bellwether started nothing. A new start goes through once that program has quit or the pane has closed.`;
     case 'unknown':
       return `herdr could not say what runs in pane ${recorded}, where ${child.name} last ran, so Bellwether started nothing: ${look.why.replace(/[.\s]+$/, '')}. Try again once herdr answers.`;
   }

@@ -156,6 +156,7 @@ The daemon refuses a restart when:
 - herdr shows the pane with no agent
 - the target is still mid-turn when the wait runs out, unless it is a pane outside every registry
 - the session runs in a pane other than the one its record names
+- the last start of the child failed and left its new pane open, and a program still runs there or herdr can't say what does. Once that program has quit or the pane has closed, a restart from any other pane goes through
 
 By default the wait lasts 30 seconds, and `wait_seconds` raises it. It stays under 45 seconds so the call still answers inside the client's own timeout. One lock per target spans the wait and the restart, so two callers produce one restart. That second caller gets a refusal that reports the process that holds the lock.
 

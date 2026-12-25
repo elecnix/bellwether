@@ -242,7 +242,7 @@ Name the session by registry id, session id or pi session file, or by the last p
 - the session ran on another machine
 - the folder on the record no longer exists, and the refusal names it. `--cwd DIR` gives the session's real folder, and the record takes it once the start has its tab
 - the session file no longer exists, and the refusal states the file it looked for
-- the session is a child of a parent on this machine, which brings it back under its child id with `agent_spawn` and `resume`, so its reports still reach that parent. Bellwether also refuses an older session of that child, from before a `/clear`, unless the child's last start failed. The refusal then gives the newer session from the child's record
+- the session is a child of a parent on this machine, which brings it back under its child id with `agent_spawn` and `resume`, so its reports still reach that parent. Bellwether also refuses an older session of that child, from before a `/clear`, unless the child's last start failed for another session. The refusal then gives the session that the child's record names
 - the record of a running child on this machine still holds the session, even when the session has a record of its own, as after a `/clear` in the child's pane. The refusal gives the child, its pane and its parent. Bellwether skips that record when it can see that the pane has closed or shows its shell, except in the first 45 seconds of a start and while a restart or a move is under way
 - herdr shows a pane that already runs the session, which `agent_restart` restarts in place instead
 - the session [still runs outside herdr](#a-session-that-still-runs-outside-herdr)

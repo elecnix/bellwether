@@ -132,8 +132,8 @@ export function childOwner(record: ParentRecord, parents: readonly ParentRecord[
   return undefined;
 }
 
-/** The session a child's record names, when it is another one than this record's own, as after a /clear. A resume of the child brings back that one. */
-export function newerSession(record: ParentRecord, child: ChildRecord): string | undefined {
+/** The session a child's record names, when it is another one than this record's own, as after a /clear. A resume of the child reaches that one. */
+export function otherSession(record: ParentRecord, child: ChildRecord): string | undefined {
   const now = child.session?.value;
   return now && !sameSession(now, sessionOf(record)?.session ?? '') ? now : undefined;
 }
@@ -145,8 +145,8 @@ export function newerSession(record: ParentRecord, child: ChildRecord): string |
  */
 export function bringBack(record: ParentRecord, parents: readonly ParentRecord[]): string {
   const owner = childOwner(record, parents);
-  const newer = owner && newerSession(record, owner.child);
-  if (owner && newer) return `It ran as ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, whose record of that child names session ${newer} now.`;
+  const other = owner && otherSession(record, owner.child);
+  if (owner && other) return `It ran as ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, whose record of that child names session ${other} now.`;
   if (owner) return `It is ${owner.child.name} (child ${owner.child.id}) of session ${owner.parent.id}, which brings it back with agent_spawn and resume ${owner.child.id}, keeping that child id.`;
   return `Resume it with \`bellwether resume ${record.id}\`.`;
 }

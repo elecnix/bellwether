@@ -548,6 +548,8 @@ for (const [by, start] of Object.entries(BY)) {
       const refusal = await start(it, own);
       assert.equal(it.starts(), 1, `${by} started a second copy beside ${opened}, and answered: ${refusal}`);
       assert.match(refusal, /child-worker/);
+      assert.match(refusal, /names session sess-9 now/);
+      assert.doesNotMatch(refusal, /Resume session/, 'the parent brings back the other session');
     });
   }
 

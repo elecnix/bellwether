@@ -76,7 +76,7 @@ import { bellwetherHome } from './paths.ts';
 import { withSessionCause } from './herdr-integration.ts';
 import { claimantOf, decideClaim } from './pane-claims.ts';
 import { joinDuplicate } from './duplicates.ts';
-import { sameSession } from './pane-fate.ts';
+import { bringBack as bringBackWords, childOwner, sameSession } from './pane-fate.ts';
 import { rootStartFailed } from './failed-start.ts';
 import { childNamingText, openPaneRefusal, runningChildNaming, lastPaneOf, lastPaneRefusal } from './pane-agent.ts';
 import { readRelayRecord, removeRelayRecord } from './relay-records.ts';
@@ -2424,6 +2424,13 @@ async function restartParentLocked(client: HerdrClient, parentId: string, hooks:
       throw new RestartRefused(`herdr could not list its agents, so Bellwether cannot tell whether session ${record.id} runs by now and started nothing: ${(error as Error).message}`);
     }
     refuseElsewhere();
+  }
+  // A failed restart marks a child exited, so `sessionAsChild` misses it, and
+  // starting its session here would bring it back without its child id,
+  // beside the pane that start may have left open (issue #1043).
+  const parents = !live && !options.paneGone ? listParents() : [];
+  if (childOwner(record, parents)?.child.restartFailed) {
+    throw new RestartRefused(`session ${record.id} was not restarted, because its last start as a child failed, and a restart by its own record would lose its child id. ${bringBackWords(record, parents)}`);
   }
   // `bellwether resume` asks this itself, and agent_restart acts on the child. A crossing's undo has to bring its own session back.
   const naming = options.consult ? await runningChildNaming(client, plan.session, { own: record.id }) : undefined;

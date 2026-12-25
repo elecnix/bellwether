@@ -443,6 +443,61 @@ test('agent_restart leaves a pane alone that somebody took over after the last f
   assert.notEqual(it.child()?.paneId, 'w1:p3');
 });
 
+/** The registry record of the child's own session, whose pane has closed, and its transcript. */
+function ownRecord(it: Rig): string {
+  const transcript = claudeTranscriptPath('sess-1', it.root);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, '{}\n');
+  return saveParent(emptyParent('claude-code', 'sess-1', it.root, { childId: 'child-worker', disconnectedAt: new Date().toISOString(), workspaceId: 'w1', host: hostName(), machineId: localMachineId() })).id;
+}
+
+/** Run the way back a refusal names, from the refusal's own words. */
+function wayBack(it: Rig, refusal: string): Promise<string> {
+  const named = /brings it back with agent_spawn and resume (\S+?)[,.;]/.exec(refusal)?.[1];
+  assert.ok(named, `the refusal names no way back: ${refusal}`);
+  return it.spawn({ resume: named });
+}
+
+/** What becomes of the pane a failed start left open, before the way back goes through. */
+const ENDS: Record<string, (it: Rig, opened: string) => void> = {
+  'has closed': (it, opened) => void it.world.panes.delete(opened),
+  'is back at its shell': (it, opened) => void Object.assign(it.world.panes.get(opened) as FakePane, { agent: undefined, agent_status: 'unknown', agent_session: undefined, foreground: 'shell', screen: '$ ' }),
+};
+
+for (const [end, change] of Object.entries(ENDS)) {
+  test(`agent_restart by the child session's own record refuses beside its open pane, and the way back it names works once that pane ${end}`, async (t) => {
+    const it = await rig(t);
+    const opened = await failedRestart(it);
+    const own = ownRecord(it);
+    const refusal = await it.restart(own);
+    assert.equal(it.starts(), 1, `the restart started a second copy beside ${opened}, and answered: ${refusal}`);
+    const beside = await wayBack(it, refusal);
+    assert.equal(it.starts(), 1, beside);
+    assert.ok(beside.includes(opened), beside);
+    change(it, opened);
+    const back = await wayBack(it, refusal);
+    assert.equal(it.starts(), 2, back);
+    assert.equal(it.child()?.id, 'child-worker', 'it came back as the child');
+    assert.equal(it.child()?.exitedAt, undefined, back);
+    await wayBack(it, refusal);
+    assert.equal(it.starts(), 2, 'a second try starts no second copy');
+  });
+}
+
+for (const status of ['idle', 'working']) {
+  test(`agent_restart by the child session's own record leaves another session alone, ${status} in the pane the failed restart kept`, async (t) => {
+    const it = await rig(t);
+    const pane = await failedInKeptPane(t, it, 'shell');
+    Object.assign(pane, { agent: 'claude', agent_status: status, agent_session: OTHER, foreground: 'program', screen: CLAUDE_EMPTY });
+    const sent = (): number => it.fake.requests.filter((request) => ['pane.send_input', 'pane.close', 'tab.close'].includes(request.method)).length;
+    const before = sent();
+    const answer = await it.restart(ownRecord(it));
+    assert.equal(sent(), before, `the restart sent keys or closed a pane: ${answer}`);
+    assert.equal(it.world.panes.get('w1:p3')?.agent_session?.value, 'sess-2');
+    assert.match(answer, /agent_spawn and resume worker/);
+  });
+}
+
 test('agent_restart goes on in the pane the last failed restart kept once its harness runs there, or its shell is back', async (t) => {
   const now: Record<string, { pane: Partial<FakePane> }> = {
     'claude, with its session': { pane: { agent: 'claude', agent_status: 'idle', agent_session: { ...OTHER, value: 'sess-1' }, screen: CLAUDE_EMPTY } },

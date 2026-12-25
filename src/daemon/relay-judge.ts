@@ -160,9 +160,13 @@ export class RelayJudge {
     this.connections.delete(connection);
   }
 
-  /** Whether this judge follows the child in that pane now. */
-  follows(childId: string, paneId: string): boolean {
-    return this.judged.get(childId)?.paneId === paneId;
+  /**
+   * Whether this judge tells the parent the child's turns in that pane. It
+   * does once it has announced itself, because only then does it hand judging
+   * back when it fails (FarJudge.tla, Refuse).
+   */
+  tells(childId: string, paneId: string): boolean {
+    return this.judged.get(childId)?.paneId === paneId && readRelayRecord(childId)?.judging === paneId;
   }
 
   /** Whether an adapter connection of the child is open here, whose events fill its turn clock. */

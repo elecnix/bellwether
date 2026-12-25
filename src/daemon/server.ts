@@ -3418,7 +3418,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }
         }, register);
         log(`relay-confirm: child ${request.childId} of ${request.parentId} in pane ${request.paneId}: ${answer.state}${'reason' in answer ? `, ${answer.reason}` : ''}`);
-        reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, ...(missing ? { judged: judge.follows(request.childId, request.paneId) } : {}) }) });
+        reply({ type: 'result', id: request.id, text: JSON.stringify({ ...answer, ...(missing ? { judged: judge.tells(request.childId, request.paneId) } : {}) }) });
         return;
       }
       if (request.type === 'relay-message' || request.type === 'relay-message-again') {

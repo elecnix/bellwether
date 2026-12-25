@@ -88,7 +88,7 @@ export interface StartedAsk {
  * still runs in the pane without the adapter, or this daemon never saw it.
  */
 export type StartedHold = ({ state: 'running' } | { state: 'held' | 'ended' | 'unheld' | 'absent'; reason: string }) & {
-  /** Whether the daemon there follows the child's turns, in the answer to a question with `register`. Without it, the parent judges the child itself. */
+  /** Whether the daemon there tells the parent the child's turns, in the answer to a question with `register`. An older daemon leaves it out. */
   judged?: boolean;
 };
 

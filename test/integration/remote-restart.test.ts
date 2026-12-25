@@ -20,6 +20,7 @@ import { pickMachine, type MachineProfile } from '../../src/core/machine.ts';
 import { emptyParent, listParents, readParent, saveParent, updateChild, upsertChild } from '../../src/core/registry.ts';
 import { requestLines, requestsInFlight } from '../../src/core/requests.ts';
 import { RELAY_SCHEMA, saveRelayRecord, updateRelayRecord } from '../../src/core/relay-records.ts';
+import { outboxPath } from '../../src/core/paths.ts';
 import { FarPredates } from '../../src/core/pane-claims.ts';
 import { remoteOps } from '../../src/core/remote.ts';
 import { claudeProjectDir } from '../../src/core/transcript.ts';
@@ -37,7 +38,8 @@ import { fakeWorld, type FakeWorld } from '../fixtures/fake-world.ts';
 import { LIVE_HOME } from '../fixtures/isolation.ts';
 import { tree } from '../fixtures/tree.ts';
 import { answerLost, runEnds, runFailedToRestart } from '../../src/core/incarnation.ts';
-import { judgedFarEnded, judgedFarFrom } from '../../src/core/turn.ts';
+import { claimUnconfirmed } from '../../src/core/authority.ts';
+import { judgedFarEnded, judgedFarFrom, turnNumbered } from '../../src/core/turn.ts';
 import { FEATURES } from '../../src/daemon/features.ts';
 
 const PARENT_ID = 'claude-code-the-parent';
@@ -844,10 +846,21 @@ test('an old far daemon starts a restart that moves the child onto a route on th
 /** The child's line in agent_list once its run ended. */
 const listedExited = new RegExp(`${NAME}.*exited`);
 
-/** Everything the parent's home holds for the parent to read. */
+/** The events that wait for the parent. The spool also holds what a far machine sent and the parent may drop, so it proves nothing. */
 function told(): string {
-  const home = process.env['BELLWETHER_HOME'] ?? '';
-  return fs.readdirSync(home, { recursive: true }).map(String).filter((name) => /outbox|spool|events/.test(name)).map((name) => path.join(home, name)).filter((file) => fs.statSync(file).isFile()).map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+  const file = outboxPath(PARENT_ID);
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+}
+
+/** That machine's daemon serves a question without `register`, or no question at all. */
+function olderMachine(space: Room, serves: 'plain' | 'none' = 'plain'): void {
+  const confirm = space.links.confirm.bind(space.links);
+  space.links.confirm = (host, ask) => (ask.register || serves === 'none' ? Promise.reject(new FarPredates(`machine child-box runs an older bellwether, which does not serve relay-confirm${ask.register ? '.register' : ''}. Update @elecnix/bellwether on machine child-box.`)) : confirm(host, ask));
+}
+
+/** The parent's record says that the child's machine tells its turns, its dialogs and its end. */
+function judgedThere(epoch = 1): void {
+  updateChild(PARENT_ID, CHILD_ID, (entry) => judgedFarFrom(entry, PANE, new Date().toISOString(), undefined, epoch, ['blocked', 'exited']));
 }
 
 /** The session in the child's pane works for a moment, and its turn ends. */
@@ -904,10 +917,8 @@ async function lateChild(t: test.TestContext, space: Room, connects = true): Pro
 test('a resume that finds a far child alive after a failed restart registers it on its machine again, so its reports and messages get through', async (t) => {
   const space = await room(t, { sessions: true });
   // That machine handed judging back once, so a judge there counts from the second epoch on.
-  updateChild(PARENT_ID, CHILD_ID, (entry) => {
-    judgedFarEnded(entry, 1);
-    judgedFarFrom(entry, PANE, new Date().toISOString(), undefined, 2, ['blocked', 'exited']);
-  });
+  updateChild(PARENT_ID, CHILD_ID, (entry) => judgedFarEnded(entry, 1));
+  judgedThere(2);
   const { adapter, got } = await lateChild(t, space);
   const starts = harnessStarts(space.far).length;
 
@@ -922,7 +933,7 @@ test('a resume that finds a far child alive after a failed restart registers it 
   await until('the report to reach the parent', () => told().includes('example report after the resume'));
   // The child's turn there ends, and somebody tells the parent.
   turnEnds(space);
-  await until('the end of its turn to reach the parent', () => /"event": ?"idle"/.test(told()));
+  await until('the end of its turn to reach the parent', () => /"event": "idle"/.test(told()));
 
   // Registering is for a missing record alone: a second resume leaves the one there as it is.
   const before = fs.readFileSync(relayFile(space), 'utf8');
@@ -936,7 +947,14 @@ test("a resume that finds a far child alive doesn't say it is back while its mac
   await lateChild(t, space);
   const failed = child();
   const confirm = space.links.confirm.bind(space.links);
-  space.links.confirm = () => Promise.reject(new Error('machine child-box did not answer a confirmation within 10000 ms'));
+  // Meanwhile the parent's watcher numbers a turn, and its own question about the child fails too.
+  space.links.confirm = () => {
+    updateChild(PARENT_ID, CHILD_ID, (entry) => {
+      turnNumbered(entry, 5, new Date().toISOString());
+      claimUnconfirmed(entry, { host: 'child-box', reason: 'example: no answer' });
+    });
+    return Promise.reject(new Error('machine child-box did not answer a confirmation within 10000 ms'));
+  };
 
   const refused = await space.parent.tool('agent_spawn', { resume: NAME }).then((reply) => `REPLIED ${reply}`, (error: Error) => error.message);
   assert.doesNotMatch(refused, /^REPLIED/);
@@ -944,6 +962,7 @@ test("a resume that finds a far child alive doesn't say it is back while its mac
   assert.match(refused, /call agent_spawn with resume again/i);
   assert.equal(child().exitedAt, failed.exitedAt, 'nobody confirmed the child, so it still counts as exited');
   assert.deepEqual(child().restartFailed, failed.restartFailed, 'the record still names the pane the failed restart left open');
+  assert.equal(child().completionSeq, 5, 'what others wrote meanwhile stays');
   assert.match(await space.parent.tool('agent_list', {}), listedExited, 'agent_list shows no live child');
   assert.equal(fs.existsSync(relayFile(space)), false);
 
@@ -969,14 +988,14 @@ test('a resume that finds a far child alive takes nothing from another session t
 
 test('a resume that finds a far child alive with no adapter connected has the parent watch its turns itself', async (t) => {
   const space = await room(t, { sessions: true });
-  updateChild(PARENT_ID, CHILD_ID, (entry) => judgedFarFrom(entry, PANE, new Date().toISOString(), undefined, 1, ['blocked', 'exited']));
+  judgedThere();
   await lateChild(t, space, false);
 
   await space.parent.tool('agent_spawn', { resume: NAME });
   assert.ok(fs.existsSync(relayFile(space)));
   turnEnds(space);
 
-  await until('the end of its turn to reach the parent', () => /"event": ?"idle"/.test(told()));
+  await until('the end of its turn to reach the parent', () => /"event": "idle"/.test(told()));
 });
 
 test('a resume that nobody confirms leaves alone what ended the child while its machine was asked', async (t) => {
@@ -994,19 +1013,74 @@ test('a resume that nobody confirms leaves alone what ended the child while its 
   assert.equal(child().restartFailed, undefined, 'the closed pane is no longer one to look at');
 });
 
+test('a question about a far child that fails after the child ended leaves no doubt on its record', async (t) => {
+  const space = await room(t);
+  let fail: (error: Error) => void = () => {};
+  const client = new HerdrClient({ socketPath: space.far.socketPath });
+  const watcher = new Watcher({ client, clientFor: async () => client, parentId: PARENT_ID, onEntries: () => {}, confirmRemote: () => new Promise((_done, reject) => (fail = reject)) });
+  t.after(() => watcher.stop());
+
+  watcher.confirmClaims('child-box');
+  updateChild(PARENT_ID, CHILD_ID, (entry) => runEnds(entry, { at: new Date().toISOString() }));
+  fail(new Error('example: no answer'));
+  await new Promise((done) => setImmediate(done));
+
+  assert.equal(child().claimUnconfirmed, undefined, 'nobody would ask again about a child that ended, and a resume is refused while the doubt stays');
+});
+
+test('a resume that finds a far child alive has the parent watch its turns when the judge there fails before it speaks', async (t) => {
+  const space = await room(t, { sessions: true });
+  judgedThere();
+  await lateChild(t, space);
+  const answer = space.world.answer.bind(space.world);
+  let refusals = 0;
+  // Only the judge there names the pane whose exit it wants to hear of.
+  space.world.answer = (request) => {
+    if (request.method !== 'events.subscribe' || !JSON.stringify(request.params).includes(`{"type":"pane.exited","pane_id":"${PANE}"}`)) return answer(request);
+    refusals += 1;
+    return { error: { code: 'internal', message: 'example: no subscription' } };
+  };
+
+  await space.parent.tool('agent_spawn', { resume: NAME });
+  await until('the judge there to fail', () => refusals > 0);
+  turnEnds(space);
+
+  await until('the end of its turn to reach the parent', () => /"event": "idle"/.test(told()));
+});
+
+test('a resume that finds a far child alive keeps a judge that announced itself while the answer was under way', async (t) => {
+  const space = await room(t, { sessions: true });
+  judgedThere();
+  await lateChild(t, space);
+  const confirm = space.links.confirm.bind(space.links);
+  space.links.confirm = async (host, ask) => {
+    const hold = await confirm(host, ask);
+    judgedThere(2);
+    return { ...hold, judged: false };
+  };
+
+  await space.parent.tool('agent_spawn', { resume: NAME });
+
+  assert.equal(child().judgedFar?.epoch, 2);
+  assert.equal(child().farReleased, 1, 'only the judge from before the question is over');
+});
+
 for (const kept of [true, false]) {
   test(`a resume that finds a far child alive on a machine that cannot write its record ${kept ? 'goes on when the record is there' : 'names the update when the record is missing'}`, async (t) => {
     const space = await room(t, { sessions: true });
+    judgedThere();
     const { got } = await lateChild(t, space);
     if (kept) inHome(space.childHome, () => saveRelayRecord({ schema: RELAY_SCHEMA, childId: CHILD_ID, name: NAME, kind: 'claude', parentId: PARENT_ID, registeredAt: new Date(Date.now() + 60_000).toISOString() }));
-    const confirm = space.links.confirm.bind(space.links);
-    space.links.confirm = (host, ask) => (ask.register ? Promise.reject(new FarPredates('machine child-box runs an older bellwether, which does not serve relay-confirm.register. Update @elecnix/bellwether on machine child-box.')) : confirm(host, ask));
+    olderMachine(space);
 
     const reply = await space.parent.tool('agent_spawn', { resume: NAME, prompt: 'example first message' }).then((text) => `REPLIED ${text}`, (error: Error) => error.message);
 
     if (kept) {
       assert.match(reply, /^REPLIED .*treated it as alive/);
       await until('the prompt to reach the session', () => got.includes('example first message'));
+      // An older machine can't say whether it still tells the child's turns, so the parent does.
+      turnEnds(space);
+      await until('the end of its turn to reach the parent', () => /"event": "idle"/.test(told()));
     } else {
       assert.match(reply, /holds no record of child child-far .*Update @elecnix\/bellwether on machine child-box/);
       assert.match(reply, /first-mate still counts as exited/);
@@ -1014,3 +1088,30 @@ for (const kept of [true, false]) {
     }
   });
 }
+
+test('a resume that finds a far child alive on a machine that serves no question names the update, not another try', async (t) => {
+  const space = await room(t, { sessions: true });
+  await lateChild(t, space);
+  olderMachine(space, 'none');
+
+  const refused = await space.parent.tool('agent_spawn', { resume: NAME }).then((text) => `REPLIED ${text}`, (error: Error) => error.message);
+
+  assert.match(refused, /Update @elecnix\/bellwether on machine child-box/);
+  assert.match(refused, /with resume again after the update/);
+  assert.doesNotMatch(refused, /once that machine answers/);
+});
+
+test('a resume of a running far child whose record an older machine lost still sends the prompt, and names the update', async (t) => {
+  const space = await room(t, { sessions: true });
+  const pane = space.world.panes.get(PANE);
+  assert.ok(pane);
+  Object.assign(pane, { screen: CLAUDE_EMPTY, foreground: 'program' });
+  fs.rmSync(relayFile(space));
+  olderMachine(space);
+
+  const reply = await space.parent.tool('agent_spawn', { resume: NAME, prompt: 'example first message' });
+
+  assert.match(reply, /holds no record of child child-far/);
+  assert.match(reply, /Update @elecnix\/bellwether on machine child-box/);
+  assert.ok(calls(space.far, 'agent.prompt').some((request) => JSON.stringify(request.params).includes('example first message')));
+});

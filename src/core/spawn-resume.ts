@@ -7,7 +7,7 @@
 // resume, so two callers bring a child back once.
 import { childPaneRefusal } from './pane-agent.ts';
 import { runningRefusal } from './running-session.ts';
-import { farRecordHeld, heldByAdoption, requireAuthority } from './authority.ts';
+import { claimSettled, farRecordHeld, heldByAdoption, requireAuthority } from './authority.ts';
 import { judgedFarEnded } from './turn.ts';
 import path from 'node:path';
 import type { HerdrClient, HerdrPane } from './herdr-client.ts';
@@ -22,7 +22,7 @@ import { agentKinds, harnessFor, panelessRefusal } from './harnesses/index.ts';
 import { BARE, routeLabel } from './routes.ts';
 import { isMoving } from './move-plan.ts';
 import { messageChild, type Inbox } from './send.ts';
-import type { StartedHold } from './pane-claims.ts';
+import { FarPredates, type StartedHold } from './pane-claims.ts';
 import type { ChildRecord } from './types.ts';
 import { endStands, runContinues, runEnds, snapshotRun } from './incarnation.ts';
 import { parseWorkspaces, placeChild, type WorkspaceEntry, type WorkspacePlacement } from './workspace.ts';
@@ -117,19 +117,30 @@ function refuseLiveRouteChange(child: ChildRecord, request: SpawnResumeRequest):
  */
 async function registeredThere(parentId: string, child: ChildRecord, cleared: boolean, keep: NonNullable<SpawnResumeRequest['keepRegistered']>): Promise<string | undefined> {
   const place = `machine ${hostOf(child)}`;
+  const shown = `herdr shows the session of ${child.name} in its own pane ${child.paneId}`;
+  // The judge the parent knows of now. One that announces itself while the question is out keeps its say.
+  const judged = child.judgedFar && (child.judgedFar.epoch ?? 1);
   let hold: StartedHold;
   try {
     hold = await keep(child);
   } catch (error) {
     const why = (error as Error).message.replace(/\.$/, '');
     if (!cleared) return `Bellwether could not confirm that ${place} has a record of ${child.name}, so its reports may not arrive: ${why}.`;
-    throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but Bellwether could not confirm that ${place} has a record of it: ${why}. Without that record, no report or message gets through, so ${child.name} still counts as exited, and Bellwether sent nothing. Call agent_spawn with resume again once that machine answers.`);
+    const next = error instanceof FarPredates ? 'after the update' : 'once that machine answers';
+    throw new Error(`${shown}, but Bellwether could not confirm that ${place} has a record of it: ${why}. Without that record, no report or message gets through, so ${child.name} still counts as exited, and Bellwether sent nothing. Call agent_spawn with resume again ${next}.`);
   }
-  if (hold.state === 'held' || hold.state === 'unheld' || (hold.state === 'ended' && cleared)) throw new Error(`herdr shows the session of ${child.name} in its own pane ${child.paneId}, but ${place} doesn't count it as this session's running child: ${hold.reason}. ${cleared ? `So ${child.name} still counts as exited, and ` : ''}Bellwether sent nothing.${hold.state === 'held' ? ' If that parent lets the pane go, call agent_spawn with resume again.' : ''}`);
+  // Only a machine too old to write the record leaves it missing, and the reason names the update.
+  if (hold.state === 'unheld' && !cleared) return `The reports of ${child.name} may not arrive: ${hold.reason}.`;
+  if (hold.state === 'held' || hold.state === 'unheld' || (hold.state === 'ended' && cleared)) {
+    const still = cleared ? `So ${child.name} still counts as exited, and ` : '';
+    const next = hold.state === 'held' ? ' If that parent lets the pane go, call agent_spawn with resume again.' : '';
+    throw new Error(`${shown}, but ${place} doesn't count it as this session's running child: ${hold.reason}. ${still}Bellwether sent nothing.${next}`);
+  }
   updateChild(parentId, child.id, (entry) => {
     farRecordHeld(entry);
-    // With no judge there, this side tells the child's turns again (model/FarJudge.tla, OneJudge).
-    if (hold.judged === false && entry.judgedFar) judgedFarEnded(entry, entry.judgedFar.epoch ?? 1);
+    // With no judge there, this side tells the child's turns again (model/FarLetGo.tla). An older daemon
+    // doesn't say, and the judge it had may have stopped at the end this resume cleared.
+    if (judged !== undefined && (hold.judged === false || (cleared && !hold.judged))) judgedFarEnded(entry, judged);
   });
   return undefined;
 }
@@ -225,7 +236,11 @@ export async function spawnResume(clientFor: (host: string) => Promise<HerdrClie
         // comes from this record (model/FarRegister.tla).
         const ended = snapshotRun(child);
         putBack = () => {
-          updateChild(parentId, child.id, (entry) => endStands(entry, ended));
+          updateChild(parentId, child.id, (entry) => {
+            endStands(entry, ended);
+            // The watcher may have asked about the child meanwhile and heard nothing. It asks no more once the child has ended.
+            if (entry.exitedAt) claimSettled(entry);
+          });
         };
         updateChild(parentId, child.id, (entry) => {
           runContinues(entry);

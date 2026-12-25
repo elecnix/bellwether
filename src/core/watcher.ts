@@ -2736,7 +2736,8 @@ export class Watcher {
       const delay = Math.min((retry?.delay ?? 500) * 2, 60_000);
       this.doubtRetry.set(child.id, { at: Date.now() + delay, delay });
       updateChild(this.parentId, child.id, (entry) => {
-        claimUnconfirmed(entry, { host, reason });
+        // Nobody asks again about a child that ended meanwhile, so a doubt on it would refuse every later resume.
+        if (!entry.exitedAt && entry.paneId === child.paneId) claimUnconfirmed(entry, { host, reason });
       });
       this.log(`could not confirm that ${child.name} (child ${child.id}) still runs in pane ${child.paneId} on machine ${host}: ${reason}`);
     } finally {

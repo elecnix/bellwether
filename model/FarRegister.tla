@@ -30,7 +30,13 @@
 \*
 \* The parent's watcher asks that machine about its running children too. A question
 \* that fails leaves a doubt on the record, and every resume is refused while it stays.
-\* The watcher asks no more about a child that ended.
+\* The watcher asks no more about a child that ended. It also leaves a doubt when the
+\* machine answers that the child's adapter hasn't connected. The model writes the doubt
+\* only on a question without an answer.
+\*
+\* EndedNoDoubt speaks only for the end that a resume clears and puts back. A pane that
+\* closes while its child carries a doubt ends the child with the doubt still there, and
+\* this model has no step for it.
 \* DoubtEnded: the watcher writes the doubt without a look at whether the child ended.
 \* KeepDoubt: the resume puts the end back and leaves the doubt.
 EXTENDS Naturals

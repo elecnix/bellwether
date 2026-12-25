@@ -15,6 +15,12 @@
 \* An older daemon that still follows the child after that isn't heard, and the parent
 \* judges alone. The model leaves out the turns, which FarJudge.tla has.
 \*
+\* The parent takes no announcement for a child that counts as ended. When a first
+\* resume loses its answer, the announcement can arrive then, and a second resume gets a
+\* yes for a judge that the parent doesn't know. Both sides then judge, and an inactivity
+\* or dialog notice can come twice. A turn's end can't, because the parent's record names
+\* the turn it told (FarJudge.tla, OneIdlePerTurn). The model has no step for this.
+\*
 \* SaysFollowing: the answer is yes as soon as the far daemon follows the child.
 \* LateEpoch: the parent lets go of the epoch its record names when the answer arrives.
 \* TrustSilence: the parent keeps the judge it knew when an older daemon doesn't say.

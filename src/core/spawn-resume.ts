@@ -129,7 +129,7 @@ async function registeredThere(parentId: string, child: ChildRecord, cleared: bo
     const next = error instanceof FarPredates ? 'after the update' : 'once that machine answers';
     throw new Error(`${shown}, but Bellwether could not confirm that ${place} has a record of it: ${why}. Without that record, no report or message gets through, so ${child.name} still counts as exited, and Bellwether sent nothing. Call agent_spawn with resume again ${next}.`);
   }
-  // Only a machine too old to write the record leaves it missing, and the reason names the update.
+  // A machine too old to write the record leaves it missing, and the reason then names the update.
   if (hold.state === 'unheld' && !cleared) return `The reports of ${child.name} may not arrive: ${hold.reason}.`;
   if (hold.state === 'held' || hold.state === 'unheld' || (hold.state === 'ended' && cleared)) {
     const still = cleared ? `So ${child.name} still counts as exited, and ` : '';
